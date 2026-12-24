@@ -75,6 +75,17 @@ A preset acts on five existing main-view stages:
 bloom, sharpening, lighting, adaptation, and atmosphere multipliers, and zero post
 effects, so vanilla, Enhanced, Physical lighting, and HDR output are unchanged to the bit.
 
+**Default while path tracing acts** (`path-tracing`, [path-tracing](path-tracing.md)) is another look
+[design]: `path_tracing/look.rs` `look`, in Default's place in `TonePresets::effective_preset_ref`. It takes
+the AgX curve, exposure by the time of day and indoors, a little saturation, gamma in the shadows,
+and its own bloom, for traced light's wide range; the image space's grade (Colour grade) rests
+meanwhile (`sky.rs` `graded`). Only the untouched Default is replaced: a preset picked by name and a draft in the
+editor are as without it, and Toggle Visual Preset still compares a named preset with the plain
+Default and does nothing on Default. The list, the
+stored name and the files do not change, and once path tracing is off or refused Default is neutral
+again. A build with the developer aids reads a preset file in the look's place
+(`NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`).
+
 Other views (the Pip-Boy's menus as drawn into their own image, 3D scopes' lenses, the
 character creator studio, minigames) take no visual preset's grading, bloom or post effects
 (the lighting and atmosphere values do reach some of them: "What the stage 2 values reach"
