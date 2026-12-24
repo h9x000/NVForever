@@ -164,7 +164,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let edge = pt_cache_edge(s.position);
         if way > edge && (wide || spread > edge) {
             let known = pt_cache_light_near(s.position, s.ng, pt_random2());
-            if known.w > 0.0 {
+            if known.w == 1.0 || (known.w > 0.0 && bounce + 1u == pt_frame.bounces) {
                 let light = known.rgb + select(vec3(0.0), pt_info.ambient, ambient);
                 bounced += carried * light * (v.diffuse_color * v.bsdf.diffuse + v.bsdf.weight);
                 break;
@@ -219,7 +219,7 @@ fn pt_traced_view(pixel: vec2<u32>) -> vec3<f32> {
     if pt_frame.view == PT_VIEW_LIGHT_CACHE {
         // Magenta: no cell a path could end at.
         let known = pt_cache_light(s.position, select(s.ng, -s.ng, dot(s.ng, dir) > 0.0));
-        return select(vec3(1.0, 0.0, 1.0), known.rgb, known.w > 0.0);
+        return select(vec3(1.0, 0.0, 1.0), known.rgb, known.w == 1.0);
     }
     return select(s.base, s.ns * 0.5 + 0.5, pt_frame.view == PT_VIEW_TRACED_NORMAL);
 }

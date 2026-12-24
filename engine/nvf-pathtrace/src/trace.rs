@@ -23,6 +23,7 @@ pub const FRAME_NO_MOTION: u32 = 8;
 pub const FRAME_UNTRACED: u32 = 16;
 pub const FRAME_CACHE: u32 = 32;
 pub const FRAME_FRESH: u32 = 64;
+pub const FRAME_HURRY: u32 = 128;
 
 /// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
 pub const VIEWS: [&str; 11] =
@@ -483,7 +484,7 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         let module = validated("the cache's means", &resolve_text());
         let cell = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("PtCached")).expect("PtCached").1;
         let naga::TypeInner::Struct { span, .. } = cell.inner else { panic!("PtCached is no struct") };
-        assert_eq!(span, 16, "aim.rs makes 4 words a cell");
+        assert_eq!(span, 4 * aim::CACHE_CELL_WORDS);
         assert!(CACHE_CELLS.is_power_of_two());
         for (text, name, value) in [(CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
             assert!(text.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
@@ -492,7 +493,7 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
 
     #[test]
     fn the_flags_and_views_are_the_shaders() {
-        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH)] {
+        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY)] {
             assert!(COMMON.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
         for (i, view) in VIEWS.iter().enumerate() {
