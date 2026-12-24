@@ -797,7 +797,7 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, path-tracing, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
@@ -2628,6 +2628,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         benchmark_reads_ini.then(|| settings::benchmark_given(&args, &command_line()))
     };
+    // The ray-traced rows' choices are weighed against the INI in every `--play` run.
+    let rt_given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
+    // Path tracing (path_tracing.rs): the run's choice by the ray-traced rows' rule below, in play
+    // only, made first, as what it replaces is fixed by it (path_tracing/settings.rs `at_start`).
+    path_tracing::set(play.is_some() && (path_tracing::settings::aid_asks() || path_tracing::settings::decide(&graphics, rt_given.as_ref())));
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
     // never mix the two; the page's row changes the next start's.
@@ -2637,9 +2642,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // fixed before the first shader hook and material; the page's row changes the next start's.
     // With or without a material pack (settings.rs `physical_pbr_start`); the start line says
     // which, the pack looked for only when the run asks for Physical lighting.
-    let (physical_pbr, physical_words) = settings::physical_pbr_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), || game.has_material_pack());
+    let (physical_pbr, physical_words) = settings::physical_pbr_start(path_tracing::settings::at_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), settings::PhysicalAsk::Asked(true)), || game.has_material_pack());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
-    let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
+    let sss = path_tracing::settings::at_start(settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref()), false);
     nvf_assets::authored::set_sss_enabled(sss);
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());
@@ -2659,10 +2664,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The ray-traced lighting rows (rt_settings.rs, #3009): the run's choice by the same rule,
     // fixed before the bounce light and the RT effects are added (in play only) and
     // before the lighting hooks are installed; the page's rows change the next start's.
-    let rt = rt_settings::decide(&graphics, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let rt = path_tracing::settings::at_start(rt_settings::decide(&graphics, rt_given.as_ref()), rt_settings::Choice::default());
     rt_settings::set(rt);
-    // Path tracing (path_tracing.rs): the run's choice, fixed at the same point.
-    path_tracing::set(play.is_some() && path_tracing::settings::aid_asks());
+    if play.is_none() && graphics.path_tracing {
+        app.add_systems(Startup, || info!("path tracing: off (only with --play)"));
+    }
     app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
@@ -2676,7 +2682,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // logged at the start in its place.
     // The row is a list since #6035 (Off, Sky and room, Scene: graphics-enhanced.md §8.9);
     // every rule below that asks for it on takes Sky and room and Scene alike.
-    let reflection_choice = settings::reflections_after_ini(graphics.reflections(), start_given.as_ref());
+    let reflection_choice = path_tracing::settings::at_start(settings::reflections_after_ini(graphics.reflections(), start_given.as_ref()), graphics::Reflections::Off);
     let reflections = reflection_choice != graphics::Reflections::Off;
     let mut index_line = None;
     let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
@@ -2688,7 +2694,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // fixed before the surface buffer's plugin is added; they run only where the world camera gets
     // a cube (the reflections above on and an authored set with an `_orm` in the mount: without
     // one the NIF main pass marks nothing to reflect).
-    let ssr_row = settings::screen_space_reflections_after_ini(graphics.screen_space_reflections, start_given.as_ref());
+    let ssr_row = path_tracing::settings::at_start(settings::screen_space_reflections_after_ini(graphics.screen_space_reflections, start_given.as_ref()), false);
     let ssr_cube = ssr_row && reflection_run && nvf_assets::authored::mount_has_reflecting_sets(&game);
     surface_buffer::reflect::set_run(ssr_row, ssr_cube);
     app.add_systems(Startup, move || info!("{}", surface_buffer::reflect::start_line(ssr_row, ssr_cube)));

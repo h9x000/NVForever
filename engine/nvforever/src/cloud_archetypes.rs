@@ -3085,7 +3085,7 @@ fn ensure_cloud_archetypes(
     if *attempts >= BAKE_ATTEMPTS || pending.is_some() {
         return;
     }
-    let needed = graphics.as_deref().is_some_and(|g| g.volumetric_clouds || g.cloud_shadows);
+    let needed = graphics.as_deref().is_some_and(|g| g.volumetric_clouds || crate::path_tracing::settings::effective(g).cloud_shadows);
     if !needed {
         return;
     }

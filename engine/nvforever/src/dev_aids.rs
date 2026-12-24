@@ -73,6 +73,7 @@ mod tests {
             ("medium_air_grid.rs", include_str!("medium_air_grid.rs")),
             ("medium_air_light.rs", include_str!("medium_air_light.rs")),
             ("physical_aerial/medium.rs", include_str!("physical_aerial/medium.rs")),
+            ("path_tracing/settings.rs", include_str!("path_tracing/settings.rs")),
             ("rtgi_collect.rs", include_str!("rtgi_collect.rs")),
             ("rtgi_collect/assemble/translucent.rs", include_str!("rtgi_collect/assemble/translucent.rs")),
             ("rtgi_volume.rs", include_str!("rtgi_volume.rs")),

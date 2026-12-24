@@ -106,7 +106,7 @@ fn thin(
     mut last_ratio: Local<f32>,
     mut by_ref: Local<HashMap<u32, (Vec3, Vec3, bool)>>,
 ) {
-    let on = sky.shadows && rule.ratio > 0.0;
+    let on = crate::path_tracing::settings::raster(sky.shadows) && rule.ratio > 0.0;
     if !on {
         // Everything casts again (once: nothing is ours afterwards).
         if !ours.is_empty() {

@@ -222,7 +222,7 @@ pub struct CloudShadows {
 
 /// The settings row (`Graphics::cloud_shadows`) or the debug override decide the switch.
 pub fn follow_graphics(g: Res<crate::graphics::Graphics>, mut shadows: ResMut<CloudShadows>) {
-    let want = shadows.forced || g.cloud_shadows;
+    let want = shadows.forced || crate::path_tracing::settings::effective(&g).cloud_shadows;
     if shadows.enabled != want {
         shadows.enabled = want;
     }

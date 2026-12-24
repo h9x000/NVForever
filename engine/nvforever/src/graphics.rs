@@ -304,6 +304,9 @@ pub struct Graphics {
     pub rt_bounce_look: crate::rt_settings::Look,
     /// The ray-traced lamp shadows (off in every preset) [design, #3009].
     pub rt_lamp_shadows: bool,
+    /// Path tracing (path_tracing.rs; off in every preset, fixed at the start). While it acts the
+    /// renderer reads these rows through `path_tracing::settings::effective` [design].
+    pub path_tracing: bool,
 }
 
 /// The settings key of the Authored materials row (#2981).
@@ -351,7 +354,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 43] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -394,6 +397,7 @@ pub const KEYS: [&str; 42] = [
     "rt-bounce-look-softer",
     "rt-bounce-look-pronounced",
     "rt-lamp-shadows",
+    "path-tracing",
 ];
 
 impl Graphics {
@@ -493,6 +497,8 @@ impl Graphics {
             rt_bounce_outdoors: false,
             rt_bounce_look: crate::rt_settings::Look::Faithful,
             rt_lamp_shadows: false,
+            // Off in every preset: an addition of our own that needs ray tracing [design].
+            path_tracing: false,
         }
     }
 
@@ -550,6 +556,7 @@ impl Graphics {
             crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
             crate::rt_settings::OUTDOORS_KEY => &mut self.rt_bounce_outdoors,
             crate::rt_settings::LAMP_SHADOWS_KEY => &mut self.rt_lamp_shadows,
+            crate::path_tracing::settings::KEY => &mut self.path_tracing,
             _ => return None,
         })
     }
@@ -653,6 +660,7 @@ impl Graphics {
             // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).
             (self.rt_bounce_light && self.rt_bounce_look != crate::rt_settings::Look::Faithful, self.rt_bounce_look.describe()),
             (self.rt_bounce_light && self.rt_lamp_shadows, "ray-traced lamp shadows"),
+            (self.path_tracing, "path tracing"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {
@@ -1316,7 +1324,7 @@ fn shadow_key_of(sky: &SkyState, map: usize) -> SunShadowKey {
     let (height, fade) = if indoors { (1.0, 1.0) } else { crate::sky::sun_height_and_fade(sky) };
     SunShadowKey {
         phase: if crate::sky::interior_sun_unshadowed(sky) { SunShadows::Indoors } else { SunShadows::at(indoors, height, fade) },
-        shadows: sky.shadows,
+        shadows: crate::path_tracing::settings::raster(sky.shadows),
         distance: sky.shadow_distance,
         reach: sky.shadow_reach,
         cascades: sky.shadow_layout,
@@ -1412,6 +1420,10 @@ fn apply(
     if cam_count == 0 {
         return;
     }
+    // Path tracing (path_tracing/settings.rs): what it replaces is not drawn while it acts, and it
+    // needs one sample a pixel and the depth and motion prepasses, with an upscaler or without.
+    let traced = crate::path_tracing::on();
+    let g = crate::path_tracing::settings::effective(&g);
     let upscaler = crate::upscaler::effective_temporal(g.upscaler, fsr_support.0, status.as_deref());
     // FSR's preparation and pass draw FSR and MetalFX alike (`metalfx` picks the reconstruction).
     let (fsr, dlss, sgsr2, metalfx) = (upscaler.fsr_pipeline(), upscaler.dlss(), upscaler.sgsr2(), upscaler.metalfx().is_some());
@@ -1448,7 +1460,7 @@ fn apply(
     if let Some(mut cutouts) = cutouts {
         cutouts.set_if_neq(nvf_assets::nif_material::BlendedCutouts(temporal));
     }
-    let want_msaa = if g.screen_aa == ScreenAa::Off && !single_sampled { msaa.0 } else { Msaa::Off };
+    let want_msaa = if g.screen_aa == ScreenAa::Off && !single_sampled && !traced { msaa.0 } else { Msaa::Off };
     let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, actual_sgsr2, actual_bilinear, taa, fxaa, smaa)| {
         *actual_msaa == want_msaa && actual_fsr.map(|f| (f.quality, f.metalfx)) == fsr.map(|q| (q, metalfx)) && actual_dlss.map(|d| d.quality) == dlss
             && actual_sgsr2.map(|s| s.0) == sgsr2
@@ -1465,19 +1477,19 @@ fn apply(
     // counts as off. Track `hdr` so live Display-page HDR switches re-apply `Hdr` (#5065).
     let air = air.is_some_and(|a| a.0);
     let hdr = crate::hdr::on();
-    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr, _)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr && done_scale(&done) == scale) {
+    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr, _)| *d == g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr && done_scale(&done) == scale) {
         return;
     }
     let first = done.is_none();
     let msaa_changed = done.as_ref().is_some_and(|(previous, saved, _, effective, .., previous_scale)| {
-        let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off && previous_scale.is_none() { *saved } else { Msaa::Off };
+        let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off && previous_scale.is_none() && !previous.path_tracing { *saved } else { Msaa::Off };
         previous_effective != want_msaa || *saved != msaa.0
     });
     let sgsr2_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.sgsr2() != sgsr2);
     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr_pipeline() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.dlss() != dlss);
     let bilinear_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.bilinear() != bilinear);
-    *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air, hdr, scale));
+    *done = Some((g, msaa.0, fsr_support.0, upscaler, entities, air, hdr, scale));
     if let Some(mut work) = work {
         work.graphics += 1;
     }
@@ -1578,7 +1590,9 @@ fn apply(
                 e.remove::<crate::upscaler::scale::BilinearUpscaling>();
             }
         }
-        if !temporal {
+        if traced {
+            e.insert((bevy::camera::Hdr, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::prepass::MotionVectorPrepass));
+        } else if !temporal {
             e.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
         }
         match scale {
@@ -1716,6 +1730,65 @@ mod tests {
                 assert_native_aa(&app, camera, selected);
             }
         }
+    }
+
+    /// While path tracing acts the world camera has one sample a pixel, HDR and the depth and motion
+    /// prepasses with no upscaler, and none of the effects it replaces; refused, the player's own
+    /// come back in the same run. The rows are never written (path_tracing/settings.rs).
+    #[test]
+    fn path_tracing_takes_what_it_replaces_off_the_camera_and_a_refusal_gives_it_back() {
+        use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
+        let _hdr = crate::hdr::test_lock();
+        let (mut app, camera) = aa_app(ScreenAa::Off, true);
+        let mut rows = Graphics::preset(Preset::Enhanced);
+        rows.ssgi = true;
+        // Without the glow nothing else of these rows asks for HDR.
+        rows.glow = false;
+        app.insert_resource(rows);
+        let apply = app.world_mut().register_system(apply);
+        let look = |app: &App| {
+            let e = app.world().entity(camera);
+            let effects = (e.contains::<AmbientOcclusion>(), e.contains::<LightShafts>(), e.contains::<crate::ssgi::ScreenSpaceGi>());
+            (*e.get::<Msaa>().unwrap(), e.contains::<MotionVectorPrepass>(), effects)
+        };
+        let own = (Msaa::Sample8, false, (true, true, true));
+        app.world_mut().run_system(apply).unwrap();
+        assert_eq!(look(&app), own, "off: the player's rows as they are");
+        crate::path_tracing::test_as(false, || {
+            app.world_mut().run_system(apply).unwrap();
+            assert_eq!(look(&app), (Msaa::Off, true, (false, false, false)));
+            let e = app.world().entity(camera);
+            assert!(e.contains::<bevy::camera::Hdr>() && e.contains::<DepthPrepass>());
+            assert!(e.contains::<PostEffects>(), "bloom and sharpening stay");
+            // An upscaler and back: the motion prepass stays.
+            app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));
+            app.world_mut().run_system(apply).unwrap();
+            assert!(app.world().entity(camera).contains::<FsrUpscaling>());
+            app.world_mut().resource_mut::<Graphics>().set_fsr(None);
+            app.world_mut().run_system(apply).unwrap();
+            assert_eq!(look(&app), (Msaa::Off, true, (false, false, false)));
+        });
+        crate::path_tracing::test_as(true, || app.world_mut().run_system(apply).unwrap());
+        assert_eq!(look(&app), own, "refused: the player's rows again");
+        assert_eq!(*app.world().resource::<Graphics>(), rows, "never written");
+    }
+
+    /// The sun casts no shadow maps while path tracing acts, whatever its row says, and casts them
+    /// again once it is refused; the row's value stays.
+    #[test]
+    fn path_tracing_rests_the_suns_shadow_maps() {
+        let mut sky = SkyState::default();
+        sky.shadows = true;
+        sky.shadow_distance = crate::sky::DEFAULT_SHADOW_DISTANCE;
+        let shadows = |sky: &SkyState| shadow_key_of(sky, SHADOW_MAP).shadows;
+        assert!(shadows(&sky));
+        assert!(!crate::path_tracing::test_as(false, || shadows(&sky)));
+        assert!(crate::path_tracing::test_as(true, || shadows(&sky)));
+        let mut world = World::new();
+        world.insert_resource(sky);
+        let sun = world.spawn((Sun, DirectionalLight::default())).id();
+        crate::path_tracing::test_as(false, || crate::sky::set_shadows(&mut world, true));
+        assert!(!world.get::<DirectionalLight>(sun).unwrap().shadow_maps_enabled && world.resource::<SkyState>().shadows);
     }
 
     /// The render scale (upscaler/scale.rs): single-sampled and HDR with its zero jitter while
@@ -2338,6 +2411,7 @@ mod tests {
         // two distant-object reaches, the clouds' three levels and the bounce light's two looks
         // the last named is on.
         assert_eq!(all.describe().split(", ").count(), KEYS.len() + 1 - 8);
+        assert!(all.path_tracing && !Graphics::preset(Preset::Vanilla).path_tracing && !Graphics::preset(Preset::Enhanced).path_tracing);
         assert_eq!(all.volumetric_clouds_level, crate::volumetric_clouds::CloudLevel::High);
         assert_eq!(all.full_detail, crate::full_detail::FullDetail::Nine);
         assert_eq!(all.distant_objects, crate::distant_objects::DistantObjects::Twelve);

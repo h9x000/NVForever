@@ -589,6 +589,7 @@ mod shared_table_tests {
         ("physical-pbr", "Graphics"),
         ("subsurface-scattering", "Graphics"),
         ("ssgi", "Graphics"),
+        ("path-tracing", "Graphics"),
         ("rt-bounce-light", "Graphics"),
         ("rt-bounce-light-outdoors", "Graphics"),
         ("rt-bounce-look", "Graphics"),
@@ -979,7 +980,7 @@ mod shared_table_tests {
         tweaks.extend(["", "[Pip-Boy Items]", "menu-list-virtualization"]);
         assert_eq!(keys(&list, &l, "Tweaks"), tweaks);
         assert_eq!(at("flashlight-shadows"), "Tweaks > Quality of Life > Flashlight");
-        assert!(needs("flashlight-shadows").is_empty(), "the rows apply at once, no main switch");
+        assert_eq!(needs("flashlight-shadows").iter().map(|r| r.parent).collect::<Vec<_>>(), ["path-tracing"], "the rows apply at once, no main switch; path tracing traces the shadows");
         assert!(needs("flashlight-beam-width").iter().any(|r| r.parent == "flashlight-type" && r.choices == ["Spot"]), "a point light has no cone");
         assert_eq!(at("menu-pause"), "Gameplay > Dialogue");
         assert_eq!(at("hud-red"), "Display > Colours");
@@ -998,9 +999,9 @@ mod shared_table_tests {
         assert_eq!(at("authored-materials"), "Graphics > Detail and Distance", "beside anisotropic filtering, the other texture row (#2981)");
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
         assert_eq!(at("screen-space-reflections"), "Graphics > Detail and Distance", "right after Reflections on authored materials (#6151)");
-        assert_eq!(nvf_settings_layout::needs("screen-space-reflections").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections"], "it reads what the cube's reflection wrote (#6151)");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections", "path-tracing"], "it reads what the cube's reflection wrote (#6151)");
         assert_eq!(at("screen-space-reflections-reach"), "Graphics > Detail and Distance", "right after Screen-space reflections (#6151)");
-        assert_eq!(nvf_settings_layout::needs("screen-space-reflections-reach").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections", "screen-space-reflections"], "the reach greys with its row");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections-reach").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections", "screen-space-reflections", "path-tracing"], "the reach greys with its row");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
         assert_eq!(at("texture-streaming"), "Graphics > Detail and Distance", "beside Texture size");
@@ -1042,8 +1043,9 @@ mod shared_table_tests {
         assert_eq!(at("volumetric-light-strength"), "Graphics > Lighting and Effects", "right after its switch");
         // The strength is greyed while its switch is off; the volumetric rows run under
         // Physical lighting too (graphics-enhanced.md §3.25).
-        assert_eq!(needs("volumetric-light-strength"), vec![Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." }]);
-        assert_eq!(needs("volumetric-light"), vec![]);
+        let not_traced = Rule { parent: "path-tracing", choices: &["Off"], why: "Not with Path tracing." };
+        assert_eq!(needs("volumetric-light-strength"), vec![Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." }, not_traced]);
+        assert_eq!(needs("volumetric-light"), vec![not_traced], "path tracing draws without it");
         assert_eq!(needs("volumetric-clouds"), vec![]);
         // #4727 part B: Cloud height right after Volumetric clouds, greyed unless the archetype
         // clouds are drawn (Volumetric clouds on, Physical lighting on).
@@ -1057,18 +1059,21 @@ mod shared_table_tests {
                 Rule { parent: "physical-pbr", choices: &[], why: "Needs Physical Lighting." },
             ]
         );
-        // Sun shafts have no shared rule: whether Volumetric light replaces them depends on its
+        // Sun shafts have no shared rule but path tracing's: whether Volumetric light replaces them depends on its
         // strength (nvforever settings.rs `shafts_status`, the game's page alone).
-        assert_eq!(needs("light-shafts"), vec![]);
+        assert_eq!(needs("light-shafts"), vec![not_traced]);
         // #3009's ray-traced rows: the last three need the bounce light; the outdoors row and the
         // lamp shadows need Physical lighting off as well, the look does not (it sets the
         // bounce's gain there).
         let bounce = Rule { parent: "rt-bounce-light", choices: &[], why: "Needs Ray-traced bounce light." };
         let not_physical = Rule { parent: "physical-pbr", choices: &["Off"], why: "Not with Physical lighting yet." };
-        assert_eq!(needs("rt-bounce-light"), vec![]);
-        assert_eq!(needs("rt-bounce-light-outdoors"), vec![bounce, not_physical], "the window is not made under Physical lighting");
-        assert_eq!(needs("rt-bounce-look"), vec![bounce], "the look acts under Physical lighting");
-        assert_eq!(needs("rt-lamp-shadows"), vec![bounce, not_physical]);
+        assert_eq!(needs("rt-bounce-light"), vec![not_traced]);
+        assert_eq!(needs("rt-bounce-light-outdoors"), vec![bounce, not_physical, not_traced], "the window is not made under Physical lighting");
+        assert_eq!(needs("rt-bounce-look"), vec![bounce, not_traced], "the look acts under Physical lighting");
+        assert_eq!(needs("rt-lamp-shadows"), vec![bounce, not_physical, not_traced]);
+        // Path tracing itself needs no other row; Physical lighting is on with it.
+        assert_eq!(needs("path-tracing"), vec![]);
+        assert_eq!(needs("physical-pbr"), vec![Rule { parent: "path-tracing", choices: &["Off"], why: "On with Path tracing." }]);
         assert_eq!(l.control_placement("bind:Jump").unwrap().path(), "Controls > Movement");
         assert_eq!(l.control_placement("bind:Sprint").unwrap().path(), "Controls > Movement", "beside the movement controls (#3000)");
         // Sprint is not greyed under the Global Toggle, as its Advanced Movement neighbours

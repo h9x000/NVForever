@@ -2077,6 +2077,25 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.27
 
+### `path-tracing`: Path tracing
+
+- On the page: On: all light is traced: soft shadows, bounces, reflections. The lighting rows it
+  replaces are off meanwhile. Needs ray tracing and a fast GPU. Takes effect at the next start.
+  Not in the original.
+- In full: Every opaque surface is lit by traced paths: lamps, the sun or moon, the sky and
+  glowing surfaces, with their bounces. Physical lighting is on with it. The rows it replaces
+  (the sun's, the clouds', the landscape's, the lamps' and the flashlight's shadows, Ambient occlusion,
+  Sun shafts, Volumetric light, Subsurface scattering, both bounce lights and what needs them,
+  Mirrored reflections, the reflections on authored materials) are greyed and rest while it is on,
+  each with its value kept; multisampling rests too. Needs a GPU and driver with ray queries: where
+  the device refuses it, the rows' own lighting draws and the row says why; while on it can
+  still be turned off, and once off it is greyed. The known-crash rule of Ray-traced bounce
+  light (below) holds for it too. Read at the start, in play only. Off by default and in every
+  preset.
+- Command-line switches: `--graphics-only` (`path-tracing`)
+- More: docs/design/path-tracing.md
+- Registered in `engine/nvforever/src/path_tracing/settings.rs`
+
 ### `rt-bounce-light`: Ray-traced bounce light
 
 - On the page: On: light bounces around rooms; outdoors only with its own row on (not with

@@ -892,7 +892,7 @@ pub fn follow_graphics(
     mut wanted: ResMut<TerrainShadowsWanted>,
     mut producer: ResMut<TerrainShadowsProducerWanted>,
 ) {
-    let want = forced.0 || g.terrain_shadows;
+    let want = forced.0 || crate::path_tracing::settings::effective(&g).terrain_shadows;
     if wanted.0 != want {
         wanted.0 = want;
     }

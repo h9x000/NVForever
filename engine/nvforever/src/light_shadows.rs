@@ -235,6 +235,12 @@ impl LightShadows {
     pub fn of(mode: LightShadowMode) -> Self {
         Self { choice: mode as usize }
     }
+
+    /// The choice as it acts now: Off while path tracing traces the lamps' shadows
+    /// (path_tracing/settings.rs), the row's own value kept.
+    pub fn drawn(&self) -> usize {
+        crate::path_tracing::settings::lamp_choice(self.choice)
+    }
 }
 
 /// How a mode spends its frame time [engineering choices, measured in
@@ -999,7 +1005,7 @@ pub struct LightShadowsIdle {
 /// run condition only), and the renderer's hold is inactive, upstream's paths
 /// (bevy_pbr `HoldLightShadowMaps::active`).
 pub fn live(settings: Res<LightShadows>, idle: Res<LightShadowsIdle>) -> bool {
-    runs(settings.choice, idle.frames)
+    runs(settings.drawn(), idle.frames)
 }
 
 /// [`live`] for a row choice and the idle frames.
@@ -1971,7 +1977,7 @@ fn classify_casters(
     children: Query<&Children>,
     shapes: Query<(), (With<Mesh3d>, Without<ShadowDynamic>)>,
 ) {
-    if settings.choice == 0 {
+    if settings.drawn() == 0 {
         return;
     }
     // Switched on (or the game started with it on): every shape, not only the new ones.
@@ -2074,7 +2080,7 @@ fn shadow_lights(
     mut logged: Local<Option<Logged>>,
 ) {
     let _timed = Timed::start(0);
-    let tune = tuning(settings.choice).map(|t| Tuning { refresh: refresh_override().unwrap_or(t.refresh), draws: draws_override().unwrap_or(t.draws), ..t });
+    let tune = tuning(settings.drawn()).map(|t| Tuning { refresh: refresh_override().unwrap_or(t.refresh), draws: draws_override().unwrap_or(t.draws), ..t });
     let reach = sky.as_ref().map_or(0.0, |s| s.shadow_distance * s.shadow_reach.max(1.0));
     let (at, view) = camera.iter().next().map_or((None, None), |(c, f)| (Some(c.translation()), f));
     let state = &mut *state;
@@ -2102,7 +2108,7 @@ fn shadow_lights(
             state.budget_seen = seen;
             state.budget_held = (state.capacity + state.far_capacity).saturating_sub(tune.map_or(0, |t| t.transients) as u32);
         }
-        let cube_mb = cube_texture_mb(cube_sides(settings.choice, 0).0, 1) * if cache_on { 2.0 } else { 1.0 };
+        let cube_mb = cube_texture_mb(cube_sides(settings.drawn(), 0).0, 1) * if cache_on { 2.0 } else { 1.0 };
         tune.map(|t| budget_lights(t.lights, state.budget_held, grow_headroom_mb(seen).filter(|&h| h < cube_mb * t.lights as f64), cube_mb))
     };
     if let (Some(t), Some(cap)) = (tune, budget_cap) {
@@ -2158,10 +2164,10 @@ fn shadow_lights(
         }
         _ => (EntityHashSet::default(), EntityHashSet::default()),
     };
-    let (near_side, far_side) = cube_sides(settings.choice, directional.as_ref().map_or(2048, |d| d.size));
+    let (near_side, far_side) = cube_sides(settings.drawn(), directional.as_ref().map_or(2048, |d| d.size));
     // A new mode starts with fresh windows and point pools sized to the new demand.
-    if state.choice_was != settings.choice {
-        (state.choice_was, state.capacity, state.far_capacity) = (settings.choice, 0, 0);
+    if state.choice_was != settings.drawn() {
+        (state.choice_was, state.capacity, state.far_capacity) = (settings.drawn(), 0, 0);
         state.point_shrink = PoolShrinkHysteresis::default();
         state.far_shrink = PoolShrinkHysteresis::default();
     }
@@ -2979,7 +2985,7 @@ fn shadow_lights(
     removed.clear();
     idle.frames = if tune.is_some() { 0 } else { idle.frames.saturating_add(1).min(WIND_DOWN_FRAMES) };
 
-    let now = (settings.choice, points, spots, state.capacity, state.far_capacity, state.spot_capacity);
+    let now = (settings.drawn(), points, spots, state.capacity, state.far_capacity, state.spot_capacity);
     if *logged != Some(now) {
         *logged = Some(now);
         match tune {

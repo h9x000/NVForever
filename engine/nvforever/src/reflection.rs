@@ -826,7 +826,7 @@ fn update_reflection_with_readback(
 ) {
     let Ok((mut camera, mut t, mut gt, mut proj, mut fog)) = refl.single_mut() else { return };
     let main = main.single().ok().filter(|(camera, ..)| camera.is_active);
-    let mirror = graphics.as_ref().is_none_or(|g| g.water_mirror);
+    let mirror = graphics.as_ref().is_none_or(|g| crate::path_tracing::settings::effective(g).water_mirror);
     let water_drawn = !hidden.is_some_and(|h| h.water);
     // Under water no plane is reflected in: a lower lake near by would be chosen (the
     // nearest surface below the camera) and the mirror would take the under-water fog.

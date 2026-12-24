@@ -79,7 +79,7 @@ fn point(l: &PhotoLight) -> PointLight {
         color: crate::lights::display_color(l.rgb()),
         intensity: crate::lights::lumens(l.brightness, crate::sky::light_unit()),
         range: l.range,
-        shadow_maps_enabled: l.shadows,
+        shadow_maps_enabled: crate::path_tracing::settings::raster(l.shadows),
         shadow_map_near_z: NEAR,
         ..default()
     }
@@ -93,7 +93,7 @@ fn spot(l: &PhotoLight) -> SpotLight {
         range: l.range,
         outer_angle: a,
         inner_angle: a * INNER,
-        shadow_maps_enabled: l.shadows,
+        shadow_maps_enabled: crate::path_tracing::settings::raster(l.shadows),
         shadow_map_near_z: NEAR,
         ..default()
     }

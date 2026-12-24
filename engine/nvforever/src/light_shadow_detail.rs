@@ -191,7 +191,7 @@ fn soften(
     let _timed = crate::light_shadows::Timed::start(2);
     let mut sizes: EntityHashMap<f32> = EntityHashMap::default();
     let started = crate::lamp_probe::on().then(std::time::Instant::now);
-    if detailed(settings.choice) {
+    if detailed(settings.drawn()) {
         {
             use crate::lamp_probe::{add, K};
             add(K::SoftenRuns, 1);
@@ -277,7 +277,7 @@ fn contact(
         // DLSS the vendored march reads the depth of the main pass's viewport only
         // (raymarch.wesl `depth_uv_scale`): before that it threw hard-edged false shadows
         // (playtest videos 2026-11-18, the Prospector Saloon's porch).
-        on = detailed(settings.choice) && !contact_aid_off() && temporal;
+        on = detailed(settings.drawn()) && !contact_aid_off() && temporal;
         if on && !has {
             commands.entity(e).insert((contact_settings(), DepthPrepass));
         } else if !on && has {
@@ -309,7 +309,7 @@ fn contact(
             }
         }
     }
-    let soft = detailed(settings.choice);
+    let soft = detailed(settings.drawn());
     if *logged != Some((on, count)) && (soft || logged.is_some()) {
         *logged = Some((on, count));
         match (soft, on) {

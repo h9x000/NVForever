@@ -1,7 +1,7 @@
 //! The ray-traced rows' known-crash rule (#8069, #8156) as the launcher can see it (#8367). The
 //! game refuses the bounce light and what needs it on an AMD integrated adapter driven by AMD's
 //! own Windows driver (`engine/nvforever/src/rtgi_volume/admit.rs` `driver_rule`) unless the
-//! player's [`KEY`] is on, and greys the four [`ROWS`] with its reason. The launcher shows the
+//! player's [`KEY`] is on, and greys the [`ROWS`] with its reason. The launcher shows the
 //! same rows from the game's menu file, which carries each row's registered note, not the one the
 //! game sets at run time, so it says where the rule may apply ([`hint_applies`], [`HINT`]).
 //!
@@ -20,9 +20,10 @@ use crate::gpu::{self, Choice, Gpu};
 /// (`[Settings]` in NVForever.ini).
 pub const KEY: &str = "rt-ignore-known-crash";
 
-/// The four rows the rule refuses: Ray-traced bounce light, its outdoors row, its look and
-/// Ray-traced lamp shadows (the game's `rt_settings.rs` keys, which are these).
-pub const ROWS: [&str; 4] = ["rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows"];
+/// The five rows the rule refuses: Ray-traced bounce light, its outdoors row, its look,
+/// Ray-traced lamp shadows and Path tracing (the game's `rt_settings.rs` and
+/// `path_tracing/settings.rs` keys, which are these).
+pub const ROWS: [&str; 5] = ["rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "path-tracing"];
 
 /// AMD's PCI vendor ID (the game's rule compares wgpu's adapter vendor with it).
 pub const AMD: u32 = 0x1002;
@@ -96,7 +97,7 @@ mod tests {
         assert!(!hint_applies(true, false, false, &[], "Auto"));
     }
 
-    /// The four rows are rows of the page (the launcher shows them from the same table).
+    /// The five rows are rows of the page (the launcher shows them from the same table).
     #[test]
     fn the_rows_are_on_the_page() {
         for key in ROWS {
