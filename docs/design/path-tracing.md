@@ -41,12 +41,13 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
-- **Sky and sun**: the sky lights 4.5 times as much as its cube, 0.8 at night; the night's light is mostly
+- **Sky and sun**: the sky lights 6 times as much as its cube, 1.2 at night; the night's light is mostly
   grey, the day's sky two thirds, so that no shadow is dyed blue. Below 28 degrees the sun goes to a warm 3200 K.
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
-  or violet; a fifth of the ambient and a third of the fog stay. Bounces send on 1.5 times what the texture's colour
+  or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
-- **The camera** (`look.rs`): AgX, an exposure for day, sunset, night and indoors, and bloom. It stands in for the preset Default alone; one the player picked is used as it is, and
+- **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
+  indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
 
 ## The run's choice

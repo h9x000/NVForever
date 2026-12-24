@@ -24,9 +24,10 @@ fn own() -> TonePreset {
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
         exposure: 0.0,
-        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.3), night: Some(1.0), interior: Some(0.5) },
+        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.2) },
         post_saturation: 1.0,
-        shadows: SectionGrading { saturation: 1.0, gamma: 0.96, ..Default::default() },
+        // Above 1 opens the shadows: no part of the picture is to sink to black.
+        shadows: SectionGrading { gamma: 1.2, ..Default::default() },
         bloom: BloomPreset { intensity: 1.4, halation: 0.15, ..Default::default() },
         // The game's night sky is violet; a camera sees it nearly black and grey.
         atmosphere: AtmospherePreset { night: AtmosphereOverride { sky_saturation: Some(0.4), ..AtmosphereOverride::NONE }, ..Default::default() },
@@ -46,6 +47,11 @@ mod tests {
         assert_eq!(presets.effective_preset(), TonePreset::default_preset());
         test_as(false, || assert_eq!(presets.effective_preset(), own()));
         test_as(true, || assert_eq!(presets.effective_preset(), TonePreset::default_preset(), "refused: the raster picture's"));
+    }
+
+    #[test]
+    fn the_look_opens_the_shadows() {
+        assert!(own().shadows.gamma > 1.0 && own().contrast <= 1.0);
     }
 
     #[test]

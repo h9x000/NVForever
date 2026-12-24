@@ -40,10 +40,10 @@ const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
 /// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-const SKY_GAIN: f32 = 4.5;
+const SKY_GAIN: f32 = 6.0;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
-const NIGHT_SKY_GAIN: f32 = 0.8;
+const NIGHT_SKY_GAIN: f32 = 1.2;
 
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
@@ -58,6 +58,11 @@ const DAY_GREY: f32 = 0.65;
 const LOW_SUN: [f32; 3] = [1.0, 0.63, 0.31];
 /// How far it goes there, all of it below the first height in degrees and none above the second.
 const LOW_SUN_SHARE: f32 = 0.7;
+/// How far the clouds take the low sun's colour, how bright they are in it (the film curve would
+/// bleach them), and the height, degrees, where they have lost it.
+const CLOUD_LOW_SUN: f32 = 1.0;
+const CLOUD_LOW_BRIGHT: f32 = 0.6;
+const CLOUD_DARK: f32 = -8.0;
 const LOW_SUN_HEIGHTS: (f32, f32) = (8.0, 28.0);
 
 /// How far a room's own light goes to grey: its ambient, its directional light and its fog [design].
@@ -83,7 +88,7 @@ const LAMP_WHITE: f32 = 0.45;
 
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
-const AMBIENT_SHARE: f32 = 0.2;
+const AMBIENT_SHARE: f32 = 0.4;
 
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
@@ -267,12 +272,28 @@ fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
     light.map(|v| v + (l - v) * share)
 }
 
-/// The sun's light at a height of `degrees`: as bright, warmer near the horizon.
-fn low_sun(light: [f32; 3], degrees: f32, share: f32) -> [f32; 3] {
+/// How low a sun at `degrees` is: 0 high, 1 at the horizon.
+fn low_share(degrees: f32) -> f32 {
     let (low, high) = LOW_SUN_HEIGHTS;
     let t = ((high - degrees) / (high - low)).clamp(0.0, 1.0);
-    let (share, scale) = (t * t * (3.0 - 2.0 * t) * share, luma(light) / luma(LOW_SUN));
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The sun's light at a height of `degrees`: as bright, warmer near the horizon.
+fn low_sun(light: [f32; 3], degrees: f32, share: f32) -> [f32; 3] {
+    let (share, scale) = (low_share(degrees) * share, luma(light) / luma(LOW_SUN));
     std::array::from_fn(|i| light[i] + (LOW_SUN[i] * scale - light[i]) * share)
+}
+
+/// The linear colour of a cloud layer with the sun at a height of `degrees`: `cloud` itself unless
+/// path tracing acts; else in the colour of the low sun that lights it and dimmer, but not at night.
+pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
+    if !super::on() || degrees <= CLOUD_DARK {
+        return cloud;
+    }
+    let lit = (1.0 - degrees / CLOUD_DARK).clamp(0.0, 1.0);
+    let low = lit * low_share(degrees);
+    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN)).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
 }
 
 /// The linear colour of a room's fog: `fog` itself unless path tracing acts.
@@ -452,6 +473,23 @@ mod tests {
             assert!(air[2] / air[1] < 1.35 && violet[2] / violet[1] > 3.9);
         });
         assert_eq!(greyed(violet, 0.0), violet);
+    }
+
+    #[test]
+    fn clouds_take_the_low_suns_colour_by_day_only_with_path_tracing() {
+        let cloud = [0.6, 0.62, 0.7];
+        assert_eq!(cloud_light(cloud, 5.0), cloud, "off: the weather's own");
+        crate::path_tracing::test_as(false, || {
+            let low = cloud_light(cloud, 5.0);
+            assert!(luma(low) < luma(cloud) && low[0] > 1.3 * low[2], "{low:?}");
+            assert_eq!(cloud_light(cloud, 40.0), cloud, "high sun");
+            assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
+        });
+    }
+
+    #[test]
+    fn a_low_sun_is_as_bright_and_warmer() {
+        let violet = [0.02, 0.015, 0.06];
         let sun = [14.8, 12.5, 9.7];
         assert_eq!(low_sun(sun, 40.0, 1.0), sun, "high: its own");
         let low = low_sun(sun, 5.0, 1.0);

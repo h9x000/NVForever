@@ -319,7 +319,7 @@ fn image_space_glow(
 ) {
     let Some(sky) = sky else { return };
     let ratio = |i: usize| screen.as_deref().map_or(1.0, |s| s.hdr_ratio(i));
-    let hdr = &sky.cinematic().hdr;
+    let hdr = &sky.glow_hdr();
     let physical = nvf_assets::authored::physical_pbr();
     let interior = sky.interior.is_some();
     let base_intensity = effective_glow_intensity(
