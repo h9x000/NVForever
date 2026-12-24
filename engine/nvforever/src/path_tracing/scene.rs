@@ -27,6 +27,7 @@ mod structures;
 mod tables;
 mod view;
 
+use super::clouds::CloudTable;
 use super::lights::LightTable;
 use super::materials::MaterialTable;
 
@@ -39,6 +40,11 @@ pub(crate) struct SceneBindings {
     pub(crate) scene: wgpu::BindGroup,
     pub(crate) arrays: wgpu::BindGroup,
 }
+
+/// Render world: the shapes in that structure that glow with no lamp to stand for them, which the tracer
+/// asks for light directly. There with the first [`SceneBindings`].
+#[derive(Resource, Clone)]
+pub(crate) struct SceneEmitters(pub(crate) nvf_pathtrace::aim::Listed);
 
 /// Render world: the point scene space is relative to this frame (`PtInfo::origin`), a multiple of
 /// [`ORIGIN_STEP`] near the eye, settled at extraction ([`SceneSystems::Extract`]).
@@ -112,14 +118,16 @@ fn prepare(
     stats: Option<ResMut<stats::Stats>>,
     origin: Res<SceneOrigin>,
     (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
-    (materials, lights): (Res<MaterialTable>, Res<LightTable>),
+    (materials, lights, clouds): (Res<MaterialTable>, Res<LightTable>, Res<CloudTable>),
     (buffers, images, time): (Res<RenderAssets<GpuShaderBuffer>>, Res<RenderAssets<GpuImage>>, Res<Time>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
-    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, buffers: &buffers, images: &images, seconds: time.elapsed_secs_wrapped() };
+    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, clouds: &clouds, buffers: &buffers, images: &images, seconds: time.elapsed_secs_wrapped() };
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);
+        let eye = shapes.eye;
+        commands.insert_resource(SceneEmitters(scene.emitters(&given, eye).clone()));
         bindings
     });
     match made {

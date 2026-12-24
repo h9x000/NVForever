@@ -12,6 +12,7 @@
 
 pub mod aim;
 pub mod denoise;
+pub mod fog;
 pub mod guides;
 pub mod layout;
 pub mod scene;
@@ -87,6 +88,9 @@ impl SceneLayouts {
                 entry(6, read, None),
                 entry(7, texture(wgpu::TextureViewDimension::Cube), None),
                 entry(8, sampler, None),
+                entry(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, None),
+                entry(10, texture(wgpu::TextureViewDimension::D2), None),
+                entry(11, sampler, None),
             ],
         });
         let arrays = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

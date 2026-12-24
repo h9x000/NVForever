@@ -21,6 +21,44 @@ struct PtGrid {
 
 @group(3) @binding(0) var<storage, read> pt_grid: PtGrid;
 
+// THE GLOWING TRIANGLES (emitters.wgsl): neon tubes, windows, screens, all that glows without a placed
+// lamp to stand for it (`PT_FLAG_HAS_LAMP`). Of the listed ones each frame draws PT_GLOW_POINTS points,
+// by area x glow x nearness to the eye; every surface tries some of those points beside its lamps. A
+// path's ray may meet the same triangle, so the two share its light by their densities (E. Veach's
+// balance heuristic), for which a triangle's density is kept (`pt_glow_density`). What is not listed has
+// none, and the path's rays have all of its light.
+const PT_GLOW_TRIANGLES: u32 = 262144u;  // the most listed
+const PT_GLOW_POINTS: u32 = 4096u;
+
+struct PtGlow {
+    position: vec3<f32>, density: f32,   // scene space; its triangle's density to a unit of area
+    normal: vec3<f32>, weight: f32,      // over how likely the point itself was drawn; 0: no point
+    light: vec3<f32>, sides: u32,        // radiance, without PtFrame's `glow_gain`; 1: toward `normal` alone
+}
+struct PtGlowPoints { scale: f32, spare_0: u32, spare_1: u32, spare_2: u32, points: array<PtGlow> }
+
+@group(3) @binding(1) var<storage, read> pt_glow_first: array<u32>;   // an instance's first triangle, or PT_NONE
+@group(3) @binding(2) var<storage, read> pt_glow_share: array<f32>;   // x `scale`: a triangle's density
+@group(3) @binding(3) var<storage, read> pt_glow: PtGlowPoints;
+
+// Whether there are points at all.
+fn pt_glow_any() -> bool {
+    return pt_glow.scale > 0.0;
+}
+
+// The density to a unit of area a point of a triangle is drawn with, before the resampling; 0: not listed.
+fn pt_glow_density(instance: u32, primitive: u32) -> f32 {
+    if !pt_glow_any() || instance >= arrayLength(&pt_glow_first) || pt_glow_first[instance] == PT_NONE {
+        return 0.0;
+    }
+    return pt_glow_share[pt_glow_first[instance] + primitive] * pt_glow.scale;
+}
+
+// The point to try as the `i`th of `count`, `u` in [0, 1) the same for all: evenly over the pool.
+fn pt_glow_at(i: u32, count: u32, u: f32) -> u32 {
+    return min(u32((f32(i) + u) * (f32(PT_GLOW_POINTS) / f32(count))), PT_GLOW_POINTS - 1u);
+}
+
 // The least corner of a box of `size` cells about `eye`.
 fn pt_grid_from(eye: vec3<f32>, size: f32) -> vec3<f32> {
     return (floor(eye / size) - vec3<f32>(PT_GRID / 2u)) * size;

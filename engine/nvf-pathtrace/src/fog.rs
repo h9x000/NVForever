@@ -1,0 +1,280 @@
+//! The light in the air (`fog.wgsl`): its grid in the view, the frame's row ([`Medium`]), the shafts
+//! daylight throws through windows ([`Shaft`]), and the passes that fill it, between the trace and the
+//! composite.
+
+use crate::aim::{self, AIM, Aim};
+use crate::layout::{bytes, kernel};
+use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, Traced, group, texture};
+use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, TextureView};
+
+/// fog_grid.wgsl: how the grid lies in the view, for its kernels and the composite.
+pub(crate) const GRID: &str = include_str!("fog_grid.wgsl");
+const FOG: &str = include_str!("fog.wgsl");
+
+/// The grid's cells: across, down, away.
+pub const CELLS: [u32; 3] = [160, 88, 64];
+/// The most shafts a frame has.
+pub const MOST_SHAFTS: usize = 64;
+const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+const REACH_FORMAT: TextureFormat = TextureFormat::R32Float;
+
+const MEDIUM_WORDS: usize = 20;
+const SHAFT_WORDS: usize = 24;
+/// `PtFog::flags`: nothing of the frame before is taken.
+const RESET: u32 = 1;
+
+pub fn fog_text(library: &[&str]) -> String {
+    let mut parts = library.to_vec();
+    parts.extend([COMMON, LAMP_RAY, AIM, GRID, FOG]);
+    kernel(&parts)
+}
+
+/// What the air is made of and how it is averaged: `PtFog`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Medium {
+    /// How far the grid reaches, and from where on the air thins out toward it (the same: nowhere).
+    pub end: f32,
+    pub thins: f32,
+    /// How deep the first cells are against the last: the depth at which they have grown to e times.
+    pub near: f32,
+    /// The share of the light met that is scattered on, not taken.
+    pub albedo: f32,
+    /// What a unit of the way takes from a ray.
+    pub extinction: f32,
+    /// Henyey and Greenstein's g: 0 every way alike, toward 1 onward.
+    pub phase: f32,
+    /// The share scattered every way alike, beside those lobes.
+    pub even: f32,
+    /// The share it takes of what comes from every side (sky, room, glowing surfaces): less keeps the
+    /// shafts and halos clear of an even veil.
+    pub room: f32,
+    /// It lies at `ground` (scene space) and thins above by e every `height`; 0: the same everywhere.
+    pub height: f32,
+    pub ground: f32,
+    /// How uneven it is, 0 to 1.
+    pub wisps: f32,
+    /// How far the wind has carried it.
+    pub drift: [f32; 3],
+    /// The new frame's share of the average, and near a light that changes.
+    pub share: f32,
+    pub quick_share: f32,
+    /// Lamps held against one another for a cell's one ray.
+    pub candidates: u32,
+}
+
+impl Medium {
+    fn words(&self, shafts: usize, reset: bool) -> [u32; MEDIUM_WORDS] {
+        let near = self.near.max(1.0);
+        let step = (1.0 + self.end / near).ln() / CELLS[2] as f32;
+        let thin = if self.height > 0.0 { 1.0 / self.height } else { 0.0 };
+        let [dx, dy, dz] = self.drift;
+        let floats = [
+            near, step, self.end, self.thins, self.albedo, self.extinction, self.phase, thin, dx, dy, dz, self.ground,
+            self.share.clamp(1e-3, 1.0), self.quick_share, self.candidates as f32, shafts as f32,
+        ];
+        let mut out = [0; MEDIUM_WORDS];
+        for (word, value) in out.iter_mut().zip(floats) {
+            *word = value.to_bits();
+        }
+        out[16] = if reset { RESET } else { 0 };
+        out[17] = self.wisps.to_bits();
+        out[18] = self.even.to_bits();
+        out[19] = self.room.to_bits();
+        out
+    }
+}
+
+/// Daylight let in by an opening: `PtShaft`. Scene space; `u`, `v` and `axis` unit vectors.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shaft {
+    /// The opening's middle.
+    pub a: [f32; 3],
+    /// The way in, and how far the light is followed at full strength.
+    pub axis: [f32; 3],
+    pub length: f32,
+    /// The opening's own axes; half its size there, and the light's at `length`.
+    pub u: [f32; 3],
+    pub v: [f32; 3],
+    pub half_a: [f32; 2],
+    pub half_b: [f32; 2],
+    /// How far the opening leans along `axis` a unit of `u` and of `v`.
+    pub lean: [f32; 2],
+    /// The irradiance on a surface facing it in the opening.
+    pub light: [f32; 3],
+}
+
+impl Shaft {
+    fn words(&self) -> [u32; SHAFT_WORDS] {
+        let ([ax, ay, az], [dx, dy, dz], [ux, uy, uz], [vx, vy, vz], [r, g, b]) = (self.a, self.axis, self.u, self.v, self.light);
+        let ([a0, a1], [b0, b1], [lu, lv]) = (self.half_a, self.half_b, self.lean);
+        [ax, ay, az, self.length, dx, dy, dz, lu, ux, uy, uz, lv, vx, vy, vz, 0.0, a0, a1, b0, b1, r, g, b, 0.0].map(f32::to_bits)
+    }
+}
+
+fn volume(device: &wgpu::Device, label: &str, [width, height, depth_or_array_layers]: [u32; 3]) -> TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn row(device: &wgpu::Device) -> wgpu::Buffer {
+    let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_fog"), size: 4 * MEDIUM_WORDS as u64, usage, mapped_at_creation: false })
+}
+
+/// The finished air of a frame, as the composite reads it.
+pub struct Air {
+    pub(crate) row: wgpu::Buffer,
+    pub(crate) sum: TextureView,
+    pub(crate) sampler: wgpu::Sampler,
+}
+
+impl Air {
+    fn new(device: &wgpu::Device, cells: [u32; 3]) -> Air {
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("pt_fog"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        Air { row: row(device), sum: volume(device, "pt_fog_sum", cells), sampler }
+    }
+
+    /// None at all: a row of zeros says the grid ends at the eye.
+    pub(crate) fn clear(device: &wgpu::Device) -> Air {
+        Air::new(device, [1; 3])
+    }
+
+    /// The light added up (rgb) and the share let through (a), cell by cell.
+    pub fn sum(&self) -> &TextureView {
+        &self.sum
+    }
+}
+
+/// The grid's textures: 21 MiB.
+pub struct Fog {
+    air: Air,
+    reach: TextureView,
+    light: [TextureView; 2],
+    /// Which of `light` the last frame wrote.
+    last: usize,
+    shafts: wgpu::Buffer,
+}
+
+impl Fog {
+    pub fn new(device: &wgpu::Device) -> Fog {
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        Fog {
+            air: Air::new(device, CELLS),
+            reach: texture(device, "pt_fog_reach", [CELLS[0], CELLS[1]], REACH_FORMAT),
+            light: ["pt_fog_light_a", "pt_fog_light_b"].map(|label| volume(device, label, CELLS)),
+            last: 0,
+            shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
+        }
+    }
+
+    /// The frame's rows; `reset`: nothing of the frame before is taken.
+    pub fn write(&self, queue: &wgpu::Queue, medium: &Medium, shafts: &[Shaft], reset: bool) {
+        let shafts = &shafts[..shafts.len().min(MOST_SHAFTS)];
+        queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(shafts.len(), reset)));
+        if !shafts.is_empty() {
+            let words: Vec<u32> = shafts.iter().flat_map(Shaft::words).collect();
+            queue.write_buffer(&self.shafts, 0, &bytes(&words));
+        }
+    }
+
+    pub fn air(&self) -> &Air {
+        &self.air
+    }
+}
+
+/// The kernels.
+pub struct Fogger {
+    reach: Kernel,
+    light: Kernel,
+    sum: Kernel,
+}
+
+impl Fogger {
+    /// As [`crate::trace::Tracer::new`].
+    pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Fogger, String> {
+        let aimed = aim::layout(device);
+        let rows = || Entries::new(ShaderStages::COMPUTE).uniform();
+        let reach = rows().textures(1, TextureSampleType::Depth).outputs(&[REACH_FORMAT]);
+        let light = rows().read().floats(1).volume().sampler().volume_output(FORMAT);
+        let sum = rows().volume().volume_output(FORMAT);
+        let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
+        Ok(Fogger { reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
+    }
+
+    /// The frame's light in the air, after [`Fog::write`] and the tracer, whose `aim` it takes. `depth`: the surfaces'. A frame left out must
+    /// be followed by one that is written with `reset`.
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: Traced, aim: &Aim, fog: &mut Fog) {
+        let aimed = aim.group(device, scene.listed);
+        let view = BindingResource::TextureView;
+        let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
+        let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
+        let mut run = |kernel: &Kernel, own: Vec<BindingResource<'_>>, groups: [u32; 3]| {
+            let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(kernel.label), timestamp_writes: None });
+            pass.set_pipeline(&kernel.pipeline);
+            for (i, group) in [&own, scene.groups[0], scene.groups[1], &aimed].into_iter().enumerate() {
+                pass.set_bind_group(i as u32, group, &[]);
+            }
+            let [x, y, z] = groups;
+            pass.dispatch_workgroups(x, y, z);
+        };
+        let [x, y, z] = CELLS;
+        run(&self.reach, vec![view(depth), view(&fog.reach)], [x.div_ceil(8), y.div_ceil(8), 1]);
+        run(
+            &self.light,
+            vec![fog.shafts.as_entire_binding(), view(&fog.reach), view(old), BindingResource::Sampler(&fog.air.sampler), view(new)],
+            [x.div_ceil(4), y.div_ceil(4), z.div_ceil(4)],
+        );
+        run(&self.sum, vec![view(new), view(&fog.air.sum)], [x.div_ceil(8), y.div_ceil(8), 1]);
+        fog.last = 1 - fog.last;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trace::tests::{EMPTY_LIBRARY, validated};
+
+    const ROOM: Medium = Medium {
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15, room: 1.0,
+        drift: [1.0, 2.0, 3.0],
+        share: 0.08, quick_share: 0.25, candidates: 12,
+    };
+
+    #[test]
+    fn the_kernels_are_valid_and_their_rows_as_long_as_the_shaders() {
+        let module = validated("fog", &fog_text(&[EMPTY_LIBRARY]));
+        for (name, words) in [("PtFog", MEDIUM_WORDS), ("PtShaft", SHAFT_WORDS)] {
+            let found = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).map(|(_, t)| &t.inner);
+            assert!(matches!(found, Some(naga::TypeInner::Struct { span, .. }) if *span as usize == 4 * words), "{name}: {found:?}");
+        }
+        assert!(GRID.contains(&format!("const PT_FOG_CELLS: vec3<u32> = vec3({}u, {}u, {}u);", CELLS[0], CELLS[1], CELLS[2])));
+        assert!(GRID.contains(&format!("const PT_FOG_RESET: u32 = {RESET}u;")));
+    }
+
+    #[test]
+    fn the_grid_ends_where_it_says_and_starts_fine() {
+        let w = ROOM.words(3, true).map(f32::from_bits);
+        let depth = |slice: f32| w[0] * ((w[1] * slice).exp() - 1.0);
+        assert!((depth(CELLS[2] as f32) - ROOM.end).abs() < 0.5);
+        assert!(depth(1.0) < 15.0, "{}", depth(1.0));
+        assert_eq!((w[15], ROOM.words(0, true)[16], ROOM.words(0, false)[16]), (3.0, RESET, 0));
+    }
+
+    /// The design's rule: dust, not haze.
+    #[test]
+    fn ten_metres_of_a_room_hide_little() {
+        let hidden = 1.0 - (-ROOM.extinction * 700.0f32).exp();
+        assert!((0.03..0.14).contains(&hidden), "{hidden}");
+    }
+}

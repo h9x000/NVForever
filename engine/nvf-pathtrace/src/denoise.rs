@@ -1,7 +1,9 @@
 //! The denoiser and the composite: the traced light averaged over time and space (`temporal.wgsl`,
 //! `resolve.wgsl`, `atrous.wgsl`; the method in `filter.wgsl`), given back the surfaces' colour,
-//! dimmed by the fog and added to the main texture (`composite.wgsl`).
+//! dimmed by the fog and added to the main texture, with the light in the air over it
+//! (`composite.wgsl`).
 
+use crate::fog::Air;
 use crate::layout::kernel;
 use crate::trace::{COMMON, Entries, Kernel, Raw, SIGNAL_FORMAT, Surfaces, group, texture};
 use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, TextureView};
@@ -31,7 +33,7 @@ pub fn atrous_text() -> String {
 }
 
 pub fn composite_text() -> String {
-    kernel(&[COMMON, COMPOSITE])
+    kernel(&[COMMON, crate::fog::GRID, COMPOSITE])
 }
 
 /// The averages one frame leaves to the next.
@@ -145,6 +147,8 @@ pub struct Composite {
     /// The developer's views, in the picture's place.
     replaces: wgpu::RenderPipeline,
     pub format: TextureFormat,
+    /// Bound where no light in the air is given.
+    clear: Air,
 }
 
 impl Composite {
@@ -152,9 +156,9 @@ impl Composite {
         crate::scoped(device, "pt_composite", || {
             let label = Some("pt_composite");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source: wgpu::ShaderSource::Wgsl(composite_text().into()) });
-            let layout = Entries::new(ShaderStages::FRAGMENT).floats(4).textures(1, TextureSampleType::Depth).floats(2).layout(device, "pt_composite");
+            let layout = Entries::new(ShaderStages::FRAGMENT).floats(4).textures(1, TextureSampleType::Depth).floats(2).uniform().volume().sampler().layout(device, "pt_composite");
             let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-            let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+            let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
             let pipeline = |blend| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label,
@@ -170,15 +174,18 @@ impl Composite {
                 })
             };
             let (adds, replaces) = (pipeline(Some(wgpu::BlendState { color: add, alpha: add })), pipeline(None));
-            Composite { layout, adds, replaces, format }
+            Composite { layout, adds, replaces, format, clear: Air::clear(device) }
         })
     }
 
-    /// Adds the light to `target`'s drawn rectangle; `view` (the frame's): shown in its place.
+    /// Adds the light to `target`'s drawn rectangle, then `air` over it; `view` (the frame's): shown in
+    /// its place.
     #[allow(clippy::too_many_arguments)] // The frame's parts, each once.
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, light: [&TextureView; 2], target: &TextureView, size: [u32; 2], view: u32) {
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, light: [&TextureView; 2], air: Option<&Air>, target: &TextureView, size: [u32; 2], view: u32) {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &light[0], &light[1]]).map(|v| BindingResource::TextureView(v)));
+        let air = air.unwrap_or(&self.clear);
+        own.extend([air.row.as_entire_binding(), BindingResource::TextureView(&air.sum), BindingResource::Sampler(&air.sampler)]);
         let own = group(device, "pt_composite", &self.layout, own);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("pt_composite"),

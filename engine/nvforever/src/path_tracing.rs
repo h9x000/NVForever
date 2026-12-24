@@ -27,7 +27,9 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+mod clouds;
 pub(crate) mod denoise;
+pub(crate) mod fog;
 pub(crate) mod frame;
 pub(crate) mod lights;
 pub(crate) mod look;
@@ -94,6 +96,7 @@ pub(crate) fn on() -> bool {
 /// The device cannot (scene.rs, once, as the renderer is made): the raster lighting comes back.
 pub(crate) fn refuse() {
     let _ = STATE.compare_exchange(ASKED, REFUSED, Ordering::Relaxed, Ordering::Relaxed);
+    fog::dim_painted(false);
 }
 
 /// Whether DLSS Ray Reconstruction takes the traced light as it is this frame (rr.rs): the denoiser
@@ -143,8 +146,10 @@ impl Plugin for PathTracingPlugin {
         scene::build(app);
         materials::build(app);
         lights::build(app);
+        clouds::build(app);
         frame::build(app);
         trace::build(app);
+        fog::build(app);
         denoise::build(app);
         rr::build(app);
     }
