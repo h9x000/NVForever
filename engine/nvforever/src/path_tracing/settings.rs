@@ -148,7 +148,7 @@ fn note_of(answer: Answer, reason: Option<&str>, on: bool) -> Option<String> {
         .filter(|_| answer == Answer::Short)
         .map(note)
         .filter(|n| nvf_play::settings::note_over_budget(n).is_none())
-        .or_else(|| Some(note(&fnv_util::words::tr(words))))
+        .or_else(|| Some(note(fnv_util::words::tr(words))))
 }
 
 fn row_on(w: &World) -> bool {
