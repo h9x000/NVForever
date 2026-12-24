@@ -431,7 +431,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_folder_with_the_first_four_gets_only_the_frame_generation_files() {
+    fn a_folder_with_the_first_four_gets_only_the_files_it_lacks() {
         let root = scratch("add-frame-generation");
         let target = root.join("dlss");
         fs::create_dir(&target).unwrap();
@@ -452,7 +452,7 @@ pub(super) mod tests {
         .unwrap();
         drop(staging);
         assert_eq!(moves, files[4..].iter().map(|file| file.name).collect::<Vec<_>>());
-        assert_eq!(listing(&target).len(), 8);
+        assert_eq!(listing(&target).len(), 10);
         for (file, bytes) in files.iter().zip(&data) {
             assert_eq!(fs::read(target.join(file.name)).unwrap(), *bytes);
         }

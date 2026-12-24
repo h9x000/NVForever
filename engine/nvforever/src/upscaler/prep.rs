@@ -185,7 +185,8 @@ pub(crate) fn policy(
 ) -> Option<Policy> {
     match settings {
         UpscaleSettings::Fsr(fsr) => crate::fsr::policy(fsr.quality, output, limits),
-        UpscaleSettings::Dlss(quality) => crate::dlss::sizing::policy(quality, output, dlss_optimal(quality)),
+        UpscaleSettings::Dlss(quality) => crate::dlss::sizing::policy(quality, output, dlss_optimal(quality))
+            .map(|p| crate::dlss::sizing::with_reconstruction(p, crate::path_tracing::reconstructing())),
         UpscaleSettings::Sgsr2(quality) => super::sgsr2::policy(quality, output, limits),
         UpscaleSettings::Bilinear(quality) => super::scale::bilinear_policy(quality, output, limits),
         UpscaleSettings::Scale(asked) => super::scale::policy(asked, output, limits),

@@ -6,7 +6,7 @@
 //! late (OptiScaler's runtime once the renderer asks for it); each module is named once.
 //!
 //! NVForever's own: the program, the Streamline and DLSS files `nvf-dlss-files` lists
-//! (`RELEASE_DLLS`, `FILES`, `FG_FILES`), NVIDIA's `nvngx_*.dll` (not pinned, preflight.rs)
+//! (`RELEASE_DLLS`, `FILES`, `FG_FILES`, `RR_FILES`), NVIDIA's `nvngx_*.dll` (not pinned, preflight.rs)
 //! and FidelityFX's Vulkan DLLs (`amd_fidelityfx_*_vk.dll`, ffx_api.rs) [design: the files
 //! the release and the downloads put there]. A foreign file named as a Windows DLL that
 //! games load ([`STAND_INS`]) is said to stand in for it: that is how such mods get loaded
@@ -51,7 +51,7 @@ impl Plugin for ForeignModulesPlugin {
 /// Whether a module of this file name is one NVForever ships (module notes).
 pub fn ours(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    let listed = nvf_dlss_files::RELEASE_DLLS.iter().map(|(f, _)| *f).chain(nvf_dlss_files::FILES).chain(nvf_dlss_files::FG_FILES).any(|f| f.eq_ignore_ascii_case(&n));
+    let listed = nvf_dlss_files::RELEASE_DLLS.iter().map(|(f, _)| *f).chain(nvf_dlss_files::FILES).chain(nvf_dlss_files::FG_FILES).chain(nvf_dlss_files::RR_FILES).any(|f| f.eq_ignore_ascii_case(&n));
     listed
         || n == "nvforever.exe"
         || n == "nvf-viewer.exe"
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_files_nvforever_ships_are_its_own() {
-        for n in ["nvforever.exe", "sl.interposer.dll", "SL.COMMON.DLL", "NvLowLatencyVk.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"] {
+        for n in ["nvforever.exe", "sl.interposer.dll", "SL.COMMON.DLL", "NvLowLatencyVk.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll", "sl.dlss_d.dll", "nvngx_dlssd.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"] {
             assert!(ours(n), "{n}");
         }
         for n in ["dxgi.dll", "MochizukiNrRuntime.dll", "amd_fidelityfx_upscaler_dx12.dll", "libxess.dll"] {

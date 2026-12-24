@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use bevy::math::UVec2;
 
 use crate::memory_budget::{GPU_PRESSURE, RAM_PRESSURE};
+use crate::path_tracing::rr::{Denoiser, Why};
 use crate::upscaler::{DlssModel, DrawnUpscale, UpscalerChoice};
 /// The loaded row's counts, as the stress samples read them.
 pub use crate::stress_sample::Loaded;
@@ -284,6 +285,8 @@ pub struct Upscale {
     pub model: DlssModel,
     pub drawn: Option<DrawnUpscale>,
     pub window: Option<UVec2>,
+    /// Which denoiser the path tracer's light goes through; `None` while nothing is traced.
+    pub denoiser: Option<Denoiser>,
 }
 
 /// A frame's main-thread, render-thread and GPU time, ms, each the mean over the
@@ -433,13 +436,39 @@ fn choice_text(choice: UpscalerChoice) -> String {
 ///   #2242's "what actually draws"];
 /// - nothing effective: `Off` and the window's size;
 /// - else (a switch the render world has not drawn yet, no camera, a loading screen): the
-///   effective choice and `--`.
+///   effective choice and `--`;
+/// - while path tracing draws, then its denoiser and why it is not Ray Reconstruction:
+///   `DLSS Quality  853x480 -> 1280x720  model Default  denoiser built-in (files missing)`.
 pub fn upscale_text(u: &Upscale) -> String {
+    let mut text = upscaler_text(u);
+    if let Some(denoiser) = u.denoiser {
+        text += "  ";
+        text += &fnv_util::words::trf("denoiser {name}", &[("name", &denoiser_name(denoiser))]);
+    }
+    text
+}
+
+fn denoiser_name(denoiser: Denoiser) -> String {
+    use fnv_util::words::{tr, trf};
+    let why = match denoiser {
+        // A brand name, as the upscalers'.
+        Denoiser::RayReconstruction => return "DLSS Ray Reconstruction".to_string(),
+        Denoiser::BuiltIn(Why::NoDlss) => tr("DLSS is not drawing"),
+        Denoiser::BuiltIn(Why::FilesMissing) => tr("Ray Reconstruction files missing"),
+        Denoiser::BuiltIn(Why::GpuNotSupported) => tr("Not on this GPU"),
+        Denoiser::BuiltIn(Why::DriverOld) => tr("Needs a newer NVIDIA driver"),
+        Denoiser::BuiltIn(Why::Failed) => tr("Ray Reconstruction failed"),
+    };
+    trf("built-in ({why})", &[("why", &why)])
+}
+
+fn upscaler_text(u: &Upscale) -> String {
     let off = || fnv_util::words::tr("Off").to_string();
     match (u.effective, u.drawn) {
         (e, Some(DrawnUpscale::Upscaled { choice, render, output })) if choice == e => {
             let mut text = format!("{}  {} -> {}", choice_text(choice), size(render), size(output));
-            if choice.is_dlss() {
+            // The model is Super Resolution's; Ray Reconstruction draws with its own.
+            if choice.is_dlss() && u.denoiser != Some(Denoiser::RayReconstruction) {
                 text += "  ";
                 text += &fnv_util::words::trf("model {model}", &[("model", &fnv_util::words::tr(u.model.name()))]);
             }
@@ -895,7 +924,7 @@ mod tests {
             ram_warn: false,
             split: Some(Split { main_ms: 9.8, extract_ms: 0.0, render_ms: Some(4.1), wait_ms: Some(1.5), gpu_ms: None }),
             loaded: Some(Loaded { cells: 9, refs: 2410, actors: 12, entities: 18_240, ring_refs: 0 }),
-            upscale: Some(Upscale { effective: UpscalerChoice::Off, model: DlssModel::Default, drawn: None, window: Some(UVec2::new(1280, 720)) }),
+            upscale: Some(Upscale { effective: UpscalerChoice::Off, model: DlssModel::Default, drawn: None, window: Some(UVec2::new(1280, 720)), denoiser: None }),
         };
         let defaults = rows(&r, &on);
         assert_eq!(defaults.iter().map(|r| r.label).collect::<Vec<_>>(), ["FPS", "CPU", "GPU", "VRAM", "RAM", "NVF"]);
@@ -958,7 +987,7 @@ mod tests {
         use crate::upscaler::UpscaleQuality::*;
         let (render, output) = (UVec2::new(853, 480), UVec2::new(1280, 720));
         let window = Some(output);
-        let reading = |effective, drawn| Upscale { effective, model: DlssModel::Default, drawn, window };
+        let reading = |effective, drawn| Upscale { effective, model: DlssModel::Default, drawn, window, denoiser: None };
         let upscaled = |choice, render| Some(DrawnUpscale::Upscaled { choice, render, output });
         // Drawn by the effective upscaler: the sizes, and for DLSS the model.
         let dlss = UpscalerChoice::Dlss(Quality);
@@ -968,7 +997,12 @@ mod tests {
             assert_eq!(text, format!("DLSS Quality  853x480 -> 1280x720  model {}", model.name()), "{model:?}");
         }
         let fsr = UpscalerChoice::Fsr(Balanced);
-        let fhd = Upscale { effective: fsr, model: DlssModel::K, drawn: Some(DrawnUpscale::Upscaled { choice: fsr, render: UVec2::new(1129, 635), output: UVec2::new(1920, 1080) }), window: Some(UVec2::new(1920, 1080)) };
+        let fhd = Upscale { effective: fsr, model: DlssModel::K, drawn: Some(DrawnUpscale::Upscaled { choice: fsr, render: UVec2::new(1129, 635), output: UVec2::new(1920, 1080) }), window: Some(UVec2::new(1920, 1080)), denoiser: None };
+        // Path tracing's denoiser at the end; with Ray Reconstruction no model, which is not its.
+        let traced = |denoiser| upscale_text(&Upscale { denoiser: Some(denoiser), ..reading(dlss, upscaled(dlss, UVec2::new(853, 480))) });
+        assert!(traced(Denoiser::RayReconstruction).ends_with("1280x720  denoiser DLSS Ray Reconstruction"), "{}", traced(Denoiser::RayReconstruction));
+        let missing = traced(Denoiser::BuiltIn(Why::FilesMissing));
+        assert!(missing.ends_with("  model Default  denoiser built-in (Ray Reconstruction files missing)"), "{missing}");
         assert_eq!(upscale_text(&fhd), "FSR 3.1 Balanced  1129x635 -> 1920x1080", "no model for FSR");
         let native_aa = UpscalerChoice::Fsr(NativeAa);
         assert_eq!(upscale_text(&reading(native_aa, upscaled(native_aa, output))), "FSR 3.1 Native AA  1280x720 -> 1280x720");

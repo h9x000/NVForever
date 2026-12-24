@@ -506,7 +506,7 @@ fn with_key(label: &str, key: &str) -> String {
 
 /// The manual way, for a download that did not happen.
 fn manual_way() -> &'static str {
-    tr("Or get the files by hand: open the release page, download streamline-sdk-v2.14.16.zip and copy sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll, sl.dlss_g.dll, nvngx_dlssg.dll, sl.reflex.dll and sl.pcl.dll from its bin\\x64 folder into the dlss folder (never nvngx_update.exe), then restart.")
+    tr("Or get the files by hand: open the release page, download streamline-sdk-v2.14.16.zip and copy sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll, sl.dlss_g.dll, nvngx_dlssg.dll, sl.reflex.dll, sl.pcl.dll, sl.dlss_d.dll and nvngx_dlssd.dll from its bin\\x64 folder into the dlss folder (never nvngx_update.exe), then restart.")
 }
 
 /// Draw the dialog again when it changed.
@@ -537,8 +537,8 @@ fn draw(mut commands: Commands, mut d: ResMut<Dialog>, roots: Query<Entity, With
             match d.page {
                 Page::Licence => {
                     block(p, title, tr("Download DLSS"), TEXT_WIDTH, bright);
-                    block(p, small, tr("NVForever fetches eight files for DLSS upscaling and frame generation from NVIDIA's Streamline 2.14.16 release on GitHub: sl.interposer.dll, sl.common.dll, sl.dlss.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll, under Streamline's MIT licence, and nvngx_dlss.dll and nvngx_dlssg.dll, under NVIDIA's RTX SDKs licence below. Nothing is downloaded unless you accept it."), TEXT_WIDTH, dim);
-                    block(p, small, tr("NVIDIA's RTX SDKs licence for nvngx_dlss.dll and nvngx_dlssg.dll"), TEXT_WIDTH, bright);
+                    block(p, small, tr("NVForever fetches ten files for DLSS upscaling, frame generation and Ray Reconstruction from NVIDIA's Streamline 2.14.16 release on GitHub: sl.interposer.dll, sl.common.dll, sl.dlss.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll and sl.dlss_d.dll, under Streamline's MIT licence, and nvngx_dlss.dll, nvngx_dlssg.dll and nvngx_dlssd.dll, under NVIDIA's RTX SDKs licence below. Nothing is downloaded unless you accept it."), TEXT_WIDTH, dim);
+                    block(p, small, tr("NVIDIA's RTX SDKs licence for nvngx_dlss.dll, nvngx_dlssg.dll and nvngx_dlssd.dll"), TEXT_WIDTH, bright);
                     let step = small.font.size;
                     let shown = &d.lines[d.scroll.min(d.lines.len())..(d.scroll + VIEW_LINES).min(d.lines.len())];
                     p.spawn((

@@ -1,14 +1,15 @@
 //! The DLSS files, shared by the game (`engine/nvforever/src/dlss/`, `dlss_download/`) and the
 //! launcher (`crates/nvf-launcher`) so both run the one download (#2765):
 //!
-//! - [`download`]: Download DLSS… (#2250, #2409): the eight upscaling and frame generation
-//!   files from NVIDIA's own Streamline release, only after the player accepted NVIDIA's
+//! - [`download`]: Download DLSS… (#2250, #2409): the ten upscaling, frame generation
+//!   and Ray Reconstruction files from NVIDIA's own Streamline release, only after the player accepted NVIDIA's
 //!   licence ([`LICENCE`], [`download::LicenceAccepted`]), each pinned and checked, written only
 //!   when all pass;
 //! - [`security`] (Windows): the signature checks of `sl.interposer.dll` and NVIDIA's
 //!   `nvngx_*.dll`, which the game's loader also runs before loading them;
 //! - the DLSS folder ([`resolve_folder`]: `NVF_DLSS_DIR`, else `dlss` beside the program, else
-//!   the other channel's install's, #8793), the files it must hold ([`FILES`], [`FG_FILES`]) and the release's pins ([`RELEASE_DLLS`]).
+//!   the other channel's install's, #8793), the files it must hold ([`FILES`], [`FG_FILES`],
+//!   [`RR_FILES`]) and the release's pins ([`RELEASE_DLLS`]).
 //!
 //! Moved here unchanged from the game, apart from the paths: its log lines go through `tracing`
 //! (the game's log collects them as before) and the developer-only test address of the
@@ -40,6 +41,11 @@ pub const FILES: [&str; 4] = ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll
 /// `ProgrammingGuideDLSS_G.md` §8.0, `ProgrammingGuideReflex.md` §6.0;
 /// fork-notes `fg-facts.md` §1].
 pub const FG_FILES: [&str; 4] = ["sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll"];
+/// DLSS Ray Reconstruction's files beside [`FILES`]: the feature and its NGX model [documented:
+/// Streamline 2.14.16 `docs/ProgrammingGuideDLSS_RR.md`]. Optional: only path tracing asks for
+/// them, and without them DLSS and frame generation work as before
+/// (docs/design/dlss-ray-reconstruction.md).
+pub const RR_FILES: [&str; 2] = ["sl.dlss_d.dll", "nvngx_dlssd.dll"];
 
 /// NVIDIA's updater's name, which Streamline looks for beside the interposer [documented:
 /// `src/ota.cpp:206`].

@@ -1,10 +1,10 @@
 //! The DLSS card of Settings, Graphics (#2765): what DLSS needs and whether this PC has it,
-//! NVIDIA's licence, and the game's own Download DLSS… (`nvf-dlss-files`: the eight files
+//! NVIDIA's licence, and the game's own Download DLSS… (`nvf-dlss-files`: the ten files
 //! from NVIDIA's Streamline release, pinned and signature-checked, only after the player
 //! accepted the licence). Nothing goes online before I accept is clicked.
 
 use nvf_dlss_files::download::{Phase, Progress};
-use nvf_dlss_files::{FG_FILES, FILES};
+use nvf_dlss_files::{FG_FILES, FILES, RR_FILES};
 use std::path::{Path, PathBuf};
 
 /// What DLSS needs, as this PC has it.
@@ -15,17 +15,19 @@ pub struct Status {
     pub gpus: Vec<String>,
     /// The DLSS folder the game reads and the download writes, or why there is none.
     pub folder: Result<PathBuf, String>,
-    /// How many of the four upscaling files, and of the four frame generation files, it holds.
+    /// How many of the four upscaling files, of the four frame generation files, and of the two
+    /// Ray Reconstruction files, it holds.
     pub upscaling: usize,
     pub frame_generation: usize,
+    pub ray_reconstruction: usize,
 }
 
 impl Status {
     /// `game`: the program the launcher starts; the files go beside it, where it reads them.
     pub fn read(game: Option<&Path>) -> Status {
         let folder = folder_for(game);
-        let (upscaling, frame_generation) = folder.as_ref().map_or((0, 0), |f| (present(f, &FILES), present(f, &FG_FILES)));
-        Status { windows: cfg!(windows), gpus: gpu_names(), folder, upscaling, frame_generation }
+        let (upscaling, frame_generation, ray_reconstruction) = folder.as_ref().map_or((0, 0, 0), |f| (present(f, &FILES), present(f, &FG_FILES), present(f, &RR_FILES)));
+        Status { windows: cfg!(windows), gpus: gpu_names(), folder, upscaling, frame_generation, ray_reconstruction }
     }
 
     /// An NVIDIA RTX card is among the graphics cards (the game asks the driver itself at start;
@@ -34,9 +36,9 @@ impl Status {
         self.gpus.iter().any(|g| is_rtx(g))
     }
 
-    /// Every one of the eight files is there.
+    /// Every one of the ten files is there.
     pub fn complete(&self) -> bool {
-        self.upscaling == FILES.len() && self.frame_generation == FG_FILES.len()
+        self.upscaling == FILES.len() && self.frame_generation == FG_FILES.len() && self.ray_reconstruction == RR_FILES.len()
     }
 }
 
@@ -136,8 +138,10 @@ mod tests {
         assert!(is_rtx("NVIDIA RTX A2000"));
         assert!(!is_rtx("NVIDIA GeForce GTX 1080"));
         assert!(!is_rtx("AMD Radeon RX 7900 XTX"));
-        let s = Status { windows: true, gpus: vec!["Intel(R) UHD Graphics".into(), "NVIDIA GeForce RTX 3060".into()], folder: Err(String::new()), upscaling: 4, frame_generation: 3 };
+        let s = Status { windows: true, gpus: vec!["Intel(R) UHD Graphics".into(), "NVIDIA GeForce RTX 3060".into()], folder: Err(String::new()), upscaling: 4, frame_generation: 3, ray_reconstruction: 2 };
         assert!(s.rtx() && !s.complete());
+        assert!(!Status { frame_generation: 4, ray_reconstruction: 1, ..s.clone() }.complete());
+        assert!(Status { frame_generation: 4, ..s }.complete());
     }
 
     #[test]
@@ -149,14 +153,15 @@ mod tests {
         std::fs::write(d.join("nvngx_dlss.dll"), b"x").unwrap();
         assert_eq!(present(&d, &FILES), 2);
         assert_eq!(present(&d, &FG_FILES), 0);
+        assert_eq!(present(&d, &RR_FILES), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn progress_in_words() {
         let p = |phase, fetched, to_fetch| Progress { phase, fetched, to_fetch };
-        let (w, part) = progress_words(&p(Phase::File { name: "nvngx_dlss.dll", index: 4, of: 8 }, 1_048_576 * 5, 1_048_576 * 20));
-        assert_eq!(w, "nvngx_dlss.dll (4 of 8): 5.0 of 20.0 MB");
+        let (w, part) = progress_words(&p(Phase::File { name: "nvngx_dlss.dll", index: 4, of: 10 }, 1_048_576 * 5, 1_048_576 * 20));
+        assert_eq!(w, "nvngx_dlss.dll (4 of 10): 5.0 of 20.0 MB");
         assert_eq!(part, Some(0.25));
         assert_eq!(progress_words(&p(Phase::Connecting, 0, 0)).1, None);
         assert!(progress_words(&p(Phase::Failed(Failure::Http(404)), 0, 0)).0.contains("nothing was written: the server answered HTTP 404"));

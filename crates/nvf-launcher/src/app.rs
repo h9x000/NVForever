@@ -3926,7 +3926,7 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("NVIDIA DLSS").strong().size(17.0));
-            ui.label(RichText::new("An optional upscaler beside FSR 3.1 (and DLSS frame generation on RTX 40 or newer). NVForever ships no NVIDIA file: the four upscaling and four frame generation files come from NVIDIA's own Streamline release, under NVIDIA's licence.").small().color(theme::p().weak));
+            ui.label(RichText::new("An optional upscaler beside FSR 3.1 (and DLSS frame generation on RTX 40 or newer, and Ray Reconstruction for path tracing). NVForever ships no NVIDIA file: the four upscaling, four frame generation and two Ray Reconstruction files come from NVIDIA's own Streamline release, under NVIDIA's licence.").small().color(theme::p().weak));
             ui.add_space(6.0);
             let os_words = if s.windows { "Windows".to_string() } else { "Windows. The DLSS files are the Windows build, so this stays off here.".to_string() };
             need(ui, s.windows, os_words);
@@ -3938,6 +3938,7 @@ impl App {
             need(ui, s.rtx(), format!("An NVIDIA RTX graphics card with a current driver ({gpu})"));
             need(ui, s.upscaling == nvf_dlss_files::FILES.len(), format!("Upscaling files: {} of {}", s.upscaling, nvf_dlss_files::FILES.len()));
             need(ui, s.frame_generation == nvf_dlss_files::FG_FILES.len(), format!("Frame generation files: {} of {}", s.frame_generation, nvf_dlss_files::FG_FILES.len()));
+            need(ui, s.ray_reconstruction == nvf_dlss_files::RR_FILES.len(), format!("Ray Reconstruction files (path tracing only): {} of {}", s.ray_reconstruction, nvf_dlss_files::RR_FILES.len()));
             match &s.folder {
                 Ok(f) => ui.label(RichText::new(format!("In {}", f.display())).small().color(theme::p().weak)),
                 Err(e) => ui.label(RichText::new(e.clone()).small().color(theme::p().bad)),
@@ -3999,7 +4000,7 @@ impl App {
             ui.set_width(640.0);
             ui.label(RichText::new("NVIDIA's licence").size(20.0).strong().color(theme::p().accent_text));
             ui.add_space(6.0);
-            ui.label("Download DLSS fetches eight files from NVIDIA's Streamline 2.14.16 release on GitHub: the six sl.* files (MIT licence) and nvngx_dlss.dll and nvngx_dlssg.dll, under the licence below. Each file is checked against its pinned SHA-256 and NVIDIA's signatures, and nothing is written unless all pass; a file already in the dlss folder is kept.");
+            ui.label("Download DLSS fetches ten files from NVIDIA's Streamline 2.14.16 release on GitHub: the seven sl.* files (MIT licence) and nvngx_dlss.dll, nvngx_dlssg.dll and nvngx_dlssd.dll, under the licence below. Each file is checked against its pinned SHA-256 and NVIDIA's signatures, and nothing is written unless all pass; a file already in the dlss folder is kept.");
             ui.add_space(6.0);
             Frame::new().fill(theme::p().bg).corner_radius(theme::p().radius(4)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {

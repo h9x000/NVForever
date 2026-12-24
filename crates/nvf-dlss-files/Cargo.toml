@@ -1,6 +1,6 @@
 [package]
 name = "nvf-dlss-files"
-description = "The DLSS files: NVIDIA's licence, the licence-first download of the eight files from NVIDIA's Streamline release, their pins and signature checks, and the DLSS folder; shared by the game and the launcher (#2765)"
+description = "The DLSS files: NVIDIA's licence, the licence-first download of the ten files from NVIDIA's Streamline release, their pins and signature checks, and the DLSS folder; shared by the game and the launcher (#2765)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

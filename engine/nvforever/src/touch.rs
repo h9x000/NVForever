@@ -4519,6 +4519,7 @@ mod tests {
                 model: DlssModel::Default,
                 drawn: Some(DrawnUpscale::Upscaled { choice, render, output }),
                 window: Some(output),
+                denoiser: None,
             }),
         }
     }
