@@ -2026,6 +2026,12 @@ where
             .get_range(range)
             .expect("`Range` provided to `render_range()` is out of bounds");
 
+        // NVForever pass bind groups: before the first draw; they stay set over the pipelines'
+        // changes.
+        if let Some(groups) = world.get_resource::<NvfPassBindGroups>() {
+            groups.set(render_pass, view);
+        }
+
         let draw_functions = world.resource::<DrawFunctions<I>>();
         let mut draw_functions = draw_functions.write();
         draw_functions.prepare(world);
@@ -2043,6 +2049,36 @@ where
             }
         }
         Ok(())
+    }
+}
+
+/// NVForever pass bind groups (docs/design/path-tracing.md): bind groups past a mesh's own four,
+/// set in every pass of a sorted phase ahead of its draws, for the pipelines whose layout names
+/// them (nvforever `path_tracing/mirror.rs`). Without the resource nothing is set.
+#[derive(Resource, Clone)]
+pub struct NvfPassBindGroups {
+    /// The group of the first.
+    pub first: u32,
+    /// Those of one view.
+    pub view: Option<(Entity, Vec<wgpu::BindGroup>)>,
+    /// Those of every other view, of the same layouts.
+    pub others: Vec<wgpu::BindGroup>,
+}
+
+impl NvfPassBindGroups {
+    /// The groups of `view`.
+    pub fn of(&self, view: Entity) -> &[wgpu::BindGroup] {
+        match &self.view {
+            Some((own, groups)) if *own == view => groups,
+            _ => &self.others,
+        }
+    }
+
+    fn set(&self, render_pass: &mut TrackedRenderPass<'_>, view: Entity) {
+        let pass = render_pass.wgpu_pass();
+        for (index, group) in (self.first..).zip(self.of(view)) {
+            pass.set_bind_group(index, group, &[]);
+        }
     }
 }
 

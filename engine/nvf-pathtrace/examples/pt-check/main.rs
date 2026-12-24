@@ -414,7 +414,7 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 
 /// The air of the checks; air.wgsl has the same numbers.
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 1.0, drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 
@@ -450,6 +450,35 @@ fn dark_room(slot: bool) -> Plan {
 /// `p` where `plain` has something.
 fn masked(p: &Picture, plain: &Picture) -> Picture {
     Picture { size: p.size, texels: p.texels.iter().zip(&plain.texels).map(|(t, b)| if b[3] > 0.0 { *t } else { [0.0; 4] }).collect() }
+}
+
+/// `plain` less the pixels within two of one it has nothing for: the frames' jitter takes a thin glowing
+/// tube into its neighbours.
+fn clear_of_glow(plain: &Picture) -> Picture {
+    let [w, h] = plain.size.map(|v| v as usize);
+    let texels = (0..w * h).map(|i| {
+        let (x, y) = (i % w, i / w);
+        let near = |a: usize, most: usize| a.saturating_sub(2)..(a + 3).min(most);
+        if near(y, h).all(|v| near(x, w).all(|u| plain.texels[v * w + u][3] > 0.0)) { plain.texels[i] } else { [0.0; 4] }
+    });
+    Picture { size: plain.size, texels: texels.collect() }
+}
+
+/// How blotchy `p` is: the root mean square and the largest of its blocks' (16 pixels) difference from
+/// `plain`, over the picture's mean. Blocks `plain` has a hole in are left out.
+fn blotches(p: &Picture, plain: &Picture) -> (f64, f64) {
+    let [w, h] = plain.size.map(|v| v as usize);
+    let level = |t: &[f32; 4]| f64::from(t[0] + t[1] + t[2]) / 3.0;
+    let mut off = Vec::new();
+    for (by, bx) in (0..h / 16).flat_map(|y| (0..w / 16).map(move |x| (y, x))) {
+        let cells: Vec<usize> = (0..256).map(|i| (by * 16 + i / 16) * w + bx * 16 + i % 16).collect();
+        if cells.iter().all(|c| plain.texels[*c][3] > 0.0) {
+            off.push(cells.iter().map(|c| level(&p.texels[*c]) - level(&plain.texels[*c])).sum::<f64>() / 256.0);
+        }
+    }
+    let mean = plain.mean(|_, _| true);
+    let square = off.iter().map(|d| d * d).sum::<f64>() / off.len() as f64;
+    (square.sqrt() / mean, off.iter().fold(0.0, |m: f64, d| m.max(d.abs())) / mean)
 }
 
 /// The light in the air against the plain one: still, walking, and once its lamp is out.
@@ -505,6 +534,33 @@ fn air(rig: &Rig, checks: &mut Checks) {
         let left = masked(&run.picture(&run.main), &plain).mean(|_, _| true) / masked(&still, &plain).mean(|_, _| true);
         checks.say(left < 0.35, format!("air, {name}: {:.0} % of the light is left 15 frames after it went (35 % allowed)", left * 100.0));
     }
+    // Glowing surfaces, asked directly against one ray any way; the walls black, as above.
+    let mut plan = neon(vec![]);
+    for o in &mut plan.objects {
+        o.material = Material { emissive: o.material.emissive, flags: o.material.flags, reflectance: 0.0, ..paint([0.0; 3], 1.0) };
+    }
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+    run.medium = Some((AIR, vec![], false));
+    let plain = clear_of_glow(&run.plain_air(&mut scene, NEON, 2000));
+    run.restart();
+    for i in 0..96 {
+        run.frame(&mut scene, NEON, halton(i), way, Light::Raw);
+    }
+    let still = run.picture(&run.main);
+    still.write("air-neon.ppm");
+    plain.write("air-neon-plain.ppm");
+    // How uneven it is ten frames after a reset and later, and what it was when a ray had to find the
+    // tubes by chance.
+    for (name, list, frames, most) in [("3 frames after a reset", true, 3, f64::MAX), ("10 frames after a reset", true, 10, 0.15), ("settled", true, 64, 0.15), ("settled, the tubes not listed", false, 64, f64::MAX)] {
+        scene.list = list;
+        run.restart();
+        for i in 0..frames {
+            run.frame(&mut scene, NEON, halton(i), way, Light::Raw);
+        }
+        let (usual, largest) = blotches(&masked(&run.picture(&run.main), &plain), &plain);
+        checks.say(usual < most, format!("air, neon, {name}: blotches of {:.1} % of the light, the largest {:.0} %", usual * 100.0, largest * 100.0));
+    }
+    checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
 /// The light cache against the plain integrator with bounces to spare, and what it does for one frame.

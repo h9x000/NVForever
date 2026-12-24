@@ -211,6 +211,8 @@ impl Material for WaterMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        // Path tracing: the water lit and mirrored by traced rays.
+        nvf_assets::traced_mirror::opt_in(descriptor);
         // Visible from below as well.
         descriptor.primitive.cull_mode = None;
         // Not in the depth prepass: the ambient occlusion's texels under the water are the

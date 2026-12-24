@@ -24,9 +24,27 @@ between the opaque pass and the water (`PtPass`) [design]:
    DLSS Ray Reconstruction acts it takes this stage's place.
 4. **Composite**: the light added to the picture, through the fog, and the light in the air before it.
 
-Water, glass, particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map
-follow as without it. The light is linear, in Physical lighting's units, so Physical lighting is on with
-it whatever its row says.
+Particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map follow as without
+it, and so do water and glass but for their light (next). The light is linear, in Physical lighting's
+units, so Physical lighting is on with it whatever its row says.
+
+## Water and glass
+
+They are drawn after the composite, over the finished picture, by their own shaders, which trace rays of
+their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror.rs`; the def
+`NVF_TRACED_MIRROR`) [design]:
+
+- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the three
+  lamps that give most there; the rest are dimmed by how open those three were.
+- **What they mirror**: one ray along the mirrored view. What it meets is lit in the same way, with a
+  constant share for the light that bounces; what it misses is the sky. By Fresnel's weight, over what is
+  seen through.
+- Nothing is random, so no denoiser has to know of it, ours or Ray Reconstruction.
+
+Which shapes: water, and what is blended by alpha and stands on its own (`nvf-assets/src/traced_mirror.rs`
+`nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
+come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
+(`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
 ## What aims the rays
 
@@ -71,6 +89,13 @@ Reconstruction or the upscaler.
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
+- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to six times more in a
+  weather whose own fog stands near, a third of it at night; thickest at the ground, gone some 20 m up. It
+  lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
+  made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
+  its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
+  has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
+  that row puts in the same air is taken off the dust, so neither is counted twice.
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes
   (`path_tracing/clouds.rs`), whatever that row says.
 
@@ -168,12 +193,15 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 
 ## Limits
 
-- Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
-  shadow maps are drawn [design].
+- Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
+  adds its light, refracts or is held in first person), without shadows, since no shadow maps are drawn
+  [design].
+- What water and glass mirror has no true bounce light, only an estimate; panes are not seen in it, nor
+  other water in water [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
-- Glass and other blends without a cut cast no shadow (what no ray meets is
-  counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
+- Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
+  `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
@@ -190,20 +218,22 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare.
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
   `traced-instance`, `light-cache`: magenta where no cell is known).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
-  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side).
+  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
+  `dust-patches`, `dust-height`, `dust-storm`.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.
