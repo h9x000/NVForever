@@ -356,7 +356,7 @@ mod tests {
             }
         }
         assert!(readers >= 4, "{readers}: the readers are found");
-        assert!(LIFT < 0.5);
+        const { assert!(LIFT < 0.5) };
     }
 
     /// Without path tracing the flag is 0 or 1 to the bit; with it, off and on are still told apart.
