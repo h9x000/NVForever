@@ -1421,6 +1421,9 @@ impl TextureSource for Stores<'_> {
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.textures.solid_texels(raw_path)
     }
+    fn texel_stats(&self, raw_path: &str) -> Option<crate::texture::TexelStats> {
+        self.textures.texel_stats(raw_path)
+    }
     fn resolve(&self, raw_path: &str) -> String {
         self.textures.resolve(raw_path)
     }
@@ -1512,6 +1515,9 @@ impl TextureSource for Deferred {
     }
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.workers.solid_texels(raw_path, &self.data)
+    }
+    fn texel_stats(&self, raw_path: &str) -> Option<crate::texture::TexelStats> {
+        self.workers.texel_stats(raw_path, &self.data)
     }
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
@@ -2445,6 +2451,13 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .chain(effect.iter())
         .flat_map(|c| c.materials.iter().filter(|m| m.target == MaterialTarget::Alpha).map(|m| m.shape.clone()))
         .collect();
+    let scrolled_shapes: HashSet<String> = idle
+        .iter()
+        .chain(door.iter().flat_map(|d| [&d.open, &d.close]))
+        .chain(groups.iter())
+        .chain(effect.iter())
+        .flat_map(|c| c.materials.iter().filter(|m| matches!(m.target, MaterialTarget::UvOffset(_) | MaterialTarget::UvScale(_) | MaterialTarget::UvRotate)).map(|m| m.shape.clone()))
+        .collect();
     // Nodes a clip of the rig shows and hides (`NiVisController`): their shapes are
     // built even when the file hides them, and spawn hidden in the rig.
     let vis_nodes: HashSet<String> = idle
@@ -2555,6 +2568,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // for models small enough to be a door.
     let mut handle_points: Vec<Vec3> = Vec::new();
     let mut drawn_over: Vec<String> = Vec::new();
+    let family = if crate::surface_class::active() { crate::nif_spawn::collision_family(&file, &dec) } else { None };
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -2599,6 +2613,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // Object LOD (the landscape's LOD chunks and blocks, nvforever lod.rs) takes no
         // authored set (#2981): its atlases are not the textures a pack's sets name.
         props.no_authored = is_lod_model(path);
+        props.family = family;
         props.animated_emissive = emissive_shapes.contains(&shape_name)
             || crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
         props.animated_alpha = alpha_shapes.contains(&shape_name);
@@ -2643,6 +2658,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
+        if let Some(share) = crate::room_rays::beam_share(&props, data, scrolled_shapes.contains(&shape_name)) {
+            let c = material.base.base_color.to_linear();
+            material.base.base_color = Color::LinearRgba(LinearRgba::new(c.red * share, c.green * share, c.blue * share, c.alpha));
+            info!("{path}: the painted beam {shape_name} is drawn at {:.0} % of its brightness", share * 100.0);
+        }
         // A billboard glow card's scale in its model (from below the root, which a placed
         // reference replaces): its fade then follows the reference's scale (#8385,
         // `nif_material::placed_soft_distance`). Only where a side is stored, so every other

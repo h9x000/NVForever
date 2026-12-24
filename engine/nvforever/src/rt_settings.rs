@@ -693,9 +693,19 @@ fn set_bounce(w: &mut World, on: bool) {
     }
 }
 
+/// The developer aid: `1` has every ray-traced feature that asks [`ray_features`] find a device
+/// without ray queries, to show what such a player gets.
+const NO_RAY_QUERIES_AID: &str = "NVF_PLAY_DEBUG_NO_RAY_QUERIES";
+
+/// The device's features, as the ray-traced features may use them ([`NO_RAY_QUERIES_AID`]).
+pub(crate) fn ray_features(device: &wgpu::Device) -> wgpu::Features {
+    let withheld = crate::dev_aids::var(NO_RAY_QUERIES_AID).is_some_and(|v| v.trim() == "1");
+    device.features().difference(if withheld { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() })
+}
+
 /// Whether `device` was made with ray queries (the refusal's kind).
 pub(crate) fn has_ray_queries(device: &wgpu::Device) -> bool {
-    device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    ray_features(device).contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
 }
 
 /// The four rows, in the Graphics group (settings.rs), each greyed while it is off and the device

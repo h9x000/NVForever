@@ -15,7 +15,13 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     var query: ray_query;
     rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, mask, tmin, tmax, origin, dir));
     while rayQueryProceed(&query) {}
-    let i = rayQueryGetCommittedIntersection(&query);
+    var i = rayQueryGetCommittedIntersection(&query);
+    // Past the back faces of one-sided surfaces, as scene.wgsl.
+    for (var step = 0u; step < 4u && i.kind != RAY_QUERY_INTERSECTION_NONE && !i.front_face && (pt_instances[i.instance_custom_data].flags & PT_FLAG_CULL_BACK) != 0u; step++) {
+        rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, mask, i.t + 1e-3, tmax, origin, dir));
+        while rayQueryProceed(&query) {}
+        i = rayQueryGetCommittedIntersection(&query);
+    }
     var hit: PtHit;
     hit.t = select(i.t, -1.0, i.kind == RAY_QUERY_INTERSECTION_NONE);
     hit.instance = i.instance_custom_data;
@@ -32,6 +38,20 @@ fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, tmin, tmax, origin, dir));
     while rayQueryProceed(&query) {}
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
+fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
+    return true;
+}
+
+fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> {
+    let first = pt_geometries[g].first_index + 3u * primitive;
+    let slab = pt_geometries[g].index_slab;
+    return vec3(pt_indices[slab].words[first], pt_indices[slab].words[first + 1u], pt_indices[slab].words[first + 2u]);
+}
+
+fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> {
+    return check_word3(pt_geometries[g], vertex, at);
 }
 
 fn check_word3(g: PtGeometry, vertex: u32, at: u32) -> vec3<f32> {
@@ -85,6 +105,10 @@ fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
     let u = dot(to, to) / (lamp.range * lamp.range);
     let w = saturate(1.0 - u * u);
     return lamp.light * (w * w * 0.22 / (u + 0.09));
+}
+
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> {
+    return pt_info.sun_light;
 }
 
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> {

@@ -1455,6 +1455,7 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // or a reflection there rests while it is on, each row's value kept, and Physical lighting is
     // on with it whatever its row says (nvforever path_tracing/settings.rs `effective`).
     ("physical-pbr", "path-tracing", &["Off"], "On with Path tracing."),
+    ("grade", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
     ("sun-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
     ("shadow-filter", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
     ("shadow-distance", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),

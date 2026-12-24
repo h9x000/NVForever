@@ -1,0 +1,363 @@
+// The light in the air [design]: dust and mist that lamps, the sun and the sky shine through, on a grid
+// of cells in the view (froxels), as in S. Hillaire, "Physically Based and Unified Volumetric Rendering
+// in Frostbite", and B. Wronski, "Volumetric Fog" (both SIGGRAPH 2014) [documented], with traced rays
+// in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, lamp_ray.wgsl,
+// aim.wgsl and fog_grid.wgsl. Three kernels, each with a group 0 of its own:
+//
+//   pt_fog_reach   how far each column of cells is seen;
+//   pt_fog_light   the light each cell's air would send to the eye were it all scattered, from one
+//                  point of it a frame, over the frames before;
+//   pt_fog_sum     along each column from the eye: the light added up to a cell's far side, and the
+//                  share of what lies behind that comes through.
+//
+// The cells hold light times how much is known of it (in 16ths of a frame), so that a cell nothing is
+// known of weighs nothing where cells are mixed.
+
+@group(0) @binding(1) var<uniform> pt_fog: PtFog;
+
+// ---- how far a column is seen ----
+
+@group(0) @binding(2) var pt_reach_depth: texture_depth_2d;
+@group(0) @binding(3) var pt_reach_out: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_reach(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= PT_FOG_CELLS.xy) {
+        return;
+    }
+    let first = (id.xy * pt_frame.size) / PT_FOG_CELLS.xy;
+    let end = max(((id.xy + 1u) * pt_frame.size + PT_FOG_CELLS.xy - 1u) / PT_FOG_CELLS.xy, first + 1u);
+    var farthest = 1.0;
+    for (var y = first.y; y < min(end.y, pt_frame.size.y); y++) {
+        for (var x = first.x; x < min(end.x, pt_frame.size.x); x++) {
+            farthest = min(farthest, textureLoad(pt_reach_depth, vec2<i32>(vec2(x, y)), 0));
+        }
+    }
+    var reach = pt_fog.curve.z;
+    if farthest > 0.0 {
+        let middle = 0.5 * vec2<f32>(first + end);
+        reach = min(reach, pt_project(pt_frame.clip_from_world, pt_unproject(pt_frame.world_from_clip, middle, farthest)).z);
+    }
+    textureStore(pt_reach_out, vec2<i32>(id.xy), vec4(reach, 0.0, 0.0, 0.0));
+}
+
+// ---- the light in the cells ----
+
+// Daylight that a window lets into a room as a shaft (nvforever path_tracing/fog.rs): the opening's
+// middle, the way in, the opening's own axes, half its size there and at the shaft's end.
+struct PtShaft {
+    a: vec3<f32>, length: f32,
+    axis: vec3<f32>, lean_u: f32,
+    u: vec3<f32>, lean_v: f32,
+    v: vec3<f32>, spare_0: f32,
+    halves: vec4<f32>,
+    light: vec3<f32>, spare_1: f32,
+}
+
+@group(0) @binding(2) var<storage, read> pt_shafts: array<PtShaft>;
+@group(0) @binding(3) var pt_light_reach: texture_2d<f32>;
+@group(0) @binding(4) var pt_light_before: texture_3d<f32>;
+@group(0) @binding(5) var pt_light_sampler: sampler;
+@group(0) @binding(6) var pt_light_out: texture_storage_3d<rgba16float, write>;
+
+const PT_FOG_FAR: f32 = 1.0e6;
+// The most light one frame's point gives a cell [design]: a ray that happens on a small bright tube
+// must not flash.
+const PT_FOG_MOST: f32 = 12.0;
+// Nor nearer than this [design]: many lamps hang in the air with no fixture, and a hot core would show it.
+const PT_FOG_NEAR: f32 = 48.0;
+// How far the sky's light in the air goes to grey [design]: dust is no blue haze.
+const PT_FOG_SKY_GREY: f32 = 0.7;
+// A shaft's border, as a share of its half width, over which it fades.
+const PT_SHAFT_SOFT: f32 = 0.25;
+
+// L. Henyey and J. Greenstein's phase function [documented]; `cosine` between the light's way and the
+// way to the eye. Its mean over the sphere is 1 / 4 pi.
+fn pt_fog_phase(cosine: f32) -> f32 {
+    let g = pt_fog.air.z;
+    let k = max(1.0 + g * g - 2.0 * g * cosine, 1e-4);
+    return mix((1.0 - g * g) / (k * sqrt(k)), 1.0, pt_fog.even) / (4.0 * PT_PI);
+}
+
+struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, shaft: bool, quick: bool }
+
+// `half_width`: half the cell's width. Nearer than that the light is no brighter: a cell beside a bulb would
+// flash as its point moves.
+fn pt_fog_lamp(lamp: PtLamp, p: vec3<f32>, view: vec3<f32>, half_width: f32) -> PtAirLight {
+    var out: PtAirLight;
+    let to = lamp.position - p;
+    let d = max(length(to), 1e-3);
+    let held = max(d, max(half_width, PT_FOG_NEAR));
+    if held >= lamp.range {
+        return out;
+    }
+    out.dir = to / d;
+    out.reach = d;
+    out.light = pt_lamp_light(lamp, lamp.position - out.dir * held) * pt_fog_phase(dot(out.dir, view));
+    out.quick = (lamp.flags & PT_LAMP_QUICK) != 0u;
+    return out;
+}
+
+fn pt_fog_shaft(s: PtShaft, p: vec3<f32>, view: vec3<f32>) -> PtAirLight {
+    var out: PtAirLight;
+    let rel = p - s.a;
+    let across = vec2(dot(rel, s.u), dot(rel, s.v));
+    let along = dot(rel, s.axis) - dot(across, vec2(s.lean_u, s.lean_v));
+    let t = along / s.length;
+    if t <= 0.0 || t >= 1.5 {
+        return out;
+    }
+    let size = max(mix(s.halves.xy, s.halves.zw, t), vec2(1e-2));
+    let place = across / size;
+    let edge = smoothstep(vec2(1.0), vec2(1.0 - PT_SHAFT_SOFT), abs(place));
+    let share = edge.x * edge.y * smoothstep(1.5, 0.8, t);
+    if share <= 0.0 {
+        return out;
+    }
+    let from_at = place * s.halves.xy;
+    let to = s.a + s.u * from_at.x + s.v * from_at.y + s.axis * dot(from_at, vec2(s.lean_u, s.lean_v)) - p;
+    let d = max(length(to), 1e-3);
+    out.dir = to / d;
+    out.reach = d;
+    // As wide as it gets, as thin.
+    let spread = (s.halves.x * s.halves.y) / (size.x * size.y);
+    out.light = s.light * (share * min(spread, 1.0) * pt_fog_phase(dot(out.dir, view)));
+    out.shaft = true;
+    return out;
+}
+
+struct PtAir { light: vec3<f32>, quick: bool }
+
+// The light a unit of scattering at `p` sends to the eye, `view` the way there from the eye.
+fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool) -> PtAir {
+    var out: PtAir;
+    // Lamps in reach and shafts: one kept of a few, by the light it would bring unshadowed (as `pt_direct`).
+    let pick = pt_random2();
+    var near = pt_lamps_near(p);
+    let lamps = near.count;
+    let tries = min(lamps, u32(pt_fog.rates.z));
+    let every = f32(lamps) / f32(max(tries, 1u));
+    let shafts = u32(pt_fog.rates.w);
+    var choose = pick.y;
+    var total = 0.0;
+    var quick = 0.0;
+    var kept: PtAirLight;
+    var kept_target = 0.0;
+    var kept_scale = 1.0;
+    for (var i = 0u; i < tries + shafts; i++) {
+        var way: PtAirLight;
+        var scale = 1.0;
+        if i < tries {
+            let index = min(select(u32((f32(i) + pick.x) * every), i, tries == lamps), lamps - 1u);
+            way = pt_fog_lamp(pt_lamps[pt_lamp_nth(&near, index)], p, view, half_width);
+            scale = every;
+        } else {
+            way = pt_fog_shaft(pt_shafts[i - tries], p, view);
+        }
+        let weight = pt_luminance(way.light) * scale;
+        if !(weight > 0.0) {
+            continue;
+        }
+        total += weight;
+        quick += select(0.0, weight, way.quick);
+        let chance = weight / total;
+        if choose < chance {
+            choose = choose / chance;
+            kept = way;
+            kept_target = weight;
+            kept_scale = scale;
+        } else {
+            choose = (choose - chance) / (1.0 - chance);
+        }
+    }
+    if kept_target > 0.0 {
+        var open = false;
+        if kept.shaft {
+            // Up to the window, whose own glass and frame are in the opening.
+            let window = kept.reach - PT_HOUSING;
+            open = window <= 0.01 || pt_visible(p, kept.dir, 0.01, window, PT_MASK_ALL);
+        } else {
+            open = pt_lamp_open(p, kept.dir, 0.01, kept.reach, 0u);
+        }
+        if open {
+            out.light += kept.light * (kept_scale * total / kept_target);
+        }
+        out.quick = quick > 0.2 * total;
+    }
+
+    if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
+        let to = normalize(pt_info.sun_to);
+        let light = pt_sun_light(p) * pt_fog_phase(dot(to, view));
+        let dir = pt_cone_direction(to, 1.0 - pt_info.sun_cos, pt_random2());
+        if pt_luminance(light) > 0.0 && pt_visible(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL) {
+            out.light += light;
+        }
+    }
+
+    // The sky, the room's fill and glowing surfaces, by one ray any way.
+    if room_ray {
+        let u = pt_random2();
+        let z = 1.0 - 2.0 * u.x;
+        let r = sqrt(max(1.0 - z * z, 0.0));
+        let dir = vec3(r * cos(2.0 * PT_PI * u.y), z, r * sin(2.0 * PT_PI * u.y));
+        let hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+        var found = vec3(0.0);
+        if hit.t < 0.0 {
+            let sky = pt_miss(dir);
+            found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY);
+        } else {
+            let s = pt_surface(hit, dir, 0.25 * hit.t);
+            if !s.has_lamp {
+                found = s.emissive * select(1.0, pt_frame.glow_gain, pt_frame.glow_gain > 0.0);
+            }
+            if (pt_info.flags & PT_INFO_SKY) == 0u {
+                found += pt_info.ambient;
+            }
+        }
+        out.light += min(found, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
+    }
+    return out;
+}
+
+// Each cell asks for the room's light every so many frames, its neighbours in other ones.
+const PT_FOG_ROOM_EVERY: f32 = 2.0;
+
+// The frame's place in a cell: R2 (M. Roberts, 2018) [documented] over 16 frames, a shift of its own for
+// each column, the same along it.
+fn pt_fog_jitter(column: vec2<u32>) -> vec3<f32> {
+    let h = pt_hash(column.x + pt_hash(column.y));
+    let shift = vec3<f32>(vec3(h & 1023u, (h >> 10u) & 1023u, (h >> 20u) & 1023u)) / 1024.0;
+    let n = f32(pt_frame.frame % 16u);
+    return fract(shift + n * vec3(0.8191725134, 0.6710436067, 0.5497004779));
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = vec3<i32>(id);
+    var reach = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let near = clamp(at.xy + vec2(x, y), vec2(0), vec2<i32>(PT_FOG_CELLS.xy) - 1);
+            reach = max(reach, textureLoad(pt_light_reach, near, 0).r);
+        }
+    }
+    let first = pt_fog_depth(f32(id.z));
+    if first >= reach {
+        textureStore(pt_light_out, at, vec4(0.0));
+        return;
+    }
+    pt_random_start(vec2(id.x + id.z * PT_FOG_CELLS.x, id.y));
+    let jitter = pt_fog_jitter(id.xy);
+    let way = pt_fog_way((vec2<f32>(id.xy) + jitter.xy) / vec2<f32>(PT_FOG_CELLS.xy));
+    // Before what is seen there: not in the wall, nor in the room behind it.
+    let depth = min(pt_fog_depth(f32(id.z) + jitter.z), max(reach - 1.0, 0.5 * reach));
+    let side = pt_fog_way((vec2<f32>(id.xy) + jitter.xy + vec2(1.0, 0.0)) / vec2<f32>(PT_FOG_CELLS.xy));
+    let half_width = 0.5 * max(length(side - way) * depth, pt_fog_depth(f32(id.z) + 1.0) - first);
+    let room = f32((id.x + id.y + id.z + pt_frame.frame) % u32(PT_FOG_ROOM_EVERY)) == 0.0;
+    let air = pt_fog_gather(pt_frame.eye + way * depth, normalize(way), half_width, room);
+    let light = min(pt_scrub(air.light), vec3(PT_FOG_MOST * 8.0));
+
+    // Over the frames before: the cell's middle, where it was in the last one's grid.
+    var known = 0.0;
+    var before = vec3(0.0);
+    if (pt_fog.flags & PT_FOG_RESET) == 0u {
+        let middle = pt_frame.eye + pt_fog_way((vec2<f32>(id.xy) + 0.5) / vec2<f32>(PT_FOG_CELLS.xy)) * pt_fog_depth(f32(id.z) + 0.5);
+        let then = pt_project(pt_frame.prev_clip_from_world, middle);
+        let cell = vec3(then.xy, pt_fog_slice(then.z) / f32(PT_FOG_CELLS.z));
+        if then.z > 0.0 && all(cell >= vec3(0.0)) && all(cell <= vec3(1.0)) {
+            let old = textureSampleLevel(pt_light_before, pt_light_sampler, cell, 0.0);
+            if old.a > 0.0 {
+                known = 16.0 * old.a;
+                before = old.rgb / old.a;
+            }
+        }
+    }
+    var share = max(1.0 / (known + 1.0), pt_fog.rates.x);
+    if air.quick {
+        share = max(share, pt_fog.rates.y);
+    }
+    let now = mix(before, light, share);
+    known = min(known + 1.0, 1.0 / pt_fog.rates.x);
+    textureStore(pt_light_out, at, vec4(pt_scrub(now), 1.0) * (known / 16.0));
+}
+
+// ---- from the eye outward ----
+
+@group(0) @binding(2) var pt_sum_light: texture_3d<f32>;
+@group(0) @binding(3) var pt_sum_out: texture_storage_3d<rgba16float, write>;
+
+fn pt_fog_lattice(cell: vec3<f32>) -> f32 {
+    let c = vec3<u32>(vec3<i32>(cell));
+    return f32(pt_hash(c.x + pt_hash(c.y + pt_hash(c.z))) >> 8u) * (1.0 / 16777216.0);
+}
+
+// Smooth noise in 0..1.
+fn pt_fog_noise(at: vec3<f32>) -> f32 {
+    let cell = floor(at);
+    let f = at - cell;
+    let w = f * f * (3.0 - 2.0 * f);
+    var sum = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let corner = vec3(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u));
+        let part = mix(1.0 - w, w, corner);
+        sum += part.x * part.y * part.z * pt_fog_lattice(cell + corner);
+    }
+    return sum;
+}
+
+// One octave, `wide` units across: its mean where a cell is too long to show it (it would boil as the
+// eye moves).
+fn pt_fog_octave(at: vec3<f32>, wide: f32, cell: f32) -> f32 {
+    let shown = 1.0 - smoothstep(0.35, 0.8, cell / wide);
+    if shown <= 0.0 {
+        return 0.5;
+    }
+    return mix(0.5, pt_fog_noise(at / wide), shown);
+}
+
+// What the air at `p` takes from a ray a unit of its way.
+fn pt_fog_extinction(p: vec3<f32>, depth: f32, cell: f32) -> f32 {
+    let world = p + pt_info.origin;
+    let drift = pt_fog.drift.xyz;
+    let wisps = 0.65 * pt_fog_octave(world + drift, 260.0, cell) + 0.35 * pt_fog_octave(world + 1.7 * drift, 97.0, cell);
+    let height = exp(-max(p.y - pt_fog.drift.w, 0.0) * pt_fog.air.w);
+    let end = 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth);
+    return pt_fog.air.y * (1.0 + pt_fog.wisps * (2.0 * wisps - 1.0)) * height * select(1.0, end, pt_fog.curve.w < pt_fog.curve.z);
+}
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= PT_FOG_CELLS.xy) {
+        return;
+    }
+    let way = pt_fog_way((vec2<f32>(id.xy) + 0.5) / vec2<f32>(PT_FOG_CELLS.xy));
+    let stretch = length(way);
+    var sum = vec3(0.0);
+    var through = 1.0;
+    var light = vec3(0.0);
+    var near = 0.0;
+    for (var z = 0u; z < PT_FOG_CELLS.z; z++) {
+        // Smoothed across, never along: a shaft's edge in depth is what shows it.
+        var cells = vec4(0.0);
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let cell = clamp(vec2<i32>(id.xy) + vec2(x, y), vec2(0), vec2<i32>(PT_FOG_CELLS.xy) - 1);
+                cells += textureLoad(pt_sum_light, vec3(cell, i32(z)), 0) * f32((2 - abs(x)) * (2 - abs(y)));
+            }
+        }
+        if cells.a > 0.0 {
+            light = cells.rgb / cells.a;
+        }
+        let far = pt_fog_depth(f32(z) + 1.0);
+        let middle = pt_fog_depth(f32(z) + 0.5);
+        let d = (far - near) * stretch;
+        let e = pt_fog_extinction(pt_frame.eye + way * middle, middle, d);
+        let kept = exp(-e * d);
+        // The slice's own dimming of its light, exactly (Hillaire).
+        let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);
+        sum += through * length_seen * e * pt_fog.air.x * light;
+        through *= kept;
+        near = far;
+        textureStore(pt_sum_out, vec3<i32>(vec3(id.xy, z)), vec4(pt_scrub(sum), through));
+    }
+}

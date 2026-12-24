@@ -2,11 +2,14 @@
 //! (`trace.wgsl`), and the reference that accumulates it (`reference.wgsl`). The frame's row
 //! ([`Frame`]) and the pieces the kernels here and in [`crate::denoise`] are made of.
 
+use crate::aim::{self, AIM, Aim, Listed, SOURCE};
 use crate::layout::{FRAME_WORDS, kernel};
 use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
 /// common.wgsl: what every kernel of the integrator, the denoiser and the composite has.
 pub const COMMON: &str = include_str!("common.wgsl");
+/// `pt_lamp_open`: after the library.
+pub const LAMP_RAY: &str = include_str!("lamp_ray.wgsl");
 const TRACE: &str = include_str!("trace.wgsl");
 const REFERENCE: &str = include_str!("reference.wgsl");
 
@@ -48,6 +51,8 @@ pub struct Frame {
     pub view: u32,
     /// How many times as much light a surface sends on to the next as its colour says; 0 is 1.
     pub bounce_gain: f32,
+    /// How many times brighter a glowing surface is to a ray; 0 is 1.
+    pub glow_gain: f32,
 }
 
 impl Frame {
@@ -62,7 +67,7 @@ impl Frame {
         out[64..].copy_from_slice(&[
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
-            self.bounce_gain.to_bits(), 0, 0, 0,
+            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), 0, 0,
         ]);
         out
     }
@@ -82,7 +87,7 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, TRACE]);
+    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, TRACE]);
     kernel(&parts)
 }
 
@@ -99,10 +104,15 @@ pub(crate) struct Entries {
 impl Entries {
     /// Binding 0, the frame's uniform.
     pub(crate) fn new(stages: ShaderStages) -> Entries {
-        Entries { stages, list: Vec::new() }.uniform()
+        Entries::storage(stages).uniform()
     }
 
-    fn with(mut self, ty: BindingType) -> Entries {
+    /// Without the frame.
+    pub(crate) fn storage(stages: ShaderStages) -> Entries {
+        Entries { stages, list: Vec::new() }
+    }
+
+    pub(crate) fn with(mut self, ty: BindingType) -> Entries {
         self.list.push(wgpu::BindGroupLayoutEntry { binding: self.list.len() as u32, visibility: self.stages, ty, count: None });
         self
     }
@@ -125,7 +135,23 @@ impl Entries {
         })
     }
 
-    fn buffer(self) -> Entries {
+    pub(crate) fn volume(self) -> Entries {
+        self.with(BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D3, multisampled: false })
+    }
+
+    pub(crate) fn volume_output(self, format: TextureFormat) -> Entries {
+        self.with(BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: TextureViewDimension::D3 })
+    }
+
+    pub(crate) fn sampler(self) -> Entries {
+        self.with(BindingType::Sampler(wgpu::SamplerBindingType::Filtering))
+    }
+
+    pub(crate) fn read(self) -> Entries {
+        self.with(BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None })
+    }
+
+    pub(crate) fn buffer(self) -> Entries {
         self.with(BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None })
     }
 
@@ -176,12 +202,16 @@ impl Kernel {
 
     /// One dispatch over `size` pixels.
     pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder, groups: &[&wgpu::BindGroup], size: [u32; 2]) {
+        self.dispatch(encoder, groups, [size[0].div_ceil(8), size[1].div_ceil(8), 1]);
+    }
+
+    pub(crate) fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, groups: &[&wgpu::BindGroup], [x, y, z]: [u32; 3]) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(self.label), timestamp_writes: None });
         pass.set_pipeline(&self.pipeline);
         for (i, group) in groups.iter().enumerate() {
             pass.set_bind_group(i as u32, *group, &[]);
         }
-        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        pass.dispatch_workgroups(x, y, z);
     }
 }
 
@@ -215,9 +245,17 @@ impl Raw {
     }
 }
 
-/// The tracing kernel.
+/// What is traced: the scene's bind groups (1 and 2), and the glowing surfaces listed of it.
+#[derive(Clone, Copy)]
+pub struct Traced<'a> {
+    pub groups: [&'a wgpu::BindGroup; 2],
+    pub listed: &'a Listed,
+}
+
+/// The tracing kernel, and what aims its rays.
 pub struct Tracer {
     kernel: Kernel,
+    aim: Aim,
 }
 
 impl Tracer {
@@ -225,14 +263,22 @@ impl Tracer {
     /// seconds where the driver has not seen the kernel: on a thread of its own.
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
         let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]);
-        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays], cache)? })
+        let aimed = aim::layout(device);
+        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?, aim: Aim::new(device, scene, arrays, library, cache)? })
     }
 
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: [&wgpu::BindGroup; 2], out: &Raw) {
+    /// Group 3's maker: its tables are the frame's once [`Self::record`] has run.
+    pub fn aim(&self) -> &Aim {
+        &self.aim
+    }
+
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: Traced, out: &Raw) {
+        self.aim.record(device, encoder, frame, scene.groups, scene.listed);
+        let aimed = self.aim.group(device, scene.listed);
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         let own = group(device, "pt_trace", &self.kernel.layout, own);
-        self.kernel.run(encoder, &[&own, scene[0], scene[1]], out.size);
+        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size);
     }
 }
 
@@ -291,8 +337,12 @@ struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
 fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
+fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
+fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
+fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }
 ";
 
     /// Parsed and validated with the capabilities the kernels' features give.
@@ -334,9 +384,10 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
             accumulated: 15,
             view: 16,
             bounce_gain: 17.0,
+            glow_gain: 18.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {

@@ -1,0 +1,27 @@
+[[scenario]]
+name = "path-tracing-outdoors"
+source = "docs/design/path-tracing.md: the row Path tracing on outdoors at noon (Goodsprings), with the sun, the sky, the terrain and the grass: the denoiser chosen, and the rows it replaces (Ambient occlusion, Sun shafts) named as resting"
+note = "needs a GPU and driver with ray queries: elsewhere the row refuses itself and this fails. FSR at Ultra Performance: the fewest pixels traced, and the denoiser is named in the log only with an upscaler (path_tracing/rr.rs `decide`). No line of the shipped build says that a frame was traced: these are what comes before it, and that nothing refused or failed."
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvf-pathtrace/src/**", "engine/nvf-pathtrace/Cargo.toml", "engine/nvforever/src/path_tracing.rs", "engine/nvforever/src/path_tracing/**",
+  "engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/**", "engine/nvf-assets/src/surface_pt.wesl",
+]
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--upscaler", "fsr", "--upscaler-quality", "ultra-performance", "--hour", "12", "--no-voice", "--no-messages", "--graphics-only", "path-tracing,ambient-occlusion,light-shafts"]
+run_seconds = 18
+expect = [
+  { text = "path tracing: on (Physical lighting with it); switched off while it acts: ambient occlusion, sun shafts", label = "both rows named as resting" },
+  { re = 'path tracing: the kernels: [\d.]+ ms on a thread of their own', count = 1, label = "the kernels made (Goodsprings)" },
+  { text = "path tracing: the built-in denoiser (DLSS does not draw the camera)", count = 1, label = "the tracer's targets are there for the view, and the built-in denoiser is chosen for them (Goodsprings)" },
+  { re = 'path tracing: on \((?!Physical lighting)', count = 1, label = "the device admitted, by its name (Goodsprings)" },
+  { text = "path tracing: on (Physical lighting with it)", count = 1, label = "the start's line said once (Goodsprings)" },
+  { re = 'surface buffer: on \(.*readers: .*the path tracer', count = 1, label = "the surfaces written for the path tracer (Goodsprings)" },
+]
+forbid = [
+  { re = '\sERROR\s', label = "an ERROR line (Goodsprings)" },
+  { text = "path tracing: refused", label = "the device or the scene refuses it (Goodsprings)" },
+  { text = "no light is added", label = "the picture's format is not the composite's (Goodsprings)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the traced passes (Goodsprings)" },
+  { text = "Shader validation error", label = "a shader that writes the surfaces does not compile (Goodsprings)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (Goodsprings)" },
+]

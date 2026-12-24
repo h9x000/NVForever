@@ -11,8 +11,8 @@ fn pt_lamp_falloff(distance_square: f32, range: f32) -> f32 {
     return (w * w) * (0.22 / (u + 0.09));
 }
 
-// The falloff of a real lamp: by the distance's square, but for the last tenth of the range's way to it,
-// and with the same cut at the range. It crosses the raster's at 0.3 of the range [design]: brighter
+// The falloff of a real lamp: by the distance's square past a tenth of the range, held nearer than
+// that, with the same cut at the range. It crosses the raster's at 0.3 of the range [design]: brighter
 // pools under the lamps, darker corners.
 fn pt_lamp_natural(distance_square: f32, range: f32) -> f32 {
     let u = distance_square / max(range * range, 1e-6);
@@ -42,6 +42,20 @@ fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
     return lamp.light * falloff * pt_lamp_cone(lamp, to * inverseSqrt(max(d2, 1e-6)));
 }
 
+// The sun's or the moon's light at `at` through the clouds' map, as the raster's receivers take it
+// (nvforever sun_visibility_lookup.wesl `nvf_cloud_image_transmittance`, term by term).
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> {
+    let plane = pt_cloud.plane;
+    let to = normalize(pt_info.sun_to);
+    if plane.y <= 0.0 || to.y <= plane.z || at.y >= plane.x {
+        return pt_info.sun_light;
+    }
+    let hit = at.xz + to.xz * ((plane.x - at.y) / to.y);
+    let open = textureSampleLevel(pt_cloud_map, pt_cloud_sampler, hit * pt_cloud.uv.xy + pt_cloud.uv.zw, 0.0).r;
+    let k = saturate(1.0 - plane.y * (1.0 - open));
+    return pt_info.sun_light * mix(1.0, k, smoothstep(plane.z, plane.w, to.y));
+}
+
 // The interiors' ambient toward `dir`: the raster's indoor cube is ambient x (0.68 + 0.38 t), t the
 // smooth step of the height (nvforever physical_ibl.rs `eval_sky_with_boost`), and
 // pt_info.ambient is its mean over the sphere, x 0.87.
@@ -55,5 +69,6 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_ambient(dir);
     }
-    return textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
+    let sky = textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
+    return mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722))), saturate(pt_info.ambient.x));
 }

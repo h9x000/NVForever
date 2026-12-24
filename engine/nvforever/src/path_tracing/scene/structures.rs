@@ -16,7 +16,7 @@
 use super::gather::{Form, Shape, Shapes};
 use super::judge::{self, Waiting};
 use super::tables::{Ranges, Rows, Slabs, Source, Table};
-use super::{LightTable, MaterialTable, SceneBindings};
+use super::{CloudTable, LightTable, MaterialTable, SceneBindings};
 use bevy::math::{Affine3A, Vec3A};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::asset::UntypedAssetId;
@@ -26,7 +26,8 @@ use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
-use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, GEOMETRY_WORDS, INSTANCE_WORDS};
+use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
+use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLOWS, FLAG_HAS_LAMP, GEOMETRY_WORDS, INSTANCE_WORDS};
 use nvf_pathtrace::scene::{Deformer, Grower, Job, JobKind, Patch, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE, WHOLE_WORDS};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
@@ -215,6 +216,7 @@ struct Bound {
     tlas: u32,
     buffers: [wgpu::Buffer; 6],
     sky: (wgpu::TextureView, wgpu::Sampler),
+    cloud: (wgpu::Buffer, wgpu::TextureView, wgpu::Sampler),
 }
 
 #[derive(PartialEq, Default)]
@@ -234,6 +236,7 @@ pub(super) struct Given<'a> {
     pub(super) allocator: &'a MeshAllocator,
     pub(super) materials: &'a MaterialTable,
     pub(super) lights: &'a LightTable,
+    pub(super) clouds: &'a CloudTable,
     pub(super) buffers: &'a RenderAssets<GpuShaderBuffer>,
     pub(super) images: &'a RenderAssets<GpuImage>,
     /// The picture's own time (Bevy's `Globals::time`).
@@ -261,6 +264,8 @@ pub(super) struct Scene {
     frame: u32,
     instances: Table,
     geometries: Table,
+    /// The shapes in the top level structure whose glow no lamp stands for.
+    emitters: Emitters,
     rows: Rows,
     vertex_slabs: Slabs,
     index_slabs: Slabs,
@@ -360,6 +365,7 @@ impl Scene {
                 frame: 0,
                 instances: Table::new(device, "pt_instances", INSTANCE_WORDS, FIRST as usize),
                 geometries: Table::new(device, "pt_geometries", GEOMETRY_WORDS, FIRST as usize),
+                emitters: Emitters::new(device),
                 rows: Rows::default(),
                 vertex_slabs: Slabs::default(),
                 index_slabs: Slabs::default(),
@@ -938,6 +944,10 @@ impl Scene {
                 },
                 _ => (None, Affine3A::IDENTITY),
             };
+            let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS;
+            let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
+            let emitter = made.filter(|m| shape.is_some() && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             let instance = made.and_then(|m| Some((m.geometry, m.standing()?))).zip(shape).map(|((geometry, blas), shape)| {
                 let material = held.material.and_then(|id| self.materials.get(&id)).map_or((0, 0), |h| (h.row, h.flags));
                 self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1, tag: shape.entity.index_u32() }.words());
@@ -970,10 +980,12 @@ impl Scene {
         let (materials, lights) = (given.materials, given.lights);
         // Written ahead of this (`TablesReady`), whole from their first frame on.
         let (sky, sampler) = lights.sky()?;
+        let (cloud, cloud_map, cloud_sampler) = given.clouds.bound()?;
         let bound = Bound {
             tlas: self.tlas_made,
             buffers: [lights.info()?, &self.instances.buffer, &self.geometries.buffer, materials.buffer()?, lights.lamps()?, materials.extra()?].map(Clone::clone),
             sky: ((*sky).clone(), (*sampler).clone()),
+            cloud: ((*cloud).clone(), (*cloud_map).clone(), (*cloud_sampler).clone()),
         };
         let or_empty = |slabs: &Slabs| slabs.buffers().map(|b| b.unwrap_or(&self.empty).clone()).collect::<Vec<_>>();
         let mut arrays = BoundArrays {
@@ -1006,6 +1018,9 @@ impl Scene {
                 entry(6, extra.as_entire_binding()),
                 entry(7, wgpu::BindingResource::TextureView(&bound.sky.0)),
                 entry(8, wgpu::BindingResource::Sampler(&bound.sky.1)),
+                entry(9, bound.cloud.0.as_entire_binding()),
+                entry(10, wgpu::BindingResource::TextureView(&bound.cloud.1)),
+                entry(11, wgpu::BindingResource::Sampler(&bound.cloud.2)),
             ],
         });
         let vertices: Vec<_> = arrays.vertices.iter().map(wgpu::Buffer::as_entire_buffer_binding).collect();
@@ -1024,6 +1039,11 @@ impl Scene {
         });
         self.bound = Some((bound, arrays));
         Some(SceneBindings { scene_layout: self.layouts.scene.clone(), arrays_layout: self.layouts.arrays.clone(), scene, arrays: group })
+    }
+
+    /// The glowing shapes, for the tracer: as [`Scene::prepare`] placed them.
+    pub(super) fn emitters(&mut self, given: &Given<'_>, eye: Vec3) -> &Listed {
+        self.emitters.flush(given.device, given.queue, (eye - self.origin).to_array())
     }
 
     /// The jobs' rows, before their encoder is submitted.

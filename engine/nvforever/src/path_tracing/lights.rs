@@ -30,7 +30,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
-use nvf_pathtrace::surface::INFO_SUN_UNSHADOWED;
 use std::f32::consts::PI;
 
 /// The most lamps the tables hold: the nearest and brightest at the eye.
@@ -41,22 +40,55 @@ const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
 /// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-const SKY_GAIN: f32 = 2.5;
+const SKY_GAIN: f32 = 6.0;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
-const NIGHT_SKY_GAIN: f32 = 0.7;
+const NIGHT_SKY_GAIN: f32 = 1.2;
+
+/// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
+/// in the dark, and the game's night is violet.
+const NIGHT_GREY: f32 = 0.8;
+
+/// And by day, the sky's light alone [design, by eye]: the game's sky is a purer blue than a real one,
+/// and would dye every shadow.
+const DAY_GREY: f32 = 0.65;
+
+/// The colour the sun goes to near the horizon [design]: about 3200 K, dust and haze in its way, where
+/// the clear air of the dome (sky.rs `physical_sun_color`) leaves it nearly white until it is very low.
+const LOW_SUN: [f32; 3] = [1.0, 0.63, 0.31];
+/// How far it goes there, all of it below the first height in degrees and none above the second.
+const LOW_SUN_SHARE: f32 = 0.7;
+/// How far the clouds take the low sun's colour, how bright they are in it (the film curve would
+/// bleach them), and the height, degrees, where they have lost it.
+const CLOUD_LOW_SUN: f32 = 1.0;
+const CLOUD_LOW_BRIGHT: f32 = 0.6;
+const CLOUD_DARK: f32 = -8.0;
+const LOW_SUN_HEIGHTS: (f32, f32) = (8.0, 28.0);
+
+/// How far a room's own light goes to grey: its ambient, its directional light and its fog [design].
+/// They are painted blue or violet to set off the lamps, which a photograph of the room would not show.
+const INDOOR_GREY: f32 = 0.9;
+
+/// The part of a room's fog that is kept [design]: it shines by itself, whatever the lamps do.
+const INDOOR_AIR: f32 = 0.35;
+
+/// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
+/// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
+const NIGHT_GLOW: f32 = 5.0;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.
-const LAMP_GAIN: f32 = 1.5;
+const LAMP_GAIN: f32 = 2.0;
+/// And outdoors, where no wall sends its light back.
+const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 
 /// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
 /// surface takes up; over two bounces they would dye a room.
-const LAMP_WHITE: f32 = 0.3;
+const LAMP_WHITE: f32 = 0.45;
 
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
-const AMBIENT_SHARE: f32 = 0.35;
+const AMBIENT_SHARE: f32 = 0.4;
 
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
@@ -119,6 +151,8 @@ struct Seen {
     /// Lamps that shone before [`MOST_LAMPS`].
     shining: usize,
     info: Info,
+    /// `PtFrame::glow_gain`.
+    glow_gain: f32,
 }
 
 type LampParts<'a> = (
@@ -153,7 +187,8 @@ impl Lights<'_, '_> {
         let (world, camera) = (RenderLayers::layer(0), layers.cloned().unwrap_or_default());
         let shines = |shown: &InheritedVisibility, layers: Option<&RenderLayers>| shown.get() && layers.unwrap_or(&world).intersects(&camera);
 
-        let lamp_gain = super::settings::tuned("lamp", LAMP_GAIN);
+        let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
+        let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
         let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
@@ -168,7 +203,7 @@ impl Lights<'_, '_> {
             let gain = if flashlight { 1.0 } else { lamp_gain };
             let light = lamp_light(color.to_linear(), intensity, exposure);
             // As bright, less coloured.
-            let light = light.map(|v| (v + (luma(light) - v) * lamp_white) * gain);
+            let light = greyed(light, lamp_white).map(|v| v * gain);
             let position = at.translation();
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
@@ -186,7 +221,7 @@ impl Lights<'_, '_> {
         }
 
         let mut info = Info::default();
-        let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
+        let mut glow_gain = 1.0;
         // One directional light: the brightest, where a frame has the old place's and the new's.
         let sun = self
             .suns
@@ -205,22 +240,69 @@ impl Lights<'_, '_> {
             if interior {
                 let daylight = self.emittance.as_ref().map_or(0.0, |e| e.weather_daylight_luma);
                 if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
+                    let grey = super::settings::tuned("indoor-grey", INDOOR_GREY);
+                    info.sun_light = greyed(info.sun_light, grey);
+                    let ambient = Vec3::from(greyed(ambient.to_array(), grey));
                     info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
-                }
-                if crate::sky::interior_sun_unshadowed(sky) {
-                    info.flags |= INFO_SUN_UNSHADOWED;
                 }
             } else {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
                 info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
+                let grey = super::settings::tuned("night-grey", NIGHT_GREY);
+                let day_grey = super::settings::tuned("day-grey", DAY_GREY);
+                info.ambient[0] = day_grey + (grey - day_grey) * night;
+                info.sun_light = greyed(info.sun_light, grey * night);
+                if night <= 0.0 {
+                    info.sun_light = low_sun(info.sun_light, sky.sun_elevation(), super::settings::tuned("low-sun", LOW_SUN_SHARE));
+                }
+                glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
         }
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
-        Some(Seen { lamps, shining, info })
+        Some(Seen { lamps, shining, info, glow_gain })
     }
+}
+
+/// `light` as bright, `share` of the way to grey.
+fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
+    let l = luma(light);
+    light.map(|v| v + (l - v) * share)
+}
+
+/// How low a sun at `degrees` is: 0 high, 1 at the horizon.
+fn low_share(degrees: f32) -> f32 {
+    let (low, high) = LOW_SUN_HEIGHTS;
+    let t = ((high - degrees) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The sun's light at a height of `degrees`: as bright, warmer near the horizon.
+fn low_sun(light: [f32; 3], degrees: f32, share: f32) -> [f32; 3] {
+    let (share, scale) = (low_share(degrees) * share, luma(light) / luma(LOW_SUN));
+    std::array::from_fn(|i| light[i] + (LOW_SUN[i] * scale - light[i]) * share)
+}
+
+/// The linear colour of a cloud layer with the sun at a height of `degrees`: `cloud` itself unless
+/// path tracing acts; else in the colour of the low sun that lights it and dimmer, but not at night.
+pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
+    if !super::on() || degrees <= CLOUD_DARK {
+        return cloud;
+    }
+    let lit = (1.0 - degrees / CLOUD_DARK).clamp(0.0, 1.0);
+    let low = lit * low_share(degrees);
+    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN)).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
+}
+
+/// The linear colour of a room's fog: `fog` itself unless path tracing acts.
+pub(crate) fn indoor_air(fog: [f32; 3]) -> [f32; 3] {
+    if !super::on() {
+        return fog;
+    }
+    let share = super::settings::tuned("indoor-air", INDOOR_AIR);
+    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY)).map(|v| v * share)
 }
 
 /// Render world: `pt_info`, `pt_lamps` and `pt_sky` (contract.wgsl group 1), written in
@@ -232,6 +314,7 @@ pub(crate) struct LightTable {
     info_words: Vec<u32>,
     lamp_words: Vec<u32>,
     generation: u64,
+    glow_gain: f32,
     spent: std::time::Duration,
 }
 
@@ -254,6 +337,11 @@ impl LightTable {
 
     pub(crate) fn sky(&self) -> Option<(TextureView, Sampler)> {
         self.made.as_ref().map(|m| m.sky.clone().unwrap_or_else(|| m.no_sky.clone()))
+    }
+
+    /// How many times brighter a glowing surface is to a ray now.
+    pub(super) fn glow_gain(&self) -> f32 {
+        self.glow_gain
     }
 
     /// Goes up when one of the three is another one: group 1 is made again.
@@ -296,9 +384,26 @@ fn make(device: &RenderDevice, queue: &RenderQueue) -> Made {
     Made { info: buffer("pt_info", INFO_WORDS), lamps: buffer("pt_lamps", MOST_LAMPS * LAMP_WORDS), no_sky: (view, device.create_sampler(&SamplerDescriptor::default())), sky: None }
 }
 
+/// Marks the lamps that moved, are new or changed by a tenth since the frame before (both in the order
+/// of their ids): the air's average (fog.wgsl) follows them faster.
+fn quick(before: &[Lamp], now: &mut [Lamp]) {
+    for lamp in now {
+        let same = before.binary_search_by_key(&lamp.id, |l| l.id).is_ok_and(|i| {
+            let old = &before[i];
+            Vec3::from(old.position).distance_squared(Vec3::from(lamp.position)) < 1.0 && (luma(old.light) - luma(lamp.light)).abs() <= 0.1 * luma(lamp.light) && old.direction == lamp.direction
+        });
+        if !same {
+            lamp.flags |= layout::LAMP_QUICK;
+        }
+    }
+}
+
 fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
     let started = std::time::Instant::now();
-    *seen = lights.seen().unwrap_or_default();
+    let mut now = lights.seen().unwrap_or_default();
+    quick(&seen.lamps, &mut now.lamps);
+    *seen = now;
+    table.glow_gain = seen.glow_gain;
     table.spent = started.elapsed();
 }
 
@@ -375,6 +480,40 @@ mod tests {
     }
 
     #[test]
+    fn a_rooms_air_is_nearly_grey_and_thin_only_with_path_tracing() {
+        let violet = [0.02, 0.015, 0.06];
+        assert_eq!(indoor_air(violet), violet, "off: the cell's own");
+        crate::path_tracing::test_as(false, || {
+            let air = indoor_air(violet);
+            assert!((luma(air) - INDOOR_AIR * luma(violet)).abs() < 1e-6);
+            assert!(air[2] / air[1] < 1.35 && violet[2] / violet[1] > 3.9);
+        });
+        assert_eq!(greyed(violet, 0.0), violet);
+    }
+
+    #[test]
+    fn clouds_take_the_low_suns_colour_by_day_only_with_path_tracing() {
+        let cloud = [0.6, 0.62, 0.7];
+        assert_eq!(cloud_light(cloud, 5.0), cloud, "off: the weather's own");
+        crate::path_tracing::test_as(false, || {
+            let low = cloud_light(cloud, 5.0);
+            assert!(luma(low) < luma(cloud) && low[0] > 1.3 * low[2], "{low:?}");
+            assert_eq!(cloud_light(cloud, 40.0), cloud, "high sun");
+            assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
+        });
+    }
+
+    #[test]
+    fn a_low_sun_is_as_bright_and_warmer() {
+        let violet = [0.02, 0.015, 0.06];
+        let sun = [14.8, 12.5, 9.7];
+        assert_eq!(low_sun(sun, 40.0, 1.0), sun, "high: its own");
+        let low = low_sun(sun, 5.0, 1.0);
+        assert!((luma(low) - luma(sun)).abs() < 1e-3 && (low[2] / low[0] - LOW_SUN[2]).abs() < 1e-3);
+        assert!(greyed(violet, 1.0).iter().all(|v| (v - luma(violet)).abs() < 1e-6));
+    }
+
+    #[test]
     fn the_falloff_is_the_rasters() {
         // Term by term, the names apart.
         let raster = crate::lights::display_shader::PHYSICAL_ATTENUATION.replace("distanceSquare * inverseRangeSquared", "distance_square / max(range * range, 1e-6)");
@@ -419,7 +558,7 @@ mod tests {
 
     #[test]
     fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
-        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() } };
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0 };
         let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
         assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
         assert_eq!(f32::from_bits(lamps[0]), 904.0);

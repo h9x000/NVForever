@@ -69,7 +69,10 @@ fn brute_lit(s: BruteSurface, o: vec3<f32>) -> vec3<f32> {
         let i = brute_about(to / far, mix(edge, 1.0, brute_random()));
         let side = sign(dot(s.g, i));
         let near = dot(i, to) - sqrt(max(lamp.radius * lamp.radius - far * far + dot(i, to) * dot(i, to), 0.0));
-        if pt_visible(s.p + s.g * side * 0.05, i, 0.0, near, PT_MASK_LAMP) {
+        // Everything shades the lamp but what holds it: a fixture within 48 units of it, anything within 12.
+        let from_p = s.p + s.g * side * 0.05;
+        let clear = (near <= 48.0 || pt_visible(from_p, i, 0.0, near - 48.0, PT_MASK_ALL)) && (near <= 12.0 || pt_visible(from_p, i, max(near - 48.0, 0.0), near - 12.0, PT_MASK_LAMP));
+        if clear {
             let radiance = pt_lamp_light(lamp, s.p) / (PT_PI * sine * sine);
             sum += f32(pt_info.lamp_count) * radiance * 6.283185307 * (1.0 - edge) * brute_value(s, o, i);
         }
@@ -106,7 +109,8 @@ fn brute_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var o = p.view;
         var share = vec3(1.0);
         total += brute_lit(s, o);
-        for (var bounce = 0u; bounce < pt_frame.bounces; bounce++) {
+        // One ray more than the path has surfaces: the last one's light of what glows.
+        for (var bounce = 0u; bounce <= pt_frame.bounces; bounce++) {
             var i = brute_about(s.n, brute_random());
             var density = 1.0 / 6.283185307;
             if s.trans > 0.0 {
@@ -115,13 +119,14 @@ fn brute_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             share *= brute_value(s, o, i) / density;
             let hit = pt_closest(s.p + s.g * sign(dot(s.g, i)) * 0.05, i, 0.0, 1e6, PT_MASK_ALL);
+            let last = bounce == pt_frame.bounces;
             if hit.t < 0.0 {
-                if (pt_info.flags & PT_INFO_SKY) != 0u { total += share * pt_miss(i); }
+                if !last && (pt_info.flags & PT_INFO_SKY) != 0u { total += share * pt_miss(i); }
                 break;
             }
             let found = pt_surface(hit, i, 0.0);
             total += share * found.emissive;
-            if found.unlit { break; }
+            if last || found.unlit { break; }
             s = BruteSurface(found.position, found.ns, found.ng, found.base, found.metallic, found.roughness, found.reflectance, found.transmission);
             o = -i;
             total += share * brute_lit(s, o);

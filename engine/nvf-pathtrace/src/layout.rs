@@ -28,6 +28,9 @@ pub const FLAG_DOUBLE_SIDED: u32 = 16;
 pub const FLAG_FLIP_NORMAL_Y: u32 = 32;
 pub const FLAG_CULL_BACK: u32 = 64;
 pub const FLAG_HAS_LAMP: u32 = 128;
+/// Its emission is not black: with no placed lamp to stand for it, its triangles are asked for light
+/// directly ([`crate::aim::Emitters`]). For the CPU side alone.
+pub const FLAG_GLOWS: u32 = 1 << 16;
 
 pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;
@@ -36,9 +39,10 @@ pub const FRAME_REFERENCE: u32 = 2;
 pub const INFO_WORDS: usize = 16;
 pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
-pub const MATERIAL_WORDS: usize = 32;
+pub const MATERIAL_WORDS: usize = 36;
 pub const LAMP_WORDS: usize = 16;
 pub const FRAME_WORDS: usize = 84;
+pub const CLOUD_WORDS: usize = 8;
 
 /// `PtInfo`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,6 +129,7 @@ pub struct Material {
     pub metallic: f32,
     pub transmission: f32,
     pub spare: [f32; 6],
+    pub look: [f32; 4],
 }
 
 impl Default for Material {
@@ -149,6 +154,7 @@ impl Default for Material {
             metallic: 0.0,
             transmission: 0.0,
             spare: [0.0; 6],
+            look: [0.0; 4],
         }
     }
 }
@@ -166,7 +172,8 @@ impl Material {
             .chain([self.roughness])
             .chain(self.uv_y)
             .chain([self.reflectance, self.metallic, self.transmission])
-            .chain(self.spare);
+            .chain(self.spare)
+            .chain(self.look);
         for (word, value) in out[8..].iter_mut().zip(floats) {
             *word = value.to_bits();
         }
@@ -199,6 +206,27 @@ impl Lamp {
 
 /// `Lamp::flags`: its light falls off by the distance's square (light.wgsl `pt_lamp_natural`).
 pub const LAMP_NATURAL: u32 = 1;
+/// `Lamp::flags`: it flickers, moves or has just been lit.
+pub const LAMP_QUICK: u32 = 2;
+
+/// `PtCloud`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cloud {
+    pub uv_scale: [f32; 2],
+    pub uv_offset: [f32; 2],
+    pub height: f32,
+    /// 0: no shade, and the map is not read.
+    pub strength: f32,
+    pub begins: f32,
+    pub whole: f32,
+}
+
+impl Cloud {
+    pub fn words(&self) -> [u32; CLOUD_WORDS] {
+        let ([sx, sy], [ox, oy]) = (self.uv_scale, self.uv_offset);
+        [sx, sy, ox, oy, self.height, self.strength, self.begins, self.whole].map(f32::to_bits)
+    }
+}
 
 /// Little-endian bytes of words, as every buffer here is written.
 pub fn bytes(words: &[u32]) -> Vec<u8> {
@@ -239,6 +267,7 @@ mod tests {
             ("PtMaterial", MATERIAL_WORDS),
             ("PtLamp", LAMP_WORDS),
             ("PtFrame", FRAME_WORDS),
+            ("PtCloud", CLOUD_WORDS),
         ] {
             assert_eq!(words_of(name), words, "{name}");
         }

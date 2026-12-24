@@ -276,9 +276,15 @@ fn hand_over_source(sink: Option<ResMut<crate::sun_visibility::SunVisibility>>) 
     }
 }
 
+/// Whether the map is made: Cloud shadows on, or path tracing, whose sun reads the published output
+/// itself (path_tracing/clouds.rs) while the raster's shadow stays off.
+fn map_wanted(s: &CloudShadows) -> bool {
+    s.enabled || crate::path_tracing::on()
+}
+
 /// Run condition: the producer runs only while cloud shadows are on.
 pub fn cloud_shadows_on(s: Option<Res<CloudShadows>>) -> bool {
-    s.is_some_and(|s| s.enabled)
+    s.is_some_and(|s| map_wanted(&s))
 }
 
 /// Volumetric clouds (volumetric_clouds.rs, #2991) want the absolute cover: the producer runs
@@ -764,7 +770,7 @@ pub fn publish_cloud_shadows(
     published: Res<CloudShadowPublished>,
     mut sink: ResMut<crate::sun_visibility::SunVisibility>,
 ) {
-    if published.is_changed() {
+    if published.is_changed() && !crate::path_tracing::on() {
         sink.cloud = published.0.as_ref().map(|c| {
             crate::sun_visibility::CloudVisibility {
                 image: c.image.clone(),
@@ -2494,7 +2500,7 @@ pub fn produce_cloud_shadows(
 ) {
     let work = &mut *work;
     work.cover_empty = false;
-    let shadows_on = switches.0.is_some_and(|s| s.enabled);
+    let shadows_on = switches.0.is_some_and(|s| map_wanted(&s));
     let cover_on = switches.1.is_some_and(|v| v.0);
     let Some(sky) = sky else { return };
     // The wind's displacement runs on whatever happens below (indoors too).
@@ -2850,13 +2856,14 @@ pub fn release_cloud_shadows(
     wanted: Option<Res<CloudCoverWanted>>,
 ) {
     let volume = wanted.is_some_and(|w| w.0);
-    if !shadows.enabled && !volume {
+    let shadows_on = map_wanted(&shadows);
+    if !shadows_on && !volume {
         if work.image.is_some() || published.0.is_some() || !work.alphas.is_empty() || work.job.is_some() || work.cover_job.is_some() {
             work.go_off("switched off", false, &mut published, &mut images);
             work.ground = None;
         }
         work.ground_scan = None;
-    } else if !shadows.enabled {
+    } else if !shadows_on {
         // The volume alone: the shadows' output and their relative image go.
         if published.0.is_some() {
             published.0 = None;
@@ -2869,7 +2876,7 @@ pub fn release_cloud_shadows(
         work.job = None;
         work.shown = None;
     }
-    if !shadows.enabled {
+    if !shadows_on {
         work.flat = None;
     }
     if !volume {

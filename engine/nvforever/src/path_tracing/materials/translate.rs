@@ -5,9 +5,10 @@ use bevy::pbr::{ExtendedMaterial, StandardMaterial};
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
+use nvf_assets::surface_class::{read_look, reads_env_mask};
 use nvf_assets::NifMaterial;
 use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
-use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_DULL, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
+use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
 
 /// The share of the light on a leaf that comes out on its other side [design: a thin leaf's rough
 /// share; the leaf cards, the distant trees and the placed plants alike].
@@ -138,8 +139,7 @@ struct Nif<'a> {
     emissive_rule: Vec4,
     metal_gain: f32,
     foliage: bool,
-    outfit: f32,
-    env: Vec4,
+    look: Vec4,
     env_mask: Option<&'a Handle<Image>>,
     facegen: Option<&'a Handle<Image>>,
     holes: Vec4,
@@ -175,12 +175,11 @@ impl Nif<'_> {
         if authored {
             row.flags |= FLAG_AUTHORED;
             row.spare[0] = self.metal_gain;
-        } else {
-            row.spare[1] = self.outfit;
-            // nif_material.wesl's dry-surface cap ("desert").
-            if self.env.x <= 0.0 && self.outfit < 0.5 && !self.base.unlit && self.base.metallic < 0.05 && matches!(self.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
-                row.flags |= FLAG_DULL;
-            }
+        } else if self.look.w > 0.0 {
+            row.look = self.look.to_array();
+            // Its middle, for who asks how rough the surface is before a texture is read.
+            let [roughness, reflectance, ..] = read_look([row.look[0], row.look[1], 0.0, row.look[3]], 0.0);
+            (row.roughness, row.reflectance) = (roughness, reflectance);
         }
         if self.foliage {
             row.kind = MATERIAL_FOLIAGE;
@@ -193,7 +192,7 @@ impl Nif<'_> {
             out.texture(Place::Spare(3), self.holes_texture, StandIn::Black);
         }
         out.texture(Place::Spare(2), self.facegen, StandIn::Black);
-        if !authored && self.outfit > 0.5 && self.env.y > 0.5 && self.env.y < 1.5 {
+        if !authored && reads_env_mask(self.look.to_array()) {
             out.texture(Place::Spare(4), self.env_mask, StandIn::Black);
         }
         Some(out)
@@ -213,8 +212,7 @@ impl Traced for NifMaterial {
             emissive_rule: x.emissive_rule,
             metal_gain: x.metal_gain,
             foliage: x.foliage,
-            outfit: x.outfit_kind,
-            env: x.env,
+            look: x.look,
             env_mask: x.env_mask.as_ref(),
             facegen: x.facegen_offset.as_ref(),
             holes: x.holes,
@@ -238,8 +236,7 @@ impl Traced for NifBlendMaterial {
             emissive_rule: x.emissive_rule,
             metal_gain: x.metal_gain,
             foliage: x.foliage,
-            outfit: 0.0,
-            env: Vec4::ZERO,
+            look: x.look,
             env_mask: None,
             facegen: None,
             holes: Vec4::NEG_ONE,
@@ -382,7 +379,7 @@ mod tests {
         assert_eq!((d.row.base, d.row.emissive), ([0.5, 0.25, 0.125, 0.75], [1.0, 2.0, 3.0]));
         assert_eq!((d.row.uv_x, d.row.uv_y), ([2.0, 0.0, 0.25], [0.0, 3.0, 0.5]));
         assert_eq!((d.row.roughness, d.row.reflectance), (0.6, 0.4));
-        assert_eq!(d.row.flags, FLAG_SPECULAR_MASK | FLAG_FLIP_NORMAL_Y | FLAG_CULL_BACK | FLAG_DULL);
+        assert_eq!(d.row.flags, FLAG_SPECULAR_MASK | FLAG_FLIP_NORMAL_Y | FLAG_CULL_BACK);
         assert_eq!([Place::Base, Place::Normal, Place::Glow, Place::Orm].map(|p| at(&d, p)), [Some(image(1).id()), Some(image(2).id()), Some(image(3).id()), None]);
         assert_eq!(d.sampled(), Some(image(1).id()));
     }
@@ -426,21 +423,39 @@ mod tests {
     }
 
     #[test]
-    fn authored_sets_and_outfits_are_told_from_plain_surfaces() {
+    fn authored_sets_are_told_from_plain_surfaces() {
         let mut m = nif(StandardMaterial { metallic: 1.0, metallic_roughness_texture: Some(image(4)), ..default() });
         m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
         m.extension.metal_gain = 12.0;
         let d = m.draft().expect("solid");
-        assert_eq!(d.row.flags & (FLAG_AUTHORED | FLAG_DULL), FLAG_AUTHORED);
+        assert_eq!(d.row.flags & FLAG_AUTHORED, FLAG_AUTHORED);
         assert_eq!((d.row.spare[0], d.row.spare[1]), (12.0, 0.0));
         assert_eq!(at(&d, Place::Orm), Some(image(4).id()));
-        let mut m = nif(default());
-        m.extension.outfit_kind = 3.0;
-        m.extension.env = Vec4::new(0.5, 1.0, 0.0, 0.0);
+    }
+
+    /// A shape's class goes to the row as the raster has it, and an authored set's numbers win.
+    #[test]
+    fn a_class_reaches_the_row_and_an_authored_set_wins() {
+        use nvf_assets::surface_class::{Class, Mask, Role, Shape};
+        let class = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: true, env_mask: true, mask: Mask { mean: 0.3, spread: 0.1 }, class: Class::Chrome, luminance: 0.1 };
+        let mut m = nif(StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.2, ..default() });
+        m.extension.look = class.look().into();
         m.extension.env_mask = Some(image(5));
         let d = m.draft().expect("solid");
-        assert_eq!((d.row.flags & FLAG_DULL, d.row.spare[1]), (0, 3.0));
+        assert_eq!(d.row.look, class.look());
         assert_eq!(at(&d, Place::Spare(4)), Some(image(5).id()));
+        // Half way between 0.25 and 0.04, the smooth end of a chrome that mirrors.
+        assert!((d.row.roughness - 0.145).abs() < 0.005, "{}", d.row.roughness);
+        // The two CPU mirrors of the shaders' rule agree.
+        for mask in [0.0, 0.2, 0.31, 0.5, 1.0] {
+            assert_eq!(read_look(class.look(), mask), nvf_pathtrace::surface::read_look(class.look(), mask));
+        }
+        // The uniform the raster reads has the same four numbers.
+        assert_eq!(nvf_assets::nif_material::NifSurfaceUniform::from(&m.extension).pipboy_b, Vec4::from(class.look()));
+        m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
+        let d = m.draft().expect("solid");
+        assert_eq!((d.row.look, d.row.roughness, d.row.reflectance), ([0.0; 4], 0.9, 0.2));
+        assert_eq!(at(&d, Place::Spare(4)), None);
     }
 
     #[test]

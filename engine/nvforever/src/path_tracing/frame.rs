@@ -34,7 +34,7 @@ const CLAMP_INDIRECT: f32 = 8.0;
 
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
-const BOUNCE_GAIN: f32 = 1.7;
+const BOUNCE_GAIN: f32 = 2.0;
 /// The reference's: every lamp of any cell.
 const REFERENCE_BOUNCES: u32 = 8;
 const REFERENCE_CANDIDATES: u32 = 4096;
@@ -217,7 +217,7 @@ fn cut(past: Option<&Past>, view: Entity, camera: &UpscaleCamera, size: UVec2) -
 }
 
 /// The `PtFrame` of a shot. `past`: the shot its history is of, the same one where it has none.
-fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2) -> trace::Frame {
+fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -> trace::Frame {
     let (world_from_clip, clip_from_world) = now.matrices(origin);
     let (prev_world_from_clip, prev_clip_from_world) = past.matrices(origin);
     trace::Frame {
@@ -237,6 +237,7 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2) -> trace::Frame {
         accumulated: 0,
         view: 0,
         bounce_gain: super::settings::tuned("bounce", BOUNCE_GAIN),
+        glow_gain,
     }
 }
 
@@ -245,7 +246,7 @@ fn prepare(
     mut commands: Commands,
     mut work: ResMut<Work>,
     (eye, aids): (Res<Eye>, Res<Aids>),
-    origin: Option<Res<SceneOrigin>>,
+    (origin, lights): (Option<Res<SceneOrigin>>, Res<super::lights::LightTable>),
     kernels: Option<Res<Kernels>>,
     bindings: Option<Res<SceneBindings>>,
     views: Query<(&ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>, Option<&ViewPrepassTextures>, &Msaa)>,
@@ -299,7 +300,7 @@ fn prepare(
     let goes_on = work.sums_of == Some(before) && past.is_some_and(|p| p.shot.still(&shot) && p.origin == origin);
     work.accumulated = if goes_on { work.accumulated + 1 } else { 0 };
 
-    let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size);
+    let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size, lights.glow_gain());
     // The denoiser's own history is its last frame's, or none.
     let forgets = reset || work.denoised_of != Some(before);
     frame.frame = camera.frame;
@@ -396,7 +397,7 @@ mod tests {
         let far = Vec3::new(120_000.0, -90_000.0, 8_000.0);
         let (now, past) = (shot(far + Vec3::new(3.0, 1.0, 0.5), Vec2::new(0.3, -0.2)), shot(far, Vec2::new(-0.4, 0.1)));
         let origin = Vec3::new(118_784.0, -90_112.0, 8_192.0);
-        let f = uniform(&now, &past, origin, UVec2::new(1280, 720));
+        let f = uniform(&now, &past, origin, UVec2::new(1280, 720), 1.0);
         let matrix = |m: [f32; 16]| Mat4::from_cols_array(&m);
         let point = Vec3::from(f.eye) + Vec3::new(500.0, 230.0, -60.0);
         for (whole, without, shot) in [(f.world_from_clip, f.clip_from_world, now), (f.prev_world_from_clip, f.prev_clip_from_world, past)] {
@@ -408,7 +409,7 @@ mod tests {
         }
         assert!((Vec3::from(f.eye) - Vec3::from(f.prev_eye)).distance(Vec3::new(3.0, 1.0, 0.5)) < 0.02);
         // Another origin: the same picture.
-        let other = uniform(&now, &past, origin + Vec3::splat(4096.0), UVec2::new(1280, 720));
+        let other = uniform(&now, &past, origin + Vec3::splat(4096.0), UVec2::new(1280, 720), 1.0);
         let a = matrix(f.prev_clip_from_world).project_point3(point);
         let b = matrix(other.prev_clip_from_world).project_point3(point - Vec3::splat(4096.0));
         assert!(a.distance(b) < 1e-5, "{a} {b}");
