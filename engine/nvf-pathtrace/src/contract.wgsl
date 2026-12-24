@@ -46,6 +46,8 @@ struct PtInfo {
 }
 const PT_INFO_SKY: u32 = 1u;         // a ray that misses sees the sky cube (exteriors), else `ambient`
 
+// `flags`: its material's (PT_FLAG_*), here so that a ray's candidates need no material row. `tag`:
+// stays one entity's while it is in the scene.
 struct PtInstance { geometry: u32, material: u32, flags: u32, tag: u32 }
 
 // Word offsets are into one vertex; PT_NONE where the mesh lacks the attribute. Position is at 0.
@@ -54,7 +56,8 @@ struct PtGeometry {
     stride: u32, normal_at: u32, uv0_at: u32, uv1_at: u32,
     tangent_at: u32, color_at: u32,
     deformed_slab: u32,              // PT_NONE, or the slab of 6 words a vertex (position, normal),
-    deformed_first: u32,             // already in scene space, starting at this word
+    deformed_first: u32,             // from this word on, in the instance's space as any vertex (skinned
+                                     // meshes stand in scene space with an identity transform): apply it
 }
 
 struct PtMaterial {

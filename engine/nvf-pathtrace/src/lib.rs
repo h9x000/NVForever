@@ -11,6 +11,7 @@
 
 pub mod denoise;
 pub mod layout;
+pub mod scene;
 pub mod trace;
 
 use std::future::Future;
