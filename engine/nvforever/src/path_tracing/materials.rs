@@ -390,6 +390,7 @@ pub(super) fn build(app: &mut App) {
                     extract_rows::<crate::tree::BarkMaterial>,
                     extract_rows::<crate::tree::BillboardMaterial>,
                     extract_rows::<crate::grass::GrassInstancedMaterial>,
+                    extract_rows::<crate::water::WaterMaterial>,
                     extract_rows::<crate::codemod_gltf_pbr::CodemodPbrMaterial>,
                     extract_rows::<StandardMaterial>,
                 ),

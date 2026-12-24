@@ -14,7 +14,8 @@ use crate::limbs::ActorRig;
 use crate::place_layers::{PlaceLayered, PlaceSlots};
 use crate::rooms::RoomHidden;
 use crate::terrain::TerrainMaterial;
-use crate::tree::{BarkMaterial, LeafMaterial, LeafOrder};
+use crate::tree::{BarkMaterial, BillboardMaterial, LeafMaterial, LeafOrder};
+use crate::water::WaterMaterial;
 use bevy::asset::UntypedAssetId;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::ecs::entity::EntityHashMap;
@@ -31,6 +32,7 @@ use bevy::render::sync_world::RenderEntity;
 use bevy::render::Extract;
 use nvf_assets::nif_surface_blend::{source_material, BlendShape};
 use nvf_assets::NifMaterial;
+use nvf_pathtrace::layout::MASK_WATER;
 use nvf_play::RefVisual;
 
 type CodemodMaterial = crate::codemod_gltf_pbr::CodemodPbrMaterial;
@@ -39,8 +41,9 @@ type CodemodMaterial = crate::codemod_gltf_pbr::CodemodPbrMaterial;
 const SWEEP: usize = 256;
 /// The most vertices skinned a frame, outside a loading screen.
 const SKIN_VERTICES: u32 = 150_000;
-/// How far from the eye grass is in the scene.
-const GRASS_REACH: f32 = 4000.0;
+/// How far from the eye grass is in the scene [design]: about all the picture has. The rays' cost hardly
+/// grows with it (0.2 ms from 4000 to 8000 at 1080p, Goodsprings at noon); its vertices do, fourfold.
+const GRASS_REACH: f32 = 8000.0;
 /// Entities climbed above a shape for its actor or reference.
 const DEEPEST: usize = 64;
 
@@ -49,8 +52,10 @@ const DEEPEST: usize = 64;
 pub(super) enum Form {
     /// Its mesh, placed.
     Rigid,
-    /// Its mesh with the cards spread, placed.
+    /// Its mesh with the leaf cards spread, placed.
     Leaves,
+    /// The same of upright cards, each a distant tree.
+    Boards,
     /// Skinned into scene space.
     Skinned,
     /// A patch of grass: `plants` of its material's records from `first` on, grown in its cell's space.
@@ -95,6 +100,8 @@ struct Known {
     /// Its place in `Shapes::order`.
     at: u32,
     nif: Option<AssetId<NifMaterial>>,
+    /// Why it is in no slot, for the log.
+    why: &'static str,
 }
 
 /// When a skinned shape was last skinned, and by which joints.
@@ -136,14 +143,15 @@ pub(super) struct Shapes {
 }
 
 impl Shapes {
-    /// `entity` is `shape` now (none: in no scene).
-    fn set(&mut self, entity: Entity, nif: Option<AssetId<NifMaterial>>, shape: Option<Shape>) {
+    /// `entity` is `shape` now, or in no scene for a reason.
+    fn set(&mut self, entity: Entity, nif: Option<AssetId<NifMaterial>>, shape: Result<Shape, &'static str>) {
+        let (shape, why) = (shape.ok(), shape.err().unwrap_or_default());
         let at = self.order.len() as u32;
         let known = self.known.entry(entity).or_insert_with(|| {
             self.order.push(entity);
-            Known { slot: None, at, nif }
+            Known { slot: None, at, nif, why }
         });
-        known.nif = nif;
+        (known.nif, known.why) = (nif, why);
         match (known.slot, shape) {
             (None, None) => {}
             (Some(slot), Some(shape)) => {
@@ -202,6 +210,11 @@ impl Shapes {
         }
     }
 
+    /// The slot `entity` has, or why it has none; nothing of one that was never looked at.
+    pub(super) fn fate(&self, entity: Entity) -> Option<Result<u32, &'static str>> {
+        self.known.get(&entity).map(|k| k.slot.ok_or(k.why))
+    }
+
     pub(super) fn known_entities(&self) -> usize {
         self.order.len()
     }
@@ -229,6 +242,9 @@ type Drawn<'a> = (
         Option<&'a MeshMaterial3d<BarkMaterial>>,
         Option<&'a MeshMaterial3d<CodemodMaterial>>,
         Option<(&'a MeshMaterial3d<GrassInstancedMaterial>, &'a GrassChunk, &'a MeshTag)>,
+        Option<&'a MeshMaterial3d<BillboardMaterial>>,
+        Option<&'a MeshMaterial3d<WaterMaterial>>,
+        Option<&'a MeshMaterial3d<StandardMaterial>>,
     ),
     (Has<SkinnedMesh>, Option<&'a LeafOrder>, Has<crate::light_shadows::LightFixture>),
     (Has<crate::solid_cores::SolidCore>, Has<crate::effect_shaders::Overlay>, Has<crate::fsr::FsrReactive>),
@@ -252,6 +268,9 @@ type Touched = (
             Changed<MeshMaterial3d<BarkMaterial>>,
             Changed<MeshMaterial3d<CodemodMaterial>>,
             Changed<MeshMaterial3d<GrassInstancedMaterial>>,
+            Changed<MeshMaterial3d<BillboardMaterial>>,
+            Changed<MeshMaterial3d<WaterMaterial>>,
+            Changed<MeshMaterial3d<StandardMaterial>>,
         )>,
     )>,
 );
@@ -271,6 +290,7 @@ pub(super) struct MainWorld<'w, 's> {
     above: Extract<'w, 's, Query<'static, 'static, Rung<'static>>>,
     materials: Extract<'w, 's, Option<Res<'static, Assets<NifMaterial>>>>,
     grasses: Extract<'w, 's, Option<Res<'static, Assets<GrassInstancedMaterial>>>>,
+    plains: Extract<'w, 's, Option<Res<'static, Assets<StandardMaterial>>>>,
     slots: Extract<'w, 's, Option<Res<'static, PlaceSlots>>>,
     loading: Extract<'w, 's, Option<Res<'static, nvf_play::loading::Loading>>>,
 }
@@ -304,7 +324,7 @@ fn above(world: &MainWorld, e: Entity) -> Above {
 
 impl Shapes {
     fn judge(&mut self, world: &MainWorld, slots: PlaceSlots, e: Entity) {
-        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
+        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass, board, water, plain), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
             self.forget(e);
             return;
         };
@@ -317,28 +337,49 @@ impl Shapes {
             (Some(m.0.id().untyped()), true)
         } else if let Some((m, ..)) = grass {
             (Some(m.0.id().untyped()), true)
+        } else if let Some(m) = board {
+            (Some(m.0.id().untyped()), true)
         } else {
-            (land.map(|m| m.0.id().untyped()).or_else(|| codemod.map(|m| m.0.id().untyped())), false)
+            let id = land.map(|m| m.0.id().untyped()).or_else(|| codemod.map(|m| m.0.id().untyped()));
+            (id.or_else(|| water.map(|m| m.0.id().untyped())).or_else(|| plain.map(|m| m.0.id().untyped())), false)
         };
-        let shape = material.and_then(|material| {
-            if core || overlay || particles || !visible.get() || !place.affine().is_finite() {
-                return None;
+        let shape = material.ok_or("no material a ray knows").and_then(|material| {
+            for (is, why) in [
+                (core, "the solid core of a shape that is there itself"),
+                (overlay, "an effect over a shape that is there itself"),
+                (particles, "particles"),
+                (!visible.get(), judge::HIDDEN),
+                (!place.affine().is_finite(), "nowhere"),
+            ] {
+                if is {
+                    return Err(why);
+                }
             }
-            let (here, body) = judge::placed_in(slots.current, layers, hidden, placed);
-            if !here || !judge::shown(range, place.translation().distance(self.eye)) {
-                return None;
+            let (here, body) = judge::placed_in(slots.current, layers, hidden, placed, water.is_some());
+            if !here {
+                return Err(judge::ELSEWHERE);
+            }
+            if !judge::shown(range, place.translation().distance(self.eye)) {
+                return Err("another stands for it at this distance");
+            }
+            if let Some(m) = plain {
+                let mode = world.plains.as_ref().and_then(|a| a.get(&m.0)).ok_or("its material is not there yet")?.alpha_mode;
+                if !matches!(mode, AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage) {
+                    return Err("blended without a cut");
+                }
             }
             let mut middle = Vec3::ZERO;
-            let mut form = match (skinned, leaf.is_some()) {
-                (true, _) => Form::Skinned,
-                (_, true) => Form::Leaves,
+            let mut form = match (skinned, leaf.is_some(), board.is_some()) {
+                (true, ..) => Form::Skinned,
+                (_, true, _) => Form::Leaves,
+                (.., true) => Form::Boards,
                 _ => Form::Rigid,
             };
             if let Some((_, chunk, tag)) = grass {
                 let (centre, radius, plants) = chunk.stand();
                 middle = crate::world::game_to_bevy().transform_point(centre);
-                if middle.distance(self.eye) - radius > GRASS_REACH || plants == 0 {
-                    return None;
+                if middle.distance(self.eye) - radius > super::super::settings::tuned("grass", GRASS_REACH) || plants == 0 {
+                    return Err("grass beyond its reach");
                 }
                 form = Form::Grass { first: tag.value, plants };
             }
@@ -347,23 +388,21 @@ impl Shapes {
                 let held = match self.verdicts.get(&id) {
                     Some(v) => *v,
                     None => {
-                        let v = judge::verdict(world.materials.as_ref()?.get(id)?);
+                        let v = judge::verdict(world.materials.as_ref().and_then(|m| m.get(id)).ok_or("its material is not there yet")?);
                         self.verdicts.insert(id, v);
                         v
                     }
                 };
-                if !held.solid {
-                    return None;
-                }
+                held?;
                 foliage = false;
             }
-            Some(Shape {
+            Ok(Shape {
                 entity: e,
                 // A crown's meshes are its cards in several orders (tree.rs `LeafOrder`); a ray needs no
                 // order, so it keeps one.
                 mesh: orders.map_or(mesh.0.id(), |o| o.meshes[0].id()),
                 material,
-                mask: judge::mask(above(world, e), body, fixture, foliage),
+                mask: if water.is_some() { MASK_WATER } else { judge::mask(above(world, e), body, fixture, foliage) },
                 form,
                 place: place.affine(),
                 middle,
@@ -394,6 +433,10 @@ pub(super) fn gather(
         *settled = true;
         if *origin != now {
             *origin = now;
+            // Skinned vertices are kept in scene space, which moved: every actor again, a still one too.
+            for state in shapes.skinned.values_mut() {
+                state.frame = None;
+            }
         }
     }
 
@@ -544,6 +587,8 @@ impl Shapes {
 mod tests {
     use super::*;
 
+    const OUT: Result<Shape, &str> = Err("out");
+
     fn shape(entity: Entity, form: Form) -> Shape {
         Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO }
     }
@@ -553,20 +598,21 @@ mod tests {
         let mut w = bevy::ecs::world::World::new();
         let [a, b, c] = std::array::from_fn(|_| w.spawn_empty().id());
         let mut s = Shapes::default();
-        s.set(a, None, Some(shape(a, Form::Rigid)));
-        s.set(b, None, Some(shape(b, Form::Skinned)));
-        s.set(c, None, None);
+        s.set(a, None, Ok(shape(a, Form::Rigid)));
+        s.set(b, None, Ok(shape(b, Form::Skinned)));
+        s.set(c, None, OUT);
+        assert_eq!((s.fate(a), s.fate(c)), (Some(Ok(0)), Some(Err("out"))));
         assert_eq!((s.slots.len(), s.changed.len(), s.skinned.len(), s.order.len()), (2, 2, 1, 3));
         s.changed.clear();
-        s.set(a, None, Some(shape(a, Form::Rigid)));
+        s.set(a, None, Ok(shape(a, Form::Rigid)));
         assert!(s.changed.is_empty() && s.moved.is_empty());
-        s.set(a, None, Some(Shape { place: Affine3A::from_translation(Vec3::X), ..shape(a, Form::Rigid) }));
+        s.set(a, None, Ok(Shape { place: Affine3A::from_translation(Vec3::X), ..shape(a, Form::Rigid) }));
         assert_eq!((s.moved.as_slice(), s.changed.len()), ([0].as_slice(), 0));
         s.forget(a);
         assert!(s.slots[0].is_none() && s.changed.contains(&0));
-        s.set(c, None, Some(shape(c, Form::Rigid)));
+        s.set(c, None, Ok(shape(c, Form::Rigid)));
         assert_eq!(s.slots[0].map(|x| x.entity), Some(c));
-        s.set(b, None, None);
+        s.set(b, None, OUT);
         assert!(s.skinned.is_empty() && s.slots[1].is_none());
         // The order names each known entity once, where it says it is.
         assert_eq!(s.order.len(), 2);
@@ -580,7 +626,7 @@ mod tests {
         let mut w = bevy::ecs::world::World::new();
         let mut s = Shapes::default();
         for _ in 0..600 {
-            s.set(w.spawn_empty().id(), None, None);
+            s.set(w.spawn_empty().id(), None, OUT);
         }
         let seen: HashSet<Entity> = (0..3).flat_map(|_| s.sweep()).collect();
         assert_eq!(seen.len(), 600);

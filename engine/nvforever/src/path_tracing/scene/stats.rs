@@ -5,6 +5,8 @@
 use super::gather::Shapes;
 use super::structures::Counts;
 use bevy::prelude::*;
+use bevy::render::Extract;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,84 @@ impl std::fmt::Display for Sum {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:.3} (most {:.3}, of {})", self.total / f64::from(self.n.max(1)), self.most, self.n)
     }
+}
+
+/// Meshes left out for one reason: how many, how many of them in view, and whose.
+#[derive(Default)]
+struct Left {
+    all: usize,
+    seen: usize,
+    names: BTreeMap<String, usize>,
+}
+
+/// `ExtractSchedule`, now and then: the meshes of the picture no ray meets, by the kind of their material
+/// and the reason, so that nothing is left out unnoticed.
+pub(super) fn census(shapes: Res<Shapes>, scene: Res<super::structures::Scene>, main: Extract<&World>, mut since: Local<Option<Instant>>) {
+    if since.get_or_insert_with(Instant::now).elapsed() < EVERY {
+        return;
+    }
+    *since = Some(Instant::now());
+    let components = main.components();
+    let Some(mesh) = components.component_id::<Mesh3d>() else { return };
+    let mut all: BTreeMap<(String, &str), Left> = BTreeMap::new();
+    let mut met = 0;
+    for archetype in main.archetypes().iter().filter(|a| a.contains(mesh)) {
+        let names = archetype.components().iter().filter_map(|c| Some(components.get_info(*c)?.name().to_string()));
+        let kind = names.filter_map(|n| Some(short(n.split_once("MeshMaterial3d<")?.1))).next();
+        let Some(kind) = kind else { continue };
+        for e in archetype.entities() {
+            let e = e.id();
+            if !main.get::<InheritedVisibility>(e).is_some_and(|v| v.get()) {
+                continue;
+            }
+            let why = match shapes.fate(e) {
+                Some(Ok(slot)) => match scene.missing(slot) {
+                    Some(why) => why,
+                    None => {
+                        met += 1;
+                        continue;
+                    }
+                },
+                Some(Err(super::judge::HIDDEN | super::judge::ELSEWHERE)) => super::judge::ELSEWHERE,
+                Some(Err(why)) => why,
+                None => "a material no part of the scene takes",
+            };
+            let n = all.entry((kind.clone(), why)).or_default();
+            n.all += 1;
+            n.seen += usize::from(main.get::<ViewVisibility>(e).is_some_and(|v| v.get()));
+            *n.names.entry(called(&main, e)).or_default() += 1;
+        }
+    }
+    let lines: Vec<String> = all.iter().map(|((kind, why), n)| format!("{} {kind} ({} in view): {why} ({})", n.all, n.seen, most(&n.names))).collect();
+    info!("path tracing: rays meet {met} meshes; left out: {}", if lines.is_empty() { "none".into() } else { lines.join("; ") });
+}
+
+/// The commonest names, for a line of the log.
+fn most(names: &BTreeMap<String, usize>) -> String {
+    let mut by: Vec<_> = names.iter().collect();
+    by.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    by.iter().take(12).map(|(name, n)| format!("{n} {name}")).collect::<Vec<_>>().join(", ")
+}
+
+/// The reference an entity is drawn for, or the first name on the way up from it, or the entity.
+fn called(main: &World, e: Entity) -> String {
+    let mut at = Some(e);
+    while let Some(up) = at {
+        if let Some(nvf_play::RefVisual(id)) = main.get(up) {
+            return format!("{id:08X}");
+        }
+        if let Some(name) = main.get::<Name>(up).filter(|n| !n.is_empty()) {
+            return name.to_string();
+        }
+        at = main.get::<ChildOf>(up).map(ChildOf::parent);
+    }
+    e.to_string()
+}
+
+/// A material's type without its path: of an extended one the extension's.
+fn short(name: &str) -> String {
+    let own = name.trim_end_matches('>').rsplit(", ").next().unwrap_or(name);
+    own.rsplit("::").next().unwrap_or(own).to_string()
 }
 
 /// One measurement at a time: two timestamps, resolved, copied, mapped.
@@ -122,7 +202,7 @@ impl Stats {
         }
     }
 
-    pub(super) fn frame(&mut self, shapes: &Shapes, c: &Counts) {
+    pub(super) fn frame(&mut self, shapes: &Shapes, c: &Counts, sizes: impl FnOnce() -> [u64; 3]) {
         self.extraction.add(shapes.ms);
         self.preparation.add(c.ms);
         self.built += c.built as u64;
@@ -133,6 +213,9 @@ impl Stats {
         if self.since.elapsed() < EVERY {
             return;
         }
+        let [triangles, kept, tables] = sizes();
+        let mb = |b: u64| b as f64 / f64::from(1 << 20);
+        info!("path tracing: {triangles} triangles in the structures; {:.1} MB of moved vertices, {:.1} MB of tables", mb(kept), mb(tables));
         info!(
             "path tracing: {} shapes ({} known entities), {} structures and {} skinned, {} patches of grass ({} vertices, {} grown), {} meshes waiting, {} left out; ms: extraction {}, preparation {}, recording {}, GPU builds {}; {} meshes of {} vertices built, {} vertices moved, the top level built {} times",
             c.shapes, shapes.known_entities(), c.structures, c.skinned, c.grass, c.grass_vertices, self.grown, c.waiting, c.barred, self.extraction, self.preparation, self.recording, self.gpu, self.built, self.vertices, self.moved, self.tops,
@@ -140,5 +223,14 @@ impl Stats {
         let timer = self.timer.take();
         let zero = Sum::default();
         *self = Stats { timer, extraction: zero, preparation: zero, recording: zero, gpu: zero, built: 0, vertices: 0, moved: 0, grown: 0, tops: 0, since: Instant::now() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_materials_kind_is_the_last_name_in_its_type() {
+        assert_eq!(super::short("bevy_pbr::extended_material::ExtendedMaterial<bevy_pbr::StandardMaterial, nvforever::tree::LeafCards>>"), "LeafCards");
+        assert_eq!(super::short("nvforever::water::WaterMaterial>"), "WaterMaterial");
     }
 }
