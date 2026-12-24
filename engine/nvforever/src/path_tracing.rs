@@ -80,7 +80,7 @@ pub(crate) fn set(asked: bool) {
     let _ = STATE.compare_exchange(UNSET, if asked { ASKED } else { OFF }, Ordering::Relaxed, Ordering::Relaxed);
     if asked {
         nvf_assets::surface_albedo::set_share(settings::tuned("albedo", 1.0));
-        nvf_assets::surface_class::set_relief(settings::tuned("relief", 1.0));
+        nvf_assets::surface_class::set_relief(settings::tuned("relief", 2.0));
     }
 }
 

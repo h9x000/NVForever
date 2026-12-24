@@ -127,6 +127,12 @@ impl Class {
         }
     }
 
+    /// The share of its normal map that a coat levels [design]: varnish fills the grain, and under its
+    /// gloss the painted grain at full depth looks like crumpled foil.
+    fn levels(self) -> f32 {
+        if self == Class::VarnishedWood { 4.0 / 7.0 } else { 0.0 }
+    }
+
     /// Whether the highlight weakens over a picture painted darker than the thing is ([`PALEST`]).
     /// Not where dark and glossy is the thing itself (varnish, glaze, gun metal, rubber, people).
     fn pales(self) -> bool {
@@ -203,8 +209,8 @@ pub fn set_relief(share: f32) {
     RELIEF.store(share.clamp(0.0, MOST_RELIEF).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The relief added to a full class, and to the landscape: 0 in a run without path tracing, 1 as
-/// designed.
+/// The relief added to a full class, and to the landscape: 0 in a run without path tracing, 2 by
+/// default (path_tracing.rs).
 pub fn relief() -> f32 {
     f32::from_bits(RELIEF.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -288,12 +294,14 @@ impl Shape {
         let Mask { mean, spread } = self.mask;
         let weight = smoothstep(0.008, 0.03, spread);
         let head = self.class as u32 as f32 / 255.0;
-        // Bits 1 to 4 the relief's strength over MOST_RELIEF, 5 to 7 how much of it the colour gives.
+        // Bits 1 to 4 the relief's strength over MOST_RELIEF, 5 to 7 how much of it the colour gives; those
+        // alone, how much of the normal map is levelled.
         let relief = match self.flat {
+            Some(_) if self.class.levels() > 0.0 => ((self.class.levels() * relief().min(1.0) * 7.0).round() as u32) << 5,
             Some(flat) if !self.picture && self.role != Role::Distant => ((self.class.relief() * relief() / MOST_RELIEF * 15.0).round() as u32) << 1 | ((flat * 7.0).round() as u32) << 5,
             _ => 0,
         };
-        let flags = (if self.env_mask { LOOK_ENV_MASK } else { 0 } | if relief & 30 == 0 { 0 } else { relief }) as f32 / 255.0;
+        let flags = (if self.env_mask { LOOK_ENV_MASK } else { 0 } | if relief & 30 == 0 && self.class.levels() == 0.0 { 0 } else { relief }) as f32 / 255.0;
         [
             pack([matte, smooth, (f0 / 0.16f32).sqrt()]),
             pack([low, high, edge]),
@@ -314,10 +322,11 @@ pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
 }
 
 /// The CPU mirror of the shaders' rule (`pt_look_relief`): the relief's strength, 0 to 2, and the share
-/// of it that the colour gives.
+/// of it that the colour gives; below 0 a normal map levelled by half of that.
 pub fn read_relief(look: [f32; 4]) -> [f32; 2] {
     let flags = look[3] as u32 >> 8 & 255;
-    [(flags >> 1 & 15) as f32 * MOST_RELIEF / 15.0, (flags >> 5) as f32 / 7.0]
+    let (strength, share) = ((flags >> 1 & 15) as f32 * MOST_RELIEF / 15.0, (flags >> 5) as f32 / 7.0);
+    if strength == 0.0 { [-2.0 * share, 0.0] } else { [strength, share] }
 }
 
 /// The CPU mirror of the shaders' rule (`pt_relief_slope`): the slopes along u and v of a colour
@@ -565,6 +574,10 @@ mod tests {
             assert_eq!(of(class, Some(1.0), false), [0.0, 0.0], "{class:?}");
         }
         assert_eq!((of(Class::Mineral, None, false), of(Class::Mineral, Some(1.0), true)), ([0.0; 2], [0.0; 2]), "its own heights; a picture");
+        // Varnish levels its grain, whatever its map is like.
+        let varnish = of(Class::VarnishedWood, Some(0.0), false);
+        assert!((1.0 + 0.5 * varnish[0] - 3.0 / 7.0).abs() < 1e-6 && varnish[1] == 0.0, "{varnish:?}");
+        assert_eq!(of(Class::VarnishedWood, None, false), [0.0, 0.0]);
         // It leaves the environment mask's flag and the other numbers alone.
         let env = Shape { flat: Some(1.0), env_mask: true, ..shape(Class::Mineral, Mask { mean: 0.3, spread: 0.1 }) }.look();
         assert!(reads_env_mask(env) && !reads_env_mask(without_env_mask(env)) && read_relief(without_env_mask(env)) == read_relief(env));
