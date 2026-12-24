@@ -86,8 +86,8 @@ fn pt_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     fast /= max(weight, 1e-6);
     diffuse = vec4(pt_held(diffuse.rgb, fast.x, fast.z, here.frames.x), diffuse.w);
     specular = vec4(pt_held(specular.rgb, fast.y, fast.w, here.frames.y), specular.w);
-    textureStore(pt_keep_diffuse, at, diffuse);
-    textureStore(pt_keep_specular, at, specular);
+    textureStore(pt_keep_diffuse, at, vec4(pt_half(diffuse.rgb, pt_half_chance(id.xy, 4u)), diffuse.w));
+    textureStore(pt_keep_specular, at, vec4(pt_half(specular.rgb, pt_half_chance(id.xy, 5u)), specular.w));
 
     // The variance of the mean: the light's own over the frames in it.
     var variance = max(vec2(moments.y * moments.y - moments.x * moments.x, moments.w * moments.w - moments.z * moments.z), vec2(0.0));

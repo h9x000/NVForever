@@ -19,6 +19,7 @@
 @group(0) @binding(15) var pt_out_texels: texture_storage_2d<rgba32uint, write>;
 
 const PT_FAST_FRAMES: f32 = 5.0;
+const PT_SHARPNESS: f32 = 0.6;
 
 // The averages found for a pixel in the last frame. `trust` 0: none.
 struct PtPast {
@@ -59,6 +60,36 @@ fn pt_same(here: PtHere, q: vec2<i32>, t: PtTexel, specular: bool) -> bool {
     return abs(dot(here.ng, p - here.position)) < 2.0 * here.footprint + 0.002 * here.before;
 }
 
+// Catmull and Rom's kernel over 4 x 4 texels; `soft`, the bilinear mean, where one of them is of
+// another surface.
+fn pt_sharp(here: PtHere, corner: vec2<i32>, f: vec2<f32>, soft: vec3<f32>, specular: bool) -> vec3<f32> {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w = mat4x2(-0.5 * f3 + f2 - 0.5 * f, 1.5 * f3 - 2.5 * f2 + 1.0, -1.5 * f3 + 2.0 * f2 + 0.5 * f, 0.5 * f3 - 0.5 * f2);
+    var sum = vec3(0.0);
+    for (var i = 0; i < 16; i++) {
+        let step = vec2(i & 3, i >> 2u);
+        let q = corner + step - 1;
+        if any(q < vec2(0)) || any(q >= vec2<i32>(pt_frame.size)) {
+            return soft;
+        }
+        if any(step == vec2(0)) || any(step == vec2(3)) {
+            let t = pt_unpack_texel(textureLoad(pt_last_texels, q, 0));
+            if !pt_same(here, q, t, specular) {
+                return soft;
+            }
+        }
+        let k = w[step.x].x * w[step.y].y;
+        if specular {
+            sum += k * textureLoad(pt_last_specular, q, 0).rgb;
+        } else {
+            sum += k * textureLoad(pt_last_diffuse, q, 0).rgb;
+        }
+    }
+    // Not the whole of it: over many frames its overshoot would grain the light.
+    return mix(soft, sum, PT_SHARPNESS);
+}
+
 // The last frame's averages at `uv`, of the texels that show the same surface.
 fn pt_past(here: PtHere, uv: vec2<f32>, specular: bool) -> PtPast {
     var out: PtPast;
@@ -76,6 +107,8 @@ fn pt_past(here: PtHere, uv: vec2<f32>, specular: bool) -> PtPast {
     var rest = vec4(0.0);
     var sum = 0.0;
     var reciprocal = 0.0;
+    var least = vec3(1e9);
+    var most = vec3(0.0);
     for (var i = 0; i < 4; i++) {
         let step = vec2(i & 1, i >> 1u);
         let w = select(1.0 - part.x, part.x, step.x == 1) * select(1.0 - part.y, part.y, step.y == 1);
@@ -91,10 +124,15 @@ fn pt_past(here: PtHere, uv: vec2<f32>, specular: bool) -> PtPast {
         if specular {
             let l = textureLoad(pt_last_specular, q, 0);
             light += w * vec4(l.rgb, 0.0);
+            least = min(least, l.rgb);
+            most = max(most, l.rgb);
             reciprocal += w / max(l.w, 0.01);
             rest += w * vec4(moments.zw, t.fast.y, t.frames.y);
         } else {
-            light += w * textureLoad(pt_last_diffuse, q, 0);
+            let l = textureLoad(pt_last_diffuse, q, 0);
+            light += w * l;
+            least = min(least, l.rgb);
+            most = max(most, l.rgb);
             rest += w * vec4(moments.xy, t.fast.x, t.frames.x);
         }
         sum += w;
@@ -103,6 +141,11 @@ fn pt_past(here: PtHere, uv: vec2<f32>, specular: bool) -> PtPast {
         return out;
     }
     out.light = light / sum;
+    if sum > 0.999 && any(part > vec2(0.0)) {
+        // All four of the surface: a sharper kernel, or each frame of a walk blurs the average a
+        // little more. Held to the four, so nothing past the surface's edge comes in.
+        out.light = vec4(clamp(pt_sharp(here, vec2<i32>(corner), part, out.light.rgb, specular), least, most), out.light.w);
+    }
     if specular {
         out.light.w = sum / max(reciprocal, 1e-6);
     }
@@ -120,6 +163,30 @@ fn pt_past(here: PtHere, uv: vec2<f32>, specular: bool) -> PtPast {
 fn pt_mirror_share(roughness: f32) -> f32 {
     let smooth_part = saturate(1.0 - roughness);
     return smooth_part * (sqrt(smooth_part) + roughness);
+}
+
+// How the surface bends about a pixel, 1 / its radius; outward (as a ball) above 0. Taken over three
+// pixels each way: over one, the normals' rounding would speak loudest.
+fn pt_bend(at: vec2<i32>, p: PtPrimary) -> f32 {
+    var sum = 0.0;
+    var count = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let step = select(vec2(0, 3), vec2(3, 0), i < 2) * select(-1, 1, (i & 1) == 0);
+        let q = at + step;
+        if any(q < vec2(0)) || any(q >= vec2<i32>(pt_frame.size)) || pt_kind(textureLoad(pt_surface_1, q, 0)) != p.kind {
+            continue;
+        }
+        let depth = pt_unsqueezed(textureLoad(pt_depth, q, 0), p.kind);
+        let way = pt_unproject(pt_frame.world_from_clip, vec2<f32>(q) + 0.5, depth) - p.position;
+        let far2 = dot(way, way);
+        // Past an edge.
+        if depth <= 0.0 || abs(dot(way, p.ng)) > 0.4 * sqrt(far2) {
+            continue;
+        }
+        sum += dot(pt_from_octahedral(textureLoad(pt_surface_0, q, 0).rg) - p.ns, way) / far2;
+        count += 1.0;
+    }
+    return sum / max(count, 1.0);
 }
 
 @compute @workgroup_size(8, 8)
@@ -191,7 +258,9 @@ fn pt_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         let turned = length(before_view - p.view) / pt_lobe_tangent(p.roughness);
         steadiness = 1.0 / (1.0 + 6.0 * turned);
         let known = select(surface_past.light.w, reach, surface_past.trust == 0.0);
-        let mirrored = known * pt_mirror_share(p.roughness);
+        // A ball's mirror image lies nearer than a flat mirror's (the mirror equation).
+        let bend = max(pt_bend(at, p), 0.0);
+        let mirrored = known * pt_mirror_share(p.roughness) / (1.0 + 2.0 * known * bend / max(dot(p.ns, p.view), 0.1));
         if mirrored > 0.0 {
             let behind = p.position - p.view * mirrored;
             let a = pt_project(pt_frame.clip_from_world, behind);
@@ -200,7 +269,7 @@ fn pt_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 let past = pt_past(here, uv + (b.xy - a.xy) + (from_uv - still), true);
                 if past.trust > 0.25 {
                     specular_past = past;
-                    steadiness = 1.0 / (1.0 + turned);
+                    steadiness = 1.0 / (1.0 + 2.0 * turned);
                 }
             }
         }
@@ -234,9 +303,11 @@ fn pt_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         distance = 1.0 / mix(old, 1.0 / reach, max(1.0 / frames_specular, 0.1));
     }
 
+    texel.fast = pt_half(texel.fast.xyy, pt_half_chance(id.xy, 3u)).xy;
     texel.frames = vec2(frames_diffuse, frames_specular);
-    textureStore(pt_out_diffuse, at, vec4(pt_scrub(diffuse), 0.0));
-    textureStore(pt_out_specular, at, vec4(pt_scrub(specular), clamp(distance, 0.0, PT_FAR_HIT)));
-    textureStore(pt_out_moments, at, moments);
+    textureStore(pt_out_diffuse, at, vec4(pt_half(pt_scrub(diffuse), pt_half_chance(id.xy, 0u)), 0.0));
+    textureStore(pt_out_specular, at, vec4(pt_half(pt_scrub(specular), pt_half_chance(id.xy, 1u)), clamp(distance, 0.0, PT_FAR_HIT)));
+    let chance = pt_half_chance(id.xy, 2u);
+    textureStore(pt_out_moments, at, vec4(pt_half(moments.xyz, chance), pt_half(moments.www, chance).x));
     textureStore(pt_out_texels, at, pt_pack_texel(texel));
 }

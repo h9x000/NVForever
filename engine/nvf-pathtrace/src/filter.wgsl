@@ -59,3 +59,15 @@ fn pt_like_normals(a: vec3<f32>, b: vec3<f32>, tangent: f32) -> f32 {
     // Eight bits an axis turn a normal by up to half a degree.
     return exp(-max(angle2 - 1.0e-4, 0.0) / (0.12 * tangent * tangent + 1.0e-4));
 }
+
+// Rounds to what a half float holds, up or down by chance `u`, so that the mean stays. Left to the
+// texture's own rounding, which drops the lower bits, an average over 63 frames came out 1.5 to 2 %
+// too dark [observed: pt-check on an RTX 5090].
+fn pt_half(c: vec3<f32>, u: f32) -> vec3<f32> {
+    let unit = exp2(floor(log2(max(c, vec3(6.2e-5)))) - 10.0);
+    return floor(c / unit + u) * unit;
+}
+
+fn pt_half_chance(pixel: vec2<u32>, salt: u32) -> f32 {
+    return f32(pt_hash(pixel.x + pt_hash(pixel.y + pt_hash(8u * pt_frame.frame + salt))) >> 8u) / 16777216.0;
+}

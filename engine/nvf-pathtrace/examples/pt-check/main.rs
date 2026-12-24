@@ -269,12 +269,48 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
             for i in 0..96 {
                 run.frame(&mut scene, camera, jitter(i), GAME, Light::Denoised);
             }
-            let [a, _] = run.history.result();
-            let first = run.picture(a);
+            let first = run.picture(&run.main);
             run.frame(&mut scene, camera, jitter(96), GAME, Light::Denoised);
-            let [b, _] = run.history.result();
-            let change = run.picture(b).error(&first).sqrt();
-            checks.say(change < 0.03, format!("{name} {what}: the diffuse light changes by {:.2} % (root mean square) from frame to frame (3 % allowed)", change * 100.0));
+            let change = run.picture(&run.main).error(&first).sqrt();
+            // What the converged picture itself does between the same two frames, its own noise taken
+            // off: under jitter a pixel on an edge shows one surface, then the other.
+            let steady = if jittered {
+                let converged = |run: &mut Run, scene: &mut Scene, i: u32| {
+                    run.restart();
+                    for _ in 0..384 {
+                        run.frame(scene, camera, jitter(i), GAME, Light::Mean);
+                    }
+                    run.picture(&run.main)
+                };
+                let [before, again, after] = [95, 95, 96].map(|i| converged(&mut run, &mut scene, i));
+                (after.error(&before) - again.error(&before)).max(0.0).sqrt()
+            } else {
+                0.0
+            };
+            checks.say(change < steady + 0.01, format!("{name} {what}: the picture changes by {:.2} % (root mean square) from frame to frame, the converged one by {:.2} % (1 % more allowed)", change * 100.0, steady * 100.0));
+            if jittered {
+                // What an upscaler makes of it: the mean over the jitter's round.
+                let round = |run: &mut Run, scene: &mut Scene, way: Way, light: Light, frames: u32| {
+                    let mut sum = vec![[0.0f32; 4]; (size[0] * size[1]) as usize];
+                    for i in 0..frames {
+                        run.frame(scene, camera, halton(i), way, light);
+                        for (s, t) in sum.iter_mut().zip(run.picture(&run.main).texels) {
+                            *s = std::array::from_fn(|k| s[k] + t[k] / frames as f32);
+                        }
+                    }
+                    Picture { size, texels: sum }
+                };
+                run.restart();
+                for i in 0..96 {
+                    run.frame(&mut scene, camera, jitter(i), GAME, Light::Denoised);
+                }
+                let ours = round(&mut run, &mut scene, GAME, Light::Denoised, 32);
+                let truth = round(&mut run, &mut scene, GAME, Light::Raw, 512);
+                ours.write(&format!("{name}-jittered-denoised.ppm"));
+                truth.write(&format!("{name}-jittered-truth.ppm"));
+                let error = ours.error(&truth);
+                checks.say(error < 0.006, format!("{name} over a round of the jitter: relative squared error {error:.5} (0.006 allowed); brightness {:+.2} %", (ours.mean(|_, _| true) / truth.mean(|_, _| true) - 1.0) * 100.0));
+            }
         }
     }
 }

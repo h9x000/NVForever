@@ -51,8 +51,8 @@ fn pt_start(v: PtVertex, dir: vec3<f32>) -> vec3<f32> {
 }
 
 // Light arriving straight from lamps and the sun: `diffuse` before the surface's colour, `specular`
-// with its weight.
-struct PtDirect { diffuse: vec3<f32>, specular: vec3<f32> }
+// with its weight, and how far the brightest of the specular light came.
+struct PtDirect { diffuse: vec3<f32>, specular: vec3<f32>, reach: f32 }
 
 // Whether specular rays share a light with the direct ones, and the direct one's part of it.
 fn pt_shares(alpha: f32) -> bool {
@@ -87,7 +87,7 @@ fn pt_direct_part(density: f32, other: f32, shared_light: bool) -> f32 {
 }
 
 fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
-    var out = PtDirect(vec3(0.0), vec3(0.0));
+    var out = PtDirect(vec3(0.0), vec3(0.0), 0.0);
     let shares = pt_shares(v.bsdf.alpha) && specular_chance > 0.0;
 
     // Resampled importance sampling (J. Talbot et al. 2005): candidates evenly over the list (all of a
@@ -137,6 +137,7 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
                 let light = kept.light * (total / kept_target * every);
                 out.diffuse += light * kept_diffuse;
                 out.specular += light * kept_specular;
+                out.reach = max(kept.reach, 0.01);
             }
         }
     }
@@ -147,11 +148,13 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
         let diffuse = pt_diffuse(v.bsdf, dir);
         let lobe = pt_specular(v.bsdf, dir);
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
-        let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
+        let through = (pt_info.flags & PT_SUN_THROUGH) != 0u;
+        let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares && !through);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
+            if through || pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
                 let light = pt_info.sun_light * 2.0 / (1.0 + pt_info.sun_cos);
                 out.diffuse += light * diffuse;
+                out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;
             }
         }
@@ -182,7 +185,7 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
         sum += pt_lamp_light(lamp, v.position) / (PT_PI * sin2) * (density / (density + theirs));
     }
     let rise = 1.0 - pt_info.sun_cos;
-    if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
+    if hit_at >= PT_FAR && rise > 0.0 && (pt_info.flags & PT_SUN_THROUGH) == 0u && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
         sum += pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
@@ -372,13 +375,19 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let most = pt_frame.clamp_indirect;
         bounced *= min(1.0, most / max(pt_luminance(bounced), 1e-6));
     }
+    // A highlight moves over the picture as the lamp's mirror image does, not as what lies behind.
+    var reach = select(0.0, first_distance, first_specular);
+    let highlight = pt_luminance(specular);
+    if highlight > 0.0 && highlight > select(0.0, pt_luminance(seen + bounced), first_specular) {
+        reach = direct.reach;
+    }
     if first_specular {
         specular += seen + bounced;
     } else {
         diffuse += seen + bounced;
     }
     textureStore(pt_out_diffuse, at, vec4(pt_scrub(diffuse), select(first_distance, 0.0, first_specular)));
-    textureStore(pt_out_specular, at, vec4(pt_scrub(specular), select(0.0, first_distance, first_specular)));
+    textureStore(pt_out_specular, at, vec4(pt_scrub(specular), reach));
 }
 
 // ---- the developer's views of the traced scene ----

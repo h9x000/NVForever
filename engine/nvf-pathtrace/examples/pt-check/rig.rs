@@ -314,7 +314,7 @@ impl Run<'_> {
         encoder.resolve_query_set(&self.queries, 0..4, &self.ticks, 0);
         self.rig.gpu.queue.submit([encoder.finish()]);
         // Keeps the queue short: a check on a busy PC should not stack up work.
-        if self.frame % 8 == 0 {
+        if self.frame.is_multiple_of(8) {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
         }
     }
