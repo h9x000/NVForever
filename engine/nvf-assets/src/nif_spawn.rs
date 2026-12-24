@@ -227,6 +227,11 @@ pub(crate) struct Props {
 }
 
 impl Props {
+    /// Whether no clip, joint or billboard moves, fades or lights the shape.
+    pub(crate) fn is_still(&self) -> bool {
+        !(self.billboard || self.scale_animated || self.skinned || self.animated_alpha || self.animated_emissive)
+    }
+
     pub(crate) fn external_emittance(&self) -> bool {
         self.external_emittance
     }

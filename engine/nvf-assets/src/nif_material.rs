@@ -1120,6 +1120,9 @@ pub struct NifSurface {
     /// The correction of the texture's colour that goes with it (`crate::surface_albedo`), in the
     /// lanes of [`pipboy_a`](Self::pipboy_a); all zero for none.
     pub albedo: Vec4,
+    /// The own alpha of a card of painted shade (`crate::painted_shade::is_card`), of which the material's
+    /// is a share. CPU only.
+    pub shade_card: Option<f32>,
     /// What [`look`](Self::look) was made from, for a change of texture. CPU only.
     #[reflect(ignore)]
     pub class: Option<crate::surface_class::Shape>,
@@ -1347,6 +1350,7 @@ impl Default for NifSurface {
             skin_body: false,
             look: Vec4::ZERO,
             albedo: Vec4::ZERO,
+            shade_card: None,
             class: None,
         }
     }

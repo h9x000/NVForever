@@ -476,8 +476,7 @@ pub(crate) fn beam_share(props: &Props, data: &Struct, scrolled: bool) -> Option
 }
 
 fn is_painted_beam(props: &Props, data: &Struct) -> bool {
-    let moved = props.billboard || props.scale_animated || props.skinned || props.animated_alpha || props.animated_emissive;
-    if moved || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
+    if !props.is_still() || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
         return false;
     }
     let (verts, tris, alphas) = cards(props, data);
