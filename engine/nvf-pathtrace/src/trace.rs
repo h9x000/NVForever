@@ -62,6 +62,8 @@ pub struct Frame {
     pub bounce_gain: f32,
     /// How many times brighter a glowing surface is to a ray; 0 is 1.
     pub glow_gain: f32,
+    /// The share of a source's light a shadow lets through; 0 as light is.
+    pub shadow_leak: f32,
 }
 
 impl Frame {
@@ -76,7 +78,7 @@ impl Frame {
         out[64..].copy_from_slice(&[
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
-            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), 0, 0,
+            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.shadow_leak.to_bits(), 0,
         ]);
         out
     }

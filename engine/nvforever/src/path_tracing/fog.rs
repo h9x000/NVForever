@@ -36,7 +36,7 @@ use super::trace::Kernels;
 use super::PtPass;
 
 /// The share of their brightness the painted beams keep.
-const PAINTED: f32 = 0.25;
+pub(super) const PAINTED: f32 = 0.25;
 
 /// What a unit of the way takes from a ray in a clean room, and in the dustiest.
 const CLEAN_ROOM: f32 = 2.9e-5;
@@ -50,10 +50,10 @@ const ROOM_WAY: f32 = 700.0;
 /// Outdoors, at the ground: at noon (the street clear, the far hills soft), with the sun low (what
 /// stands 100 m off half hidden), at night; on the Strip at night; and how many times more under rain
 /// or an overcast sky.
-const DAY: f32 = 8.0e-6;
-const LOW_SUN: f32 = 7.0e-5;
-const NIGHT: f32 = 8.0e-6;
-const STRIP: f32 = 1.0e-5;
+pub(super) const DAY: f32 = 8.0e-6;
+pub(super) const LOW_SUN: f32 = 7.0e-5;
+pub(super) const NIGHT: f32 = 8.0e-6;
+pub(super) const STRIP: f32 = 1.0e-5;
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -66,28 +66,28 @@ const FOLLOWS: f32 = 4.0;
 /// the light, nearly clear away from it.
 const FORWARD: f32 = 0.76;
 const FORWARD_INDOORS: f32 = 0.5;
-const EVEN: f32 = 0.15;
+pub(super) const EVEN: f32 = 0.15;
 
 /// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
-const ROOM_LIGHT: f32 = 0.2;
-const SKY_LIGHT: f32 = 0.6;
+pub(super) const ROOM_LIGHT: f32 = 0.2;
+pub(super) const SKY_LIGHT: f32 = 0.6;
 
 /// Desert dust, at the ground: by day under the game's usual wind, the share of it at night, how many
 /// times more in a weather whose own fog stands near (a dust storm, haze), and in a room, as a share of
 /// what the room has: enough to show in a shaft.
 const DUST: f32 = 1.4e-5;
 const DUST_NIGHT: f32 = 0.35;
-const DUST_STORM: f32 = 6.0;
+pub(super) const DUST_STORM: f32 = 6.0;
 const DUST_INDOORS: f32 = 0.35;
 /// The height over which it thins by e, and how patchy it lies.
-const DUST_HEIGHT: f32 = 700.0;
-const DUST_PATCHES: f32 = 0.8;
+pub(super) const DUST_HEIGHT: f32 = 700.0;
+pub(super) const DUST_PATCHES: f32 = 0.8;
 /// Pale tan: the share of the light met that it scatters on.
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
 /// The irradiance of a window's daylight in its opening, for a daylight colour of 1.
-const WINDOW: f32 = 3.0;
+pub(super) const WINDOW: f32 = 3.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
@@ -328,7 +328,7 @@ pub(super) fn dim_painted(on: bool) {
 
 pub(super) fn build(app: &mut App) {
     dim_painted(true);
-    app.add_systems(Update, fit.run_if(super::on));
+    app.add_systems(Update, fit.run_if(super::kept));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()

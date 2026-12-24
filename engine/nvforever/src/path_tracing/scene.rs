@@ -76,7 +76,7 @@ pub(super) fn build(app: &mut App) {
             .add_systems(ExtractSchedule, stats::census.after(SceneSystems::Extract).run_if(resource_exists::<stats::Stats>))
             .add_systems(Core3d, record.in_set(super::PtPass::Build).run_if(resource_exists::<structures::Scene>));
     }
-    app.add_systems(Last, widen.run_if(super::on));
+    app.add_systems(Last, widen.run_if(super::kept));
     view::build(app);
 }
 

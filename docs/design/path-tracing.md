@@ -125,7 +125,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 INI's row, by the ray-traced rows' precedence (`rt_settings::decide`). With `--play` only.
 
 - `path_tracing::asked()`: the run asked for it. What cannot change after the start goes by this.
-- `path_tracing::on()`: asked and not refused. What can change goes by this.
+- `path_tracing::on()`: asked, not refused and not switched off since. What can change goes by this.
+- `path_tracing::kept()`: asked and not refused, also while it is switched off. What follows the scene by
+  its changes goes by this, or it would miss what came meanwhile.
 
 ## What goes off
 
@@ -189,6 +191,28 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
   as the ray-traced rows are (`rt_settings.rs`). On a device without ray queries, or one the known-crash
   rule names, it is greyed from the first start, on or off at the time.
 
+## The window
+
+**F11** opens a small window over the running game (`path_tracing/window.rs`, on the tool kit of
+live-tools.md); **Shift+F11** switches path tracing off and on without it. Only in a run that asked for
+path tracing at its start; no row of the settings page. A game control bound to F11 goes before it.
+
+- **Path tracing** off is the raster lighting as after a refusal: Physical lighting stays, and so does all
+  else the start fixed. The scene's structures are kept up meanwhile, so this is no measure of the raster
+  lighting's speed.
+- **My changes** lays one's own numbers aside and takes them back.
+- The tabs: **Lights** (fake lights, lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill
+  light, bounces), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
+  Reconstruction, the reference, the light cache, the debug views).
+- **Shadow strength** below 1 lets that much of a source's light through what stands before it
+  (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
+  so: it is there to try.
+- **Save** writes the numbers to `path-tracing-window.txt` in NVForever's home, read at the next start.
+  They are also logged at each close, as the aid `..._TUNE=` below takes them.
+
+Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
+read once, as a material or a model is made (`albedo`, `relief`), have no row.
+
 ## Limits
 
 - Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
@@ -224,6 +248,10 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
+  Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
+  and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
+- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
+  the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,

@@ -40,10 +40,10 @@ const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
 /// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-const SKY_GAIN: f32 = 4.5;
+pub(super) const SKY_GAIN: f32 = 4.5;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
-const NIGHT_SKY_GAIN: f32 = 1.5;
+pub(super) const NIGHT_SKY_GAIN: f32 = 1.5;
 
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
@@ -60,7 +60,7 @@ const LOW_SUN: [f32; 3] = [1.0, 0.63, 0.31];
 const LOW_SUN_SHARE: f32 = 0.95;
 /// How many times brighter it is there [design, by eye]: the game's own sun fades long before it sets,
 /// and leaves the evening to a grey sky.
-const LOW_SUN_GAIN: f32 = 2.5;
+pub(super) const LOW_SUN_GAIN: f32 = 2.5;
 /// How far the clouds take the low sun's colour, how bright they are in it (the film curve would
 /// bleach them), and the height, degrees, where they have lost it.
 const CLOUD_LOW_SUN: f32 = 1.0;
@@ -73,25 +73,25 @@ const LOW_SUN_HEIGHTS: (f32, f32) = (8.0, 28.0);
 const INDOOR_GREY: f32 = 0.9;
 
 /// The part of a room's fog that is kept [design]: it shines by itself, whatever the lamps do.
-const INDOOR_AIR: f32 = 0.35;
+pub(super) const INDOOR_AIR: f32 = 0.35;
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
-const NIGHT_GLOW: f32 = 2.5;
+pub(super) const NIGHT_GLOW: f32 = 2.5;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.
-const LAMP_GAIN: f32 = 2.0;
+pub(super) const LAMP_GAIN: f32 = 2.0;
 /// And outdoors, where no wall sends its light back.
-const OUTDOOR_LAMP_GAIN: f32 = 4.0;
+pub(super) const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 
 /// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
 /// surface takes up; over two bounces they would dye a room.
-const LAMP_WHITE: f32 = 0.65;
+pub(super) const LAMP_WHITE: f32 = 0.65;
 
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
-const AMBIENT_SHARE: f32 = 0.4;
+pub(super) const AMBIENT_SHARE: f32 = 0.4;
 
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
@@ -193,6 +193,8 @@ impl Lights<'_, '_> {
         let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
         let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
+        // How much larger the sources are: how soft the shadows.
+        let soft = super::settings::tuned("softness", 1.0);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
             if !shines(shown, layers) {
@@ -215,7 +217,7 @@ impl Lights<'_, '_> {
                 Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
                 _ if flashlight => FLASHLIGHT_RADIUS,
                 _ => LAMP_RADIUS,
-            };
+            } * soft;
             let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
                 None => (Vec3::NEG_Y, 1.0, POINT),
@@ -236,7 +238,7 @@ impl Lights<'_, '_> {
         if let Some((light, to)) = sun {
             info.sun_light = light;
             info.sun_to = to.to_array();
-            info.sun_cos = if interior { INDOOR_DISC } else { DISC }.to_radians().cos();
+            info.sun_cos = (if interior { INDOOR_DISC } else { DISC } * soft).min(45.0).to_radians().cos();
         }
         let preset = self.preset.as_ref().map_or(1.0, |p| p.scale.clamp(0.0, crate::environment_light::UNPAIRED_IBL_SCALE_MAX));
         if let Some(sky) = self.sky.as_deref() {
@@ -262,6 +264,8 @@ impl Lights<'_, '_> {
                     let gain = 1.0 + (super::settings::tuned("low-sun-gain", LOW_SUN_GAIN) - 1.0) * low_share(height);
                     info.sun_light = low_sun(info.sun_light, height, super::settings::tuned("low-sun", LOW_SUN_SHARE)).map(|v| v * gain);
                 }
+                let gain = super::settings::tuned("sun", 1.0);
+                info.sun_light = info.sun_light.map(|v| v * gain);
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
         }

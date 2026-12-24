@@ -15,6 +15,7 @@ use nvf_pathtrace::guides::{Kernel, Rays, Source, Textures};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::frame::{Frame, Signals};
+use super::settings::tuned;
 use super::{set_reconstructing, PtPass};
 use crate::dlss::RrState;
 use crate::upscaler::prep::{PreparedUpscale, UpscaleSettings};
@@ -40,16 +41,19 @@ pub enum Why {
     GpuNotSupported,
     DriverOld,
     Failed,
+    /// By the player (window.rs).
+    SwitchedOff,
 }
 
 impl Why {
-    fn text(self) -> &'static str {
+    pub(super) fn text(self) -> &'static str {
         match self {
             Why::NoDlss => "DLSS does not draw the camera",
             Why::FilesMissing => "its files are missing",
             Why::GpuNotSupported => "not on this GPU",
             Why::DriverOld => "the NVIDIA driver is too old",
             Why::Failed => "Ray Reconstruction failed or was refused",
+            Why::SwitchedOff => "Ray Reconstruction is switched off",
         }
     }
 }
@@ -71,7 +75,7 @@ fn choose(dlss_draws: bool, state: RrState) -> Denoiser {
 
 /// [`denoiser`]'s answer: 0 none, 1 Ray Reconstruction, 2 and on [`WHYS`].
 static CHOSEN: AtomicU8 = AtomicU8::new(0);
-const WHYS: [Why; 5] = [Why::NoDlss, Why::FilesMissing, Why::GpuNotSupported, Why::DriverOld, Why::Failed];
+const WHYS: [Why; 6] = [Why::NoDlss, Why::FilesMissing, Why::GpuNotSupported, Why::DriverOld, Why::Failed, Why::SwitchedOff];
 
 fn coded(chosen: Option<Denoiser>) -> u8 {
     match chosen {
@@ -143,7 +147,11 @@ pub(super) fn build(app: &mut App) {
 fn decide(mut commands: Commands, views: Query<(Entity, &PreparedUpscale)>, traced: Res<Traced>, guides: Option<ResMut<Guides>>, device: Res<RenderDevice>, mut said: Local<Option<Denoiser>>) {
     let drawn = views.iter().find(|(_, prepared)| matches!(prepared.camera.settings, UpscaleSettings::Dlss(_)));
     let traced = traced.0.swap(false, Ordering::Relaxed) && super::on();
-    let chosen = traced.then(|| choose(drawn.is_some(), crate::dlss::rr_state()));
+    let chosen = traced.then(|| match choose(drawn.is_some(), crate::dlss::rr_state()) {
+        // The reference is a mean of its own.
+        Denoiser::RayReconstruction if tuned("reconstruct", 1.0) <= 0.0 || tuned("reference", 0.0) > 0.0 => Denoiser::BuiltIn(Why::SwitchedOff),
+        chosen => chosen,
+    });
     CHOSEN.store(coded(chosen), Ordering::Relaxed);
     if chosen.is_some() && chosen != *said {
         *said = chosen;

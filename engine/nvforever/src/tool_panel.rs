@@ -1,6 +1,6 @@
 //! The panel for live in-game tools (#5831): `bevy_egui`, registered only with `--play`.
 //! It puts an egui context on the player's camera while a tool is open (the visual preset
-//! editor, `crate::preset_editor`), installs the tool kit's fonts and look
+//! editor, `crate::preset_editor`, or the path tracing window), installs the tool kit's fonts and look
 //! (`nvf_play::tool_kit`) and takes it all away again on close, so it costs nothing while
 //! closed. A test aid opens it with a placeholder window.
 //!
@@ -54,6 +54,8 @@ pub struct ToolPanel {
     spike_open: bool,
     /// Pillar 7 Code Mod DevTools open flag.
     devtools_open: bool,
+    /// The path tracing window's (path_tracing/window.rs).
+    pub(crate) path_tracing_open: bool,
     /// The camera carrying the egui context while open.
     on: Option<Entity>,
     /// egui passes drawn since it opened, not frames: a frame can have two when a pass is
@@ -78,7 +80,7 @@ impl ToolPanel {
 impl ToolPanel {
     /// True if any tool owner (`open`, spike aid, or Code Mod DevTools) wants the panel open.
     pub fn any_open(&self) -> bool {
-        self.open || self.spike_open || self.devtools_open
+        self.open || self.spike_open || self.devtools_open || self.path_tracing_open
     }
 
     /// Open or close the Code Mod DevTools owner without clobbering other tool owners.

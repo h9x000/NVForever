@@ -18,6 +18,7 @@ use nvf_pathtrace::layout::{bytes, FRAME_REFERENCE, FRAME_RESET, FRAME_WORDS};
 use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_CACHE, FRAME_FRESH, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WHITE_NOISE, VIEWS};
 
 use super::scene::{SceneBindings, SceneOrigin};
+use super::settings::{tuned, version};
 use super::trace::Kernels;
 use crate::upscaler::prep::{UpscaleCamera, UpscaleSettings};
 
@@ -28,15 +29,15 @@ const VIEW_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_VIEW";
 
 /// What a frame is traced with [design]: three bounces after the first surface, the best of 16
 /// lamps a vertex, bounced light held to 8 times what the display shows white.
-const BOUNCES: u32 = 3;
-const CANDIDATES: u32 = 16;
+pub(super) const BOUNCES: u32 = 3;
+pub(super) const CANDIDATES: u32 = 16;
 const CLAMP_INDIRECT: f32 = 8.0;
 
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
-const BOUNCE_GAIN: f32 = 2.0;
+pub(super) const BOUNCE_GAIN: f32 = 2.0;
 /// The reference's: every lamp of any cell.
-const REFERENCE_BOUNCES: u32 = 8;
+pub(super) const REFERENCE_BOUNCES: u32 = 8;
 const REFERENCE_CANDIDATES: u32 = 4096;
 
 /// Render world: this frame's uniform (`PtFrame`) and what every pass checks first. Absent in a
@@ -84,8 +85,8 @@ struct Eye(Option<(Entity, UpscaleCamera)>);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct FramePrepared;
 
-/// The developer aids, read once.
-#[derive(Resource, Default)]
+/// The developer aids, read once; the window's `reference` and `view` stand in for them.
+#[derive(Resource, Clone, Copy, Default)]
 struct Aids {
     reference: bool,
     view: u32,
@@ -101,8 +102,9 @@ pub(super) struct Work {
     pub(super) raw: Option<Raw>,
     pub(super) history: Option<History>,
     pub(super) sums: Option<Sums>,
-    /// Frames in [`Work::sums`] with this one.
+    /// Frames in [`Work::sums`] with this one, and the numbers ([`version`]) they were traced with.
     accumulated: u32,
+    summed_with: u32,
     /// The loading and the swap of worlds behind the place whose light the cache holds.
     cache_of: Option<(u32, u32)>,
     /// The frame whose light is in `raw`, in the denoiser's result, in the reference's.
@@ -160,6 +162,11 @@ fn view_named(name: &str) -> Option<u32> {
 }
 
 impl Aids {
+    fn now(self) -> Aids {
+        let view = tuned("view", 0.0) as u32;
+        Aids { reference: self.reference || tuned("reference", 0.0) > 0.0, view: if view > 0 && view as usize <= VIEWS.len() { view } else { self.view } }
+    }
+
     fn read() -> Aids {
         let reference = crate::dev_aids::var(REFERENCE_AID).is_some_and(|v| v.trim() == "1");
         let view = crate::dev_aids::var(VIEW_AID).map_or(0, |name| {
@@ -236,14 +243,15 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         frame: 0,
         flags: 0,
         size: size.to_array(),
-        bounces: BOUNCES,
-        candidates: CANDIDATES,
+        bounces: (tuned("bounces", BOUNCES as f32) as u32).min(REFERENCE_BOUNCES),
+        candidates: (tuned("candidates", CANDIDATES as f32) as u32).max(1),
         clamp_indirect: CLAMP_INDIRECT,
         pixel_cone: now.pixel_cone(size.y),
         accumulated: 0,
         view: 0,
-        bounce_gain: super::settings::tuned("bounce", BOUNCE_GAIN),
+        bounce_gain: tuned("bounce", BOUNCE_GAIN),
         glow_gain,
+        shadow_leak: 1.0 - tuned("shadow", 1.0).min(1.0),
     }
 }
 
@@ -260,6 +268,7 @@ fn prepare(
 ) {
     let work = &mut *work;
     let device = device.wgpu_device();
+    let aids = aids.now();
     let seen = eye.0.filter(|_| super::on()).and_then(|(view, camera)| {
         let (extracted, jitter, size, prepass, msaa) = views.get(view).ok()?;
         let drawn = extracted.main_pass_viewport(size);
@@ -303,7 +312,8 @@ fn prepare(
         work.sums_of = None;
     }
     let before = camera.frame.wrapping_sub(1);
-    let goes_on = work.sums_of == Some(before) && past.is_some_and(|p| p.shot.still(&shot) && p.origin == origin);
+    let goes_on = work.sums_of == Some(before) && past.is_some_and(|p| p.shot.still(&shot) && p.origin == origin) && work.summed_with == version();
+    work.summed_with = version();
     work.accumulated = if goes_on { work.accumulated + 1 } else { 0 };
 
     let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size, lights.glow_gain());
@@ -314,7 +324,7 @@ fn prepare(
         .iter()
         .filter(|(on, _)| *on)
         .fold(0, |flags, (_, flag)| flags | flag);
-    if traced && !aids.reference && super::settings::tuned("cache", 1.0) > 0.0 {
+    if traced && !aids.reference && tuned("cache", 1.0) > 0.0 {
         let place = Some((camera.loading_generation, camera.swap_generation));
         frame.flags |= FRAME_CACHE | if work.cache_of == place { 0 } else { FRAME_FRESH };
         work.cache_of = place;
