@@ -2634,6 +2634,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // only, made first, as what it replaces is fixed by it (path_tracing/settings.rs `at_start`).
     path_tracing::set(play.is_some() && (path_tracing::settings::aid_asks() || path_tracing::settings::decide(&graphics, rt_given.as_ref())));
     surface_buffer::set_path_tracing(path_tracing::asked());
+    if path_tracing::asked() {
+        terrain::measure_ground(&world, &game);
+    }
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
     // never mix the two; the page's row changes the next start's.

@@ -1112,7 +1112,7 @@ pub fn apply(material: &mut crate::NifMaterial, set: &AuthoredSet, legacy: &Lega
     b.normal_map_texture = normal.or_else(|| legacy.normal.clone());
     material.extension.emissive_rule.w = AUTHORED_MARK;
     material.extension.metal_gain = set.metal_gain;
-    material.extension.look = Vec4::ZERO;
+    (material.extension.look, material.extension.albedo) = (Vec4::ZERO, Vec4::ZERO);
     applied
 }
 
@@ -1134,10 +1134,10 @@ pub fn restore(material: &mut crate::NifMaterial, legacy: &LegacyLook) {
     remove_height(material, legacy);
 }
 
-/// The look of the shape's class ([`crate::surface_class`]) on a material without a set: none unless
+/// The look of the shape's class and its colour's correction ([`crate::surface_class`]) on a material without a set: none unless
 /// the run asked for path tracing.
 fn put_look(material: &mut crate::NifMaterial) {
-    material.extension.look = material.extension.class.as_ref().map_or(Vec4::ZERO, |class| class.look().into());
+    (material.extension.look, material.extension.albedo) = material.extension.class.as_ref().map_or_else(Default::default, |class| (class.look().into(), class.albedo));
 }
 
 /// Why a height map is not drawn on a material ([`height_gate`]): fnv-pbr's, shared with
@@ -1410,7 +1410,7 @@ pub fn retexture(
     let key = source.resolve(texture);
     let set = key_eligible(&key).then(|| source.pbr_set(&key)).flatten();
     if let Some(mut class) = material.extension.class.take() {
-        class.wear(texture, || source.texel_stats(texture));
+        class.wear(texture, source.texel_stats(texture));
         material.extension.class = Some(class);
     }
     take_off(material, &legacy);

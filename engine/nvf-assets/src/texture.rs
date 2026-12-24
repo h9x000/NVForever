@@ -2690,8 +2690,12 @@ impl WorkerTextures {
 /// A texture's texels, all shares of 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TexelStats {
-    /// The mean luminance, linear.
+    /// The mean luminance, linear, of what the picture shows: texels count by their alpha, and those
+    /// all but black (a sheet's empty parts) not at all.
     pub luminance: f32,
+    /// The mean colour and the spread of the luminance, of the same.
+    pub colour: Vec3,
+    pub spread: f32,
     pub alpha: crate::surface_class::Mask,
     /// Of the red channel as stored (an environment mask's).
     pub red: crate::surface_class::Mask,
@@ -2706,7 +2710,7 @@ fn stats_level(header: &DdsHeader) -> u32 {
 }
 
 /// [`texel_stats`] of a file: of an archive's compressed one whole, of any other only the level.
-fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
+pub fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
     let ranged = || {
         let (head, _) = data.read_range(path, 0, fnv_dds::HEADER_FETCH_LEN)?.ok()?;
         let layout = fnv_dds::DdsLayout::from_header(&head, None).ok()?;
@@ -2729,17 +2733,25 @@ fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
     texel_stats(dds.format, w, h, dds.levels.first()?.get(m as usize)?)
 }
 
-/// The mean luminance, and the mean and spread of the alpha and the red, of one level. A format
-/// without alpha has a flat one.
+/// [`TexelStats`] of one level. A format without alpha has a flat one.
 fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStats> {
     let rgba = fnv_dds::decode_blocks(format, w, h, level).or_else(|| to_rgba8(format, level))?;
     let texels = rgba.as_chunks::<4>().0;
     let linear: [f64; 256] = std::array::from_fn(|v| f64::from(Color::srgb_u8(v as u8, 0, 0).to_linear().red));
     let n = texels.len().max(1) as f64;
-    let mut luminance = 0.0;
+    // By alpha, and as if there were none (a colour picture whose alpha is empty has another use for it).
+    let mut shown = [[0.0f64; 6]; 2];
     let mut sums = [[0.0f64; 2]; 2];
     for t in texels {
-        luminance += 0.2126 * linear[t[0] as usize] + 0.7152 * linear[t[1] as usize] + 0.0722 * linear[t[2] as usize];
+        let [r, g, b] = [t[0], t[1], t[2]].map(|v| linear[v as usize]);
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if l > 0.0015 {
+            for (sum, weight) in shown.iter_mut().zip([f64::from(t[3]) / 255.0, 1.0]) {
+                for (sum, v) in sum.iter_mut().zip([1.0, r, g, b, l, l * l]) {
+                    *sum += weight * v;
+                }
+            }
+        }
         for (sum, v) in sums.iter_mut().zip([t[3], t[0]]) {
             let v = f64::from(v) / 255.0;
             sum[0] += v;
@@ -2750,7 +2762,11 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
         let mean = sum / n;
         crate::surface_class::Mask { mean: mean as f32, spread: (squares / n - mean * mean).max(0.0).sqrt() as f32 }
     });
-    Some(TexelStats { luminance: (luminance / n) as f32, alpha, red })
+    let [count, r, g, b, l, squares] = if shown[0][0] > 0.02 * n { shown[0] } else { shown[1] };
+    let count = count.max(1e-9);
+    let l = l / count;
+    let colour = Vec3::new((r / count) as f32, (g / count) as f32, (b / count) as f32);
+    Some(TexelStats { luminance: l as f32, colour, spread: (squares / count - l * l).max(0.0).sqrt() as f32, alpha, red })
 }
 
 /// `compute`'s answer for `key`, worked out the first time only. The map is not held while

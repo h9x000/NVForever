@@ -15,6 +15,7 @@ pub mod denoise;
 pub mod fog;
 pub mod guides;
 pub mod layout;
+pub mod mirror;
 pub mod scene;
 pub mod surface;
 pub mod trace;
@@ -65,44 +66,47 @@ pub struct SceneLayouts {
     pub arrays: wgpu::BindGroupLayout,
 }
 
+/// Both groups' entries: a kernel reads them, and water and glass in their fragment shaders ([`mirror`]).
+fn read_entry(binding: u32, ty: wgpu::BindingType, count: Option<u32>) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: count.and_then(std::num::NonZeroU32::new),
+    }
+}
+
+const READ: wgpu::BindingType = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
+const SAMPLER: wgpu::BindingType = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+
+const fn texture(view_dimension: wgpu::TextureViewDimension) -> wgpu::BindingType {
+    wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }
+}
+
+/// contract.wgsl's group 1.
+pub(crate) fn scene_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut out = vec![read_entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None)];
+    out.extend((1..7).map(|binding| read_entry(binding, READ, None)));
+    out.extend([read_entry(7, texture(wgpu::TextureViewDimension::Cube), None), read_entry(8, SAMPLER, None)]);
+    let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+    out.extend([read_entry(9, uniform, None), read_entry(10, texture(wgpu::TextureViewDimension::D2), None), read_entry(11, SAMPLER, None)]);
+    out
+}
+
+/// contract.wgsl's group 2.
+pub(crate) fn array_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        read_entry(0, READ, Some(MOST_SLABS)),
+        read_entry(1, READ, Some(MOST_SLABS)),
+        read_entry(2, texture(wgpu::TextureViewDimension::D2), Some(MOST_TEXTURES)),
+        read_entry(3, SAMPLER, Some(SAMPLERS)),
+    ]
+}
+
 impl SceneLayouts {
     pub fn new(device: &wgpu::Device) -> SceneLayouts {
-        let entry = |binding, ty, count: Option<u32>| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty,
-            count: count.and_then(std::num::NonZeroU32::new),
-        };
-        let read = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
-        let texture = |view_dimension| wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false };
-        let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pt_scene"),
-            entries: &[
-                entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None),
-                entry(1, read, None),
-                entry(2, read, None),
-                entry(3, read, None),
-                entry(4, read, None),
-                entry(5, read, None),
-                entry(6, read, None),
-                entry(7, texture(wgpu::TextureViewDimension::Cube), None),
-                entry(8, sampler, None),
-                entry(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, None),
-                entry(10, texture(wgpu::TextureViewDimension::D2), None),
-                entry(11, sampler, None),
-            ],
-        });
-        let arrays = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pt_arrays"),
-            entries: &[
-                entry(0, read, Some(MOST_SLABS)),
-                entry(1, read, Some(MOST_SLABS)),
-                entry(2, texture(wgpu::TextureViewDimension::D2), Some(MOST_TEXTURES)),
-                entry(3, sampler, Some(SAMPLERS)),
-            ],
-        });
-        SceneLayouts { scene, arrays }
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        SceneLayouts { scene: layout("pt_scene", &scene_entries()), arrays: layout("pt_arrays", &array_entries()) }
     }
 }
 
