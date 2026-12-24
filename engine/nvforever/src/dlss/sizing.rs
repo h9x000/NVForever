@@ -157,6 +157,16 @@ pub(crate) fn policy(quality: UpscaleQuality, output: UVec2, optimal: Option<Opt
     Some(Policy { render_size: render, jitter_phases: jitter_phases(quality, render, output), mip_bias: mip_bias(render, output) })
 }
 
+/// Ray Reconstruction's least jitter phase count, whatever the mode [documented: DLSS-RR
+/// Integration Guide, 3.6 "Sub-Pixel Jitter": "at least 32" positions].
+const RECONSTRUCTION_PHASES: i32 = 32;
+
+/// `policy` for a frame that Ray Reconstruction draws, or as it is.
+pub(crate) fn with_reconstruction(policy: Policy, reconstructing: bool) -> Policy {
+    let least = if reconstructing { RECONSTRUCTION_PHASES } else { policy.jitter_phases };
+    Policy { jitter_phases: policy.jitter_phases.max(least), ..policy }
+}
+
 /// The optimal settings for the last [`Key`] asked (render world): asked again only when the
 /// mode, the output size or the HDR-ness changes, so `slDLSSGetOptimalSettings` runs once per
 /// change, before the render targets and uniforms are prepared (`prep::prepare`). A failed

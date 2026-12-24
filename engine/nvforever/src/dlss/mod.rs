@@ -87,6 +87,10 @@
 //!   [`FAILED_FRAMES`] frames running without DLSS's output and DLSS is unavailable for the
 //!   session ([`session_state`]): the status then draws the camera natively. FSR 3.1 frame
 //!   generation also runs on a DLSS camera when DLSS-G is unloaded (`frame_gen::usable`).
+//! - **Ray Reconstruction** (docs/design/dlss-ray-reconstruction.md): asked for at the start only
+//!   when path tracing is, with its two files in the folder; while the path tracer draws, it is
+//!   evaluated in Super Resolution's place ([`rr_state`], `path_tracing::rr`). A failure of its
+//!   is never counted against DLSS ([`fail_rr`]).
 //! - **Output proof** (`evaluate.rs` `OutputProof`): `slEvaluateFeature` answers `eOk` even
 //!   when NGX's evaluate failed (Streamline's DLSS plugin ignores NGX's result [documented:
 //!   `src/dlssEntry.cpp:738`]), so a call that worked is not output. Once per generation of
@@ -203,7 +207,7 @@ pub(crate) use sizing::OptimalSizes;
 /// The folder rule, the files it must hold (the interposer first) and the frame
 /// generation files (`nvf-dlss-files`).
 #[cfg(any(windows, test))]
-use nvf_dlss_files::{resolve_folder, FolderSource, FG_FILES, FILES};
+use nvf_dlss_files::{resolve_folder, FolderSource, FG_FILES, FILES, RR_FILES};
 /// The folder's variable, read where the loader runs (Windows).
 #[cfg(windows)]
 use nvf_dlss_files::ENV_DIR;
@@ -258,6 +262,56 @@ fn frame_generation_reason(windows: bool, availability: u8, phase: Option<&downl
         _ if matches!(phase, Some(download::Phase::Done(_))) => Some("Restart to use DLSS Frame Generation"),
         _ if download_offered() => Some("Files missing: Download DLSS… on the Upscaler row"),
         _ => Some("The DLSS Frame Generation files are missing"),
+    }
+}
+
+/// DLSS Ray Reconstruction this session (docs/design/dlss-ray-reconstruction.md), as far as the
+/// loader knows. Only path tracing asks for it; without it DLSS Super Resolution draws as ever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum RrState {
+    /// The loader did not get as far as the files (no DLSS, or path tracing not asked for).
+    NotLoaded = 0,
+    /// One of the two files ([`RR_FILES`]) is not in the folder.
+    FilesMissing = 1,
+    /// `eErrorAdapterNotSupported` or `eErrorNoSupportedAdapterFound`.
+    GpuNotSupported = 2,
+    /// `eErrorDriverOutOfDate`.
+    DriverOld = 3,
+    /// Refused at the start for another reason, or a call failed since.
+    Failed = 4,
+    Ready = 5,
+}
+
+static RR_STATE: AtomicU8 = AtomicU8::new(RrState::NotLoaded as u8);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn set_rr_state(state: RrState) {
+    RR_STATE.store(state as u8, Ordering::Relaxed);
+}
+
+/// Whether Ray Reconstruction can draw a DLSS camera now, or why not.
+pub(crate) fn rr_state() -> RrState {
+    if !ready() {
+        return RrState::NotLoaded;
+    }
+    match RR_STATE.load(Ordering::Relaxed) {
+        1 => RrState::FilesMissing,
+        2 => RrState::GpuNotSupported,
+        3 => RrState::DriverOld,
+        4 => RrState::Failed,
+        5 => RrState::Ready,
+        _ => RrState::NotLoaded,
+    }
+}
+
+/// Ray Reconstruction given up for the session, said once: from the next frame DLSS Super
+/// Resolution draws and the path tracer's own denoiser runs. Not counted against DLSS itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn fail_rr(why: &str) {
+    if RR_STATE.swap(RrState::Failed as u8, Ordering::Relaxed) != RrState::Failed as u8 {
+        push(Level::WARN, format!("DLSS-RR: {why}; given up for this session: DLSS Super Resolution and the built-in denoiser from the next frame"));
     }
 }
 
@@ -495,6 +549,12 @@ fn missing_fg_files(folder: &Path) -> Vec<&'static str> {
     FG_FILES.iter().copied().filter(|name| !folder.join(name).is_file()).collect()
 }
 
+/// The files of [`RR_FILES`] that `folder` lacks, in that order.
+#[cfg(any(windows, test))]
+fn missing_rr_files(folder: &Path) -> Vec<&'static str> {
+    RR_FILES.iter().copied().filter(|name| !folder.join(name).is_file()).collect()
+}
+
 /// Lines waiting for the log: written before the log is up, or by Streamline's own log thread.
 static PENDING: Mutex<Vec<(Level, String)>> = Mutex::new(Vec::new());
 /// Lines kept at most between two drains; past that they are counted, not kept.
@@ -529,6 +589,12 @@ fn note(level: Level, text: impl AsRef<str>) {
 #[cfg(windows)]
 fn note_fg(level: Level, text: impl AsRef<str>) {
     push(level, format!("DLSS-G: {}", text.as_ref()));
+}
+
+/// A line of DLSS Ray Reconstruction's for the log.
+#[cfg(windows)]
+fn note_rr(level: Level, text: impl AsRef<str>) {
+    push(level, format!("DLSS-RR: {}", text.as_ref()));
 }
 
 /// A line of Streamline's own log (its callback) for the log. A line whose body repeats one
@@ -855,8 +921,15 @@ static FAILURE_RUN: Mutex<FailureRun> = Mutex::new(FailureRun { run: 0, failed: 
 /// Counts a DLSS camera's frame toward [`FAILED_FRAMES`], with the NGX evaluate errors latched
 /// since the last ([`FailureRun::frame`]); at the limit DLSS is marked unavailable for the
 /// session, said once.
-fn record(evaluated: bool) {
-    let ngx_errors = NGX.take();
+///
+/// While Ray Reconstruction draws (`reconstructing`), an NGX error is its own: it is given up
+/// ([`fail_rr`]) and DLSS is not charged.
+fn record(evaluated: bool, reconstructing: bool) {
+    let mut ngx_errors = NGX.take();
+    if reconstructing && ngx_errors > 0 {
+        fail_rr("NGX reported an evaluate error");
+        ngx_errors = 0;
+    }
     if FAILURE_RUN.lock().unwrap_or_else(PoisonError::into_inner).frame(evaluated, ngx_errors) {
         EVALUATE_FAILED.store(true, Ordering::Relaxed);
         note(
@@ -892,6 +965,8 @@ pub(crate) struct Frame<'a> {
     /// The frame's Streamline number (`Presenting::frame` plus one), for the Frame Generation
     /// frame tokens of DLSS Frame Generation (`frame_token.rs`); `None` without latency's frame counter.
     pub frame_index: Option<u32>,
+    /// Ray Reconstruction's guides, when it is to draw this frame (`path_tracing::rr`).
+    pub guides: Option<&'a crate::path_tracing::rr::Guides>,
 }
 
 /// What [`dlss_pass`] does after [`evaluate`].
@@ -1016,7 +1091,7 @@ pub(crate) fn configure(views: Query<(&ExtractedView, &PreparedUpscale)>, sizes:
     let key = sizing::Key { quality, output: view.viewport.zw(), hdr: sizing::hdr_format(view.target_format) };
     let Some(optimal) = sizes.cached(key) else { return };
     #[cfg(windows)]
-    win::configure(key, main.model, optimal);
+    win::configure(key, main.model, crate::path_tracing::reconstructing(), optimal);
     #[cfg(not(windows))]
     let _ = (optimal, main.model);
 }
@@ -1054,6 +1129,7 @@ pub(crate) fn dlss_pass(
     upscale: Res<UpscaleRenderer>,
     device: Res<RenderDevice>,
     presenting: Option<Res<crate::anti_lag::Presenting>>,
+    guides: Option<Res<crate::path_tracing::rr::Guides>>,
     mut ctx: RenderContext,
 ) {
     let (target, prepared, prepass, jitter, extracted, previous) = view.into_inner();
@@ -1064,7 +1140,7 @@ pub(crate) fn dlss_pass(
     let inputs = prepass.and_then(|prepass| prepass.depth.as_ref().zip(prepass.motion_vectors.as_ref()));
     let Some((depth, motion)) = inputs else {
         prepared.history_valid.store(false, Ordering::Relaxed);
-        record(false);
+        record(false, false);
         common.fallback(device, ctx.command_encoder(), prepared, target);
         if let Some(depth) = prepass.and_then(|prepass| prepass.depth.as_ref()) {
             common.expand_depth(device, ctx.command_encoder(), prepared, &depth.texture.texture);
@@ -1076,6 +1152,7 @@ pub(crate) fn dlss_pass(
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_dlss");
     let reset = prepared.reset || !prepared.history_valid.load(Ordering::Relaxed);
     common.corrected_depth(device, ctx.command_encoder(), prepared, &depth.texture.texture);
+    let guides = guides.as_deref().filter(|g| g.filled());
     let outcome = evaluate(
         &mut ctx,
         &Frame {
@@ -1093,6 +1170,7 @@ pub(crate) fn dlss_pass(
             fov: prepared.camera.fov,
             reset,
             frame_index: frame_index(presenting.as_deref()),
+            guides,
         },
     );
     let encoder = ctx.command_encoder();
@@ -1111,7 +1189,7 @@ pub(crate) fn dlss_pass(
             common.fallback(device, encoder, prepared, target);
         }
     }
-    record(outcome == Outcome::Evaluated);
+    record(outcome == Outcome::Evaluated, crate::path_tracing::reconstructing());
     common.expand_depth(device, encoder, prepared, &depth.texture.texture);
     span.end(ctx.command_encoder());
 }

@@ -17,18 +17,18 @@ use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 
-use super::evaluate::{Evaluator, OptionsKey, VIEWPORT};
+use super::evaluate::{feature_name, Evaluator, OptionsKey, Reconstruction, VIEWPORT};
 use super::ffi::{
     get_proc, wide, AdapterInfo, FeatureRequirements, FeatureVersion, Preferences, SlDlssGetOptimalSettings, SlDlssSetOptions, SlEvaluateFeature, SlFreeResources,
     SlGetFeatureFunction, SlGetFeatureRequirements, SlGetFeatureVersion, SlGetNewFrameToken, SlInit, SlIsFeatureLoaded, SlIsFeatureSupported, SlResult, SlSetConstants,
-    SlDlssgGetState, SlDlssgSetOptions, SlPclSetMarker, SlReflexGetState, SlReflexSetOptions, SlReflexSleep, SlSetFeatureLoaded, SlSetTagForFrame, SlShutdown, Version, ViewportHandle, FEATURE_DLSS, FEATURE_DLSS_G, FEATURE_PCL, FEATURE_REFLEX,
+    SlDlssdGetOptimalSettings, SlDlssdGetState, SlDlssdSetOptions, SlDlssgGetState, SlDlssgSetOptions, SlPclSetMarker, SlReflexGetState, SlReflexSetOptions, SlReflexSleep, SlSetFeatureLoaded, SlSetTagForFrame, SlShutdown, Version, ViewportHandle, FEATURE_DLSS, FEATURE_DLSS_G, FEATURE_DLSS_RR, FEATURE_PCL, FEATURE_REFLEX,
     FEATURE_REQUIREMENT_HARDWARE_SCHEDULING_REQUIRED, FEATURE_REQUIREMENT_VSYNC_OFF_REQUIRED, FEATURE_REQUIREMENT_VULKAN_SUPPORTED, LOG_TYPE_ERROR, LOG_TYPE_WARN,
     PREFERENCE_ALLOW_OTA, PREFERENCE_LOAD_DOWNLOADED_PLUGINS, PREFERENCE_USE_FRAME_BASED_RESOURCE_TAGGING, REFLEX_MODE_LOW_LATENCY, RENDER_API_VULKAN, SDK_VERSION,
 };
 use super::preflight::{self, Checked, Pin, Requirements, Snapshot};
 use super::sizing::{Key, Optimal};
 use super::{
-    missing_fg_files, missing_files, note, note_fg, note_ngx_line, note_sl, resolve_folder, set_fg_availability, set_loader_state, FgAvailability, FolderSource, Frame, Outcome,
+    missing_fg_files, missing_files, missing_rr_files, note, note_fg, note_ngx_line, note_rr, note_sl, resolve_folder, set_fg_availability, set_loader_state, set_rr_state, FgAvailability, FolderSource, Frame, Outcome, RrState,
     ACTIVE, ENV_DIR, FG_AT_START, FG_KEPT_LOADED, FG_ON, FILES, STREAMLINE_DEVICE,
 };
 use crate::upscaler::{DlssModel, DlssState, Unavailable};
@@ -87,6 +87,47 @@ struct Spike {
     /// DLSS Frame Generation (#2317): DLSS-G and Reflex were requested in `slInit` and the merged
     /// device check passed.
     fg: bool,
+    /// DLSS Ray Reconstruction was requested in `slInit` and the merged device check passed.
+    rr: bool,
+}
+
+/// What to ask Streamline for after a try with (`fg`, `rr`) failed: Ray Reconstruction dropped
+/// first, then frame generation with Ray Reconstruction (`rr_files`) back, then both; `None` when
+/// DLSS alone failed.
+fn next_try(fg: bool, rr: bool, rr_files: bool) -> Option<(bool, bool)> {
+    match (fg, rr) {
+        (true, true) => Some((true, false)),
+        (true, false) => Some((false, rr_files)),
+        (false, true) => Some((false, false)),
+        (false, false) => None,
+    }
+}
+
+/// What a try with (`fg`, `rr`) asks for beside DLSS, for the log.
+fn beside_dlss(fg: bool, rr: bool) -> &'static str {
+    match (fg, rr) {
+        (true, true) => "DLSS Frame Generation, Reflex and Ray Reconstruction",
+        (true, false) => "DLSS Frame Generation and Reflex",
+        (false, true) => "DLSS Ray Reconstruction",
+        (false, false) => "nothing",
+    }
+}
+
+/// Said and recorded once a try failed with `why` and Streamline is down again: the next one.
+fn try_again(fg: &mut bool, rr: &mut bool, rr_files: bool, why: &str, down: SlResult) -> bool {
+    let Some((next_fg, next_rr)) = next_try(*fg, *rr, rr_files) else { return false };
+    let next = if (next_fg, next_rr) == (false, false) { "DLSS only".to_string() } else { format!("DLSS, {}", beside_dlss(next_fg, next_rr)) };
+    let line = format!("{why}; slShutdown {}; slInit again with {next}", down.name());
+    if *fg {
+        note_fg(Level::WARN, line);
+    } else {
+        note_rr(Level::WARN, line);
+    }
+    if *fg && !next_fg {
+        set_fg_availability(FgAvailability::Failed);
+    }
+    (*fg, *rr) = (next_fg, next_rr);
+    true
 }
 
 /// The files checked before Streamline was loaded, held open (sharing read access only, the
@@ -269,6 +310,16 @@ pub(super) fn start(app: &mut App) {
         }
         missing.is_empty()
     };
+    // DLSS Ray Reconstruction: only path tracing asks for it, with its two files in the folder.
+    let rr_files = crate::path_tracing::asked() && {
+        let missing = missing_rr_files(&folder);
+        if !missing.is_empty() {
+            note_rr(Level::INFO, format!("not available: the folder lacks {}; the path tracer's own denoiser", missing.join(", ")));
+            set_rr_state(RrState::FilesMissing);
+        }
+        missing.is_empty()
+    };
+    let mut rr = rr_files;
 
     let folder_w = wide(folder.as_os_str());
     let paths = [folder_w.as_ptr()];
@@ -279,8 +330,14 @@ pub(super) fn start(app: &mut App) {
     // slShutdown, its plugin manager starting over from unloaded, `src/pluginManager.cpp:941`
     // "valid to restart"]. Without them there is one try, as before.
     loop {
-        let features: &[u32] = if fg { &[FEATURE_DLSS, FEATURE_DLSS_G, FEATURE_REFLEX] } else { &[FEATURE_DLSS] };
-        let mut prefs = spike_preferences(&paths, features, &engine_version, PROJECT_ID);
+        let mut features = vec![FEATURE_DLSS];
+        if fg {
+            features.extend([FEATURE_DLSS_G, FEATURE_REFLEX]);
+        }
+        if rr {
+            features.push(FEATURE_DLSS_RR);
+        }
+        let mut prefs = spike_preferences(&paths, &features, &engine_version, PROJECT_ID);
         // Tags per frame (`slSetTagForFrame`), which DLSS-G's inputs need [documented:
         // `ProgrammingGuide.md:897-904`; `sl_core_types.h:547-549`].
         if fg {
@@ -296,41 +353,39 @@ pub(super) fn start(app: &mut App) {
             // Whatever slInit loaded before it failed goes again (eErrorNotInitialized when
             // nothing was loaded [documented: src/sl.cpp:312-316]); no Vulkan object was made
             // through it.
-            if std::mem::take(&mut fg) {
-                set_fg_availability(FgAvailability::Failed);
-                // SAFETY: the interposer's export, after its slInit.
-                let down = unsafe { (api.shutdown)() };
-                note_fg(Level::WARN, format!("slInit with DLSS Frame Generation and Reflex: {}; slShutdown {}; slInit again with DLSS only", result.name(), down.name()));
+            // SAFETY: the interposer's export, after its slInit.
+            let down = unsafe { (api.shutdown)() };
+            let why = format!("slInit with {}: {}", beside_dlss(fg, rr), result.name());
+            if try_again(&mut fg, &mut rr, rr_files, &why, down) {
                 continue;
             }
             note(Level::WARN, format!("slInit: {}; inactive, the stock Vulkan path", result.name()));
-            // SAFETY: the interposer's export, after its slInit.
-            let down = unsafe { (api.shutdown)() };
             note(Level::INFO, format!("slShutdown after the failed slInit: {}", down.name()));
             set_loader_state(DlssState::Unavailable(Unavailable::StreamlineRefused));
             return;
         }
         let asked = if fg { "DLSS + DLSS Frame Generation + Reflex, frame-based tagging" } else { "DLSS" };
+        let asked = if rr { format!("{asked} + DLSS Ray Reconstruction") } else { asked.to_string() };
         note(Level::INFO, format!("slInit: {} (SDK 2.14.16, Vulkan, {asked}, plugins from the folder, over-the-air flags off, engine {} with a project id)", result.name(), env!("CARGO_PKG_VERSION")));
         // The device check, before the renderer is told about the interposer (preflight.rs).
-        match device_check(&api, &snapshot, narrowed.as_ref(), fg) {
+        match device_check(&api, &snapshot, narrowed.as_ref(), fg, rr) {
             Ok(()) => break,
             Err((reason, why)) => {
-                if std::mem::take(&mut fg) {
-                    set_fg_availability(FgAvailability::Failed);
-                    // SAFETY: after slInit; no Vulkan object was made through the interposer.
-                    let down = unsafe { (api.shutdown)() };
-                    note_fg(Level::WARN, format!("device check with DLSS Frame Generation and Reflex declined: {why}; slShutdown {}; slInit again with DLSS only", down.name()));
+                // SAFETY: after slInit; no Vulkan object was made through the interposer.
+                let down = unsafe { (api.shutdown)() };
+                let declined = format!("device check with {} declined: {why}", beside_dlss(fg, rr));
+                if try_again(&mut fg, &mut rr, rr_files, &declined, down) {
                     continue;
                 }
                 note(Level::WARN, format!("inactive: {why}; the stock Vulkan path"));
-                // SAFETY: after slInit; no Vulkan object was made through the interposer.
-                let down = unsafe { (api.shutdown)() };
                 note(Level::INFO, format!("slShutdown after the device check: {}", down.name()));
                 set_loader_state(DlssState::Unavailable(reason));
                 return;
             }
         }
+    }
+    if rr_files && !rr {
+        set_rr_state(RrState::Failed);
     }
     // Before any plugin's `finish`: NVIDIA low latency, loaded there, stays off while DLSS-G will
     // stay loaded, and goes through Streamline's Reflex while that stays loaded
@@ -339,7 +394,7 @@ pub(super) fn start(app: &mut App) {
         FG_KEPT_LOADED.store(true, std::sync::atomic::Ordering::Relaxed);
         FG_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    *state() = Some(Spike { api, phase: Phase::Initialised, eval: None, pins: Some(Pins { _interposer: accepted, _folder: second_pass }), fg });
+    *state() = Some(Spike { api, phase: Phase::Initialised, eval: None, pins: Some(Pins { _interposer: accepted, _folder: second_pass }), fg, rr });
     let mut settings = app.world_mut().get_resource_or_init::<RawVulkanInitSettings>();
     // SAFETY: the interposer exports `vkGetInstanceProcAddr` and forwards what it does not
     // intercept to the system's loader [documented: `src/wrapper.cpp:2365-2403`]; `load` keeps it
@@ -407,8 +462,9 @@ fn folder_allows_streamline(folder: &Path) -> Option<preflight::Pinned> {
 /// field and merged in first (`Requirements::merge`), so any GPU short of the three together
 /// declines and the caller tries again with DLSS only: Streamline's device proxy refuses a
 /// device lacking any loaded plugin's required extension, which wgpu-hal turns into a panic
-/// [documented: `src/wrapper.cpp:816-829`; fork-notes `fg-facts.md` §2.1].
-fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_generation: bool) -> Result<(), (Unavailable, String)> {
+/// [documented: `src/wrapper.cpp:816-829`; fork-notes `fg-facts.md` §2.1]. With `reconstruction`,
+/// Ray Reconstruction's the same way.
+fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_generation: bool, reconstruction: bool) -> Result<(), (Unavailable, String)> {
     let (mut requirements, _) = self::requirements(api, FEATURE_DLSS, "DLSS").map_err(|why| (Unavailable::StreamlineRefused, why))?;
     note(Level::INFO, format!("requirements: DLSS asks for {requirements}"));
     if frame_generation {
@@ -418,6 +474,11 @@ fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_g
             requirements.merge(&theirs);
         }
         note_fg(Level::INFO, format!("requirements merged (DLSS, DLSS-G, Reflex): {requirements}"));
+    }
+    if reconstruction {
+        let (theirs, details) = self::requirements(api, FEATURE_DLSS_RR, "DLSS-RR").map_err(|why| (Unavailable::StreamlineRefused, why))?;
+        note_rr(Level::INFO, requirements_line("DLSS-RR", &theirs, &details));
+        requirements.merge(&theirs);
     }
     // The full snapshot first; when it fails and the one with only NVIDIA's driver passes, that
     // filter is kept for the run (`keep_nvidia_only`), so the renderer sees what was checked.
@@ -879,12 +940,13 @@ pub(super) fn after_device(app: &mut App) {
     if spike.fg {
         frame_generation_after_device(&spike.api, &held, identity);
     }
+    let reconstruction = if spike.rr { reconstruction_after_device(&spike.api, identity) } else { None };
     spike.phase = Phase::Holding(held);
     STREAMLINE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
     if !adapter_ok {
         set_loader_state(DlssState::Unavailable(Unavailable::DeviceUnsuitable));
     } else if supported {
-        spike.eval = dlss_functions(&spike.api).map(|(get_optimal_settings, set_options)| Evaluator::new(get_optimal_settings, set_options));
+        spike.eval = dlss_functions(&spike.api).map(|(get_optimal_settings, set_options)| Evaluator::new(get_optimal_settings, set_options).with_reconstruction(reconstruction));
         if spike.eval.is_some() {
             ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
             note(Level::INFO, "active: slDLSSGetOptimalSettings and slDLSSSetOptions fetched; DLSS draws the camera in its own pass while it is the upscaler chosen");
@@ -1018,6 +1080,63 @@ fn frame_generation_after_device(api: &Api, held: &Held, identity: Option<(vk::P
             loaded_text(api, FEATURE_REFLEX)
         ),
     );
+}
+
+/// DLSS Ray Reconstruction once the device exists: its support on the renderer's adapter and its
+/// version said, and its functions, or the reason it stays out ([`RrState`]).
+fn reconstruction_after_device(api: &Api, identity: Option<(vk::PhysicalDevice, Option<[u8; 8]>)>) -> Option<Reconstruction> {
+    let Some((physical, Some(luid))) = identity else {
+        set_rr_state(RrState::Failed);
+        note_rr(Level::WARN, "not asked: the adapter is not a Vulkan one with a valid LUID; the path tracer's own denoiser");
+        return None;
+    };
+    let supported = ask_supported(api, physical, luid, FEATURE_DLSS_RR);
+    let mut version = FeatureVersion::new();
+    // SAFETY: a FeatureVersion from its constructor.
+    let got = unsafe { (api.get_feature_version)(FEATURE_DLSS_RR, &mut version) };
+    let version = if got.is_ok() { format!("sl {}, ngx {}", version.version_sl, version.version_ngx) } else { format!("version unknown ({})", got.name()) };
+    if !supported.is_ok() {
+        set_rr_state(rr_refusal(supported));
+        note_rr(Level::INFO, format!("supported=false ({version}; slIsFeatureSupported {}); the path tracer's own denoiser", supported.name()));
+        return None;
+    }
+    match reconstruction_functions(api) {
+        Ok(functions) => {
+            set_rr_state(RrState::Ready);
+            note_rr(Level::INFO, format!("supported=true ({version}); it draws in DLSS Super Resolution's place while path tracing runs"));
+            Some(functions)
+        }
+        Err(why) => {
+            set_rr_state(RrState::Failed);
+            note_rr(Level::WARN, format!("not started: {why}; the path tracer's own denoiser"));
+            None
+        }
+    }
+}
+
+/// Why Ray Reconstruction is refused, from `slIsFeatureSupported` (`sl_result.h:32-75`).
+fn rr_refusal(result: SlResult) -> RrState {
+    match result {
+        SlResult(2) => RrState::DriverOld,
+        SlResult(6 | 7) => RrState::GpuNotSupported,
+        _ => RrState::Failed,
+    }
+}
+
+/// Ray Reconstruction's functions, as `sl_dlss_d.h`'s helpers fetch them.
+fn reconstruction_functions(api: &Api) -> Result<Reconstruction, String> {
+    let get_optimal_settings = feature_function(api, FEATURE_DLSS_RR, c"slDLSSDGetOptimalSettings")?;
+    let set_options = feature_function(api, FEATURE_DLSS_RR, c"slDLSSDSetOptions")?;
+    let get_state = feature_function(api, FEATURE_DLSS_RR, c"slDLSSDGetState")?;
+    // SAFETY: the plugin hands these out under these names with the signatures its header
+    // declares (ffi.rs); all plain function pointers.
+    unsafe {
+        Ok(Reconstruction {
+            get_optimal_settings: std::mem::transmute::<*mut std::ffi::c_void, SlDlssdGetOptimalSettings>(get_optimal_settings),
+            set_options: std::mem::transmute::<*mut std::ffi::c_void, SlDlssdSetOptions>(set_options),
+            get_state: std::mem::transmute::<*mut std::ffi::c_void, SlDlssdGetState>(get_state),
+        })
+    }
 }
 
 /// A function of `feature` by name through `slGetFeatureFunction` (after the device exists).
@@ -1198,10 +1317,10 @@ pub(super) fn dlss_history_stale() -> bool {
 
 /// DLSS's options for a key and a model before the frame is recorded (`evaluate.rs` "Before the
 /// frame").
-pub(super) fn configure(key: Key, model: DlssModel, range: Optimal) {
+pub(super) fn configure(key: Key, model: DlssModel, rr: bool, range: Optimal) {
     let mut guard = state();
     let Some(Spike { api, phase: Phase::Holding(held), eval: Some(eval), .. }) = guard.as_mut() else { return };
-    eval.configure(api, held, OptionsKey { key, model }, range);
+    eval.configure(api, held, OptionsKey::new(key, model, rr), range);
 }
 
 /// DLSS stopped drawing: its resources for the viewport freed, the GPU drained first, when
@@ -1249,9 +1368,9 @@ pub(super) fn shutdown() {
                 if eval.options_set {
                     let viewport = ViewportHandle::new(VIEWPORT);
                     // SAFETY: after the GPU drain; a viewport handle from its constructor.
-                    let freed = unsafe { (spike.api.free_resources)(FEATURE_DLSS, &viewport) };
+                    let freed = unsafe { (spike.api.free_resources)(eval.feature, &viewport) };
                     let level = if freed.is_ok() { Level::INFO } else { Level::WARN };
-                    note(level, format!("shutdown: slFreeResources(DLSS, viewport {VIEWPORT}) {}", freed.name()));
+                    note(level, format!("shutdown: slFreeResources({}, viewport {VIEWPORT}) {}", feature_name(eval.feature), freed.name()));
                 }
                 eval.report();
             }
@@ -1333,6 +1452,16 @@ pub(super) fn shutdown() {
 mod tests {
     use super::*;
     use crate::dlss::ffi::PREFERENCE_DISABLE_CL_STATE_TRACKING;
+
+    #[test]
+    fn a_failed_try_drops_ray_reconstruction_first_and_ends_at_dlss_alone() {
+        let ladder = |fg, rr| std::iter::successors(Some((fg, rr)), |&(f, r)| next_try(f, r, rr)).collect::<Vec<_>>();
+        assert_eq!(ladder(true, true), [(true, true), (true, false), (false, true), (false, false)]);
+        assert_eq!(ladder(true, false), [(true, false), (false, false)], "as without Ray Reconstruction");
+        assert_eq!(ladder(false, true), [(false, true), (false, false)]);
+        assert_eq!(ladder(false, false), [(false, false)]);
+        assert_eq!([2, 6, 7, 1].map(|r| rr_refusal(SlResult(r))), [RrState::DriverOld, RrState::GpuNotSupported, RrState::GpuNotSupported, RrState::Failed]);
+    }
 
     /// Held by every test that calls `sl_log`: the waiting lines and the folds are the
     /// process's own, so a line from a test beside it would be counted as the test's.

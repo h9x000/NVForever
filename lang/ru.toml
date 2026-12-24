@@ -430,6 +430,11 @@ name = "Русский"
 
 # [design, #2242] The upscaling row (perf_overlay/readings.rs, settings.rs).
 "model {model}" = "модель {model}"
+"denoiser {name}" = "шумоподавление {name}"
+"built-in ({why})" = "встроенное ({why})"
+"DLSS is not drawing" = "DLSS не рисует"
+"Ray Reconstruction files missing" = "Нет файлов Ray Reconstruction"
+"Ray Reconstruction failed" = "Сбой Ray Reconstruction"
 "The upscaler drawing now: its name and mode, and the sizes the world is drawn at and rebuilt to. Off and the window's size while nothing upscales." = "Масштабирование, которое рисует сейчас: его название и режим, размеры, в которых мир рисуется и восстанавливается. Выкл. и размер окна, пока ничего не масштабируется."
 
 # [design, #2502] Our ammo effect labels when AMEF FULL is empty (pipboy/items.rs).

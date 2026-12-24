@@ -71,6 +71,13 @@
 //!    it unless the common alpha copy runs, `prep::Pipelines::restore_alpha`, which `dlss_pass`
 //!    runs after this while a shape marks its pixels).
 //!
+//! **DLSS Ray Reconstruction** (docs/design/dlss-ray-reconstruction.md) takes the evaluate's place
+//! at the same slot while the path tracer hands its light undenoised: the same inputs and
+//! constants, four guides more, and its own options (`slDLSSDSetOptions`) set in step 2 of every
+//! frame because they carry the camera's matrices. One of the two features is held at a time; a
+//! change from one to the other goes the way of a mode change (drained, freed, history reset). A
+//! call of its that fails gives it up for the session (`mod.rs` `fail_rr`).
+//!
 //! **Layouts afterwards**: what wgpu's tracker believes. DLSS moves the tagged images to what
 //! NGX needs and back to the state each `Resource` reported, inside a scoped reverse transition
 //! around the NGX call [documented: `src/dlssEntry.cpp:666-681` (the scope closes after the NGX call at `:738`),
@@ -103,14 +110,15 @@ use bevy::render::renderer::RenderContext;
 use wgpu::util::DeviceExt as _;
 
 use super::ffi::{
-    BaseStructure, Constants, DlssOptimalSettings, DlssOptions, Extent, FrameToken, Resource, ResourceTag, SlDlssGetOptimalSettings, SlDlssSetOptions, SlResult,
-    SubresourceRange, ViewportHandle, BOOL_FALSE, BOOL_TRUE, BUFFER_DEPTH, BUFFER_MOTION_VECTORS, BUFFER_SCALING_INPUT_COLOR, BUFFER_SCALING_OUTPUT_COLOR,
-    FEATURE_DLSS, LIFECYCLE_VALID_UNTIL_EVALUATE,
+    BaseStructure, Constants, DlssOptimalSettings, DlssOptions, DlssdOptimalSettings, DlssdOptions, DlssdState, Extent, FrameToken, Resource, ResourceTag, SlDlssGetOptimalSettings,
+    SlDlssSetOptions, SlDlssdGetOptimalSettings, SlDlssdGetState, SlDlssdSetOptions, SlResult, SubresourceRange, ViewportHandle, BOOL_FALSE, BOOL_TRUE, BUFFER_ALBEDO, BUFFER_DEPTH,
+    BUFFER_MOTION_VECTORS, BUFFER_NORMAL_ROUGHNESS, BUFFER_SCALING_INPUT_COLOR, BUFFER_SCALING_OUTPUT_COLOR, BUFFER_SPECULAR_ALBEDO, BUFFER_SPECULAR_HIT_DISTANCE,
+    DLSSD_NORMAL_ROUGHNESS_PACKED, FEATURE_DLSS, FEATURE_DLSS_RR, LIFECYCLE_VALID_UNTIL_EVALUATE,
 };
 use super::sizing::{self, size, Key, Optimal};
 use crate::upscaler::DlssModel;
 use super::win::{Api, Held};
-use super::{note, Frame, Outcome};
+use super::{fail_rr, note, note_rr, Frame, Outcome};
 
 /// The one viewport id (any value the host picks [documented: `ProgrammingGuide.md:646-656`]).
 pub(super) const VIEWPORT: u32 = 0;
@@ -340,6 +348,7 @@ struct Probe {
 struct Kept {
     _textures: [wgpu::Texture; 4],
     _views: [wgpu::TextureView; 4],
+    _guides: Option<[(wgpu::Texture, wgpu::TextureView); 4]>,
 }
 
 /// What DLSS's options are set for: the sizing [`Key`] (mode, output size, HDR-ness) and the
@@ -352,11 +361,25 @@ struct Kept {
 pub(super) struct OptionsKey {
     pub key: Key,
     pub model: DlssModel,
+    /// Ray Reconstruction draws, not Super Resolution. The model is Super Resolution's alone and
+    /// is the default here.
+    pub rr: bool,
 }
 
 impl OptionsKey {
+    pub(super) fn new(key: Key, model: DlssModel, rr: bool) -> OptionsKey {
+        OptionsKey { key, model: if rr { DlssModel::Default } else { model }, rr }
+    }
+
+    fn feature(&self) -> u32 {
+        if self.rr { FEATURE_DLSS_RR } else { FEATURE_DLSS }
+    }
+
     /// For the log: the key's text, then `model <name>` (`model Default` when NVIDIA picks).
     pub(super) fn describe(&self) -> String {
+        if self.rr {
+            return format!("{}, Ray Reconstruction", self.key.describe());
+        }
         format!("{}, model {}", self.key.describe(), self.model.name())
     }
 }
@@ -383,6 +406,50 @@ fn options(wanted: OptionsKey) -> DlssOptions {
     options
 }
 
+/// Ray Reconstruction's options for a key and a camera [documented: `sl_dlss_d.h:61-101`; DLSS-RR
+/// Programming Guide, "Set DLSS-RR options"]: the mode and size as [`options`] has them, HDR (it
+/// takes nothing else), the roughness in the normals' alpha, the presets at their default, alpha
+/// upscaling off, and the two matrices, row-major for row vectors as in [`constants`].
+fn reconstruction_options(key: Key, view_from_world: Mat4) -> DlssdOptions {
+    let mut options = DlssdOptions::new();
+    options.mode = sizing::mode(key.quality);
+    options.output_width = key.output.x;
+    options.output_height = key.output.y;
+    options.color_buffers_hdr = if key.hdr { BOOL_TRUE } else { BOOL_FALSE };
+    options.normal_roughness_mode = DLSSD_NORMAL_ROUGHNESS_PACKED;
+    options.world_to_camera_view = view_from_world.to_cols_array_2d();
+    options.camera_view_to_world = view_from_world.inverse().to_cols_array_2d();
+    options
+}
+
+/// How far the camera may go from the point its matrices are taken from [design]: an `f32` holds
+/// a position this far to 1/128 unit.
+const ORIGIN_REACH: f64 = 65536.0;
+
+/// The point Ray Reconstruction's world is measured from, for a camera at `camera`: kept from frame
+/// to frame, since it compares a frame's matrices with the last one's, and moved to the camera on
+/// a reset or once it is out of reach (one frame of reflections then moves wrongly). The game's
+/// coordinates run to hundreds of thousands of units, too coarse in `f32` for the reflections'
+/// motion.
+fn stable_origin(kept: Option<bevy::math::DVec3>, camera: bevy::math::DVec3, reset: bool) -> bevy::math::DVec3 {
+    kept.filter(|o| !reset && (*o - camera).abs().max_element() <= ORIGIN_REACH).unwrap_or(camera)
+}
+
+/// The view's matrix from a world whose origin is `origin`.
+fn view_from_world(world_from_view: &GlobalTransform, origin: bevy::math::DVec3) -> Mat4 {
+    let mut world = world_from_view.to_matrix().as_dmat4();
+    world.w_axis -= origin.extend(0.0);
+    world.inverse().as_mat4()
+}
+
+/// Ray Reconstruction's three functions (`win.rs`), when it is supported.
+#[derive(Clone, Copy)]
+pub(super) struct Reconstruction {
+    pub get_optimal_settings: SlDlssdGetOptimalSettings,
+    pub set_options: SlDlssdSetOptions,
+    pub get_state: SlDlssdGetState,
+}
+
 /// What [`Evaluator::configure`] does for the options a frame wants ([`Evaluator::plan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Plan {
@@ -407,10 +474,15 @@ struct Options {
 pub(super) struct Evaluator {
     get_optimal_settings: SlDlssGetOptimalSettings,
     set_options: SlDlssSetOptions,
+    reconstruction: Option<Reconstruction>,
+    /// [`stable_origin`].
+    origin: Option<bevy::math::DVec3>,
     options: Option<Options>,
     /// Options were set and their resources not freed since: DLSS may hold resources for the
     /// viewport (freed before the next options, when DLSS stops drawing and at shutdown).
     pub(super) options_set: bool,
+    /// The feature those resources are of.
+    pub(super) feature: u32,
     /// DLSS drew the last frame (else its history is stale and the next evaluate resets).
     previous_was_dlss: bool,
     ok: u64,
@@ -443,8 +515,11 @@ impl Evaluator {
         Self {
             get_optimal_settings,
             set_options,
+            reconstruction: None,
+            origin: None,
             options: None,
             options_set: false,
+            feature: FEATURE_DLSS,
             previous_was_dlss: false,
             ok: 0,
             failed: 0,
@@ -462,10 +537,36 @@ impl Evaluator {
         }
     }
 
+    pub(super) fn with_reconstruction(self, reconstruction: Option<Reconstruction>) -> Self {
+        Self { reconstruction, ..self }
+    }
+
+    /// The render size Ray Reconstruction takes for `key` against the one the view is drawn at
+    /// (Super Resolution's: both have the same modes).
+    fn reconstruction_takes(&self, key: Key, drawn: UVec2) -> Result<(), String> {
+        let Some(functions) = self.reconstruction else { return Err("its functions were not fetched".to_string()) };
+        let options = reconstruction_options(key, Mat4::IDENTITY);
+        let mut settings = DlssdOptimalSettings::new();
+        // SAFETY: both structures from their constructors, alive for the call.
+        let r = unsafe { (functions.get_optimal_settings)(&options, &mut settings) };
+        if !r.is_ok() {
+            return Err(format!("slDLSSDGetOptimalSettings {}", r.name()));
+        }
+        let optimal = Optimal {
+            render: UVec2::new(settings.optimal_render_width, settings.optimal_render_height),
+            min: UVec2::new(settings.render_width_min, settings.render_height_min),
+            max: UVec2::new(settings.render_width_max, settings.render_height_max),
+        };
+        if optimal.render == drawn || optimal.contains(drawn) {
+            return Ok(());
+        }
+        Err(format!("it asks for {} in {}, the view is drawn at {}", size(optimal.render), key.describe(), size(drawn)))
+    }
+
     /// `slDLSSGetOptimalSettings` for a key (the view preparation asks, `sizing::OptimalSizes`).
     pub(super) fn optimal_settings(&self, key: Key) -> Result<Optimal, String> {
         // The model does not enter the optimal settings (`sizing::Key`).
-        let options = options(OptionsKey { key, model: DlssModel::Default });
+        let options = options(OptionsKey::new(key, DlssModel::Default, false));
         let mut settings = DlssOptimalSettings::new();
         // SAFETY: both structures from their constructors, alive for the call.
         let r = unsafe { (self.get_optimal_settings)(&options, &mut settings) };
@@ -508,19 +609,28 @@ impl Evaluator {
                 self.failed += 1;
                 return;
             }
-            let freed = free(api);
+            let freed = free(api, self.feature);
             self.recreated += 1;
             note(
                 if freed.is_ok() { Level::INFO } else { Level::WARN },
                 format!(
-                    "recreate: {} -> {}: GPU drained, slFreeResources(DLSS, viewport {VIEWPORT}) {} (model {} -> {})",
+                    "recreate: {} -> {}: GPU drained, slFreeResources({}, viewport {VIEWPORT}) {} (model {} -> {})",
                     previous.map_or_else(|| "none".to_string(), |k| k.key.describe()),
                     wanted.key.describe(),
+                    feature_name(self.feature),
                     freed.name(),
                     previous.map_or("none", |k| k.model.name()),
                     wanted.model.name()
                 ),
             );
+        }
+        if wanted.rr {
+            // Its options are set with each frame's camera ([`Self::frame`]).
+            match self.reconstruction_takes(wanted.key, range.render) {
+                Ok(()) => self.set_for(wanted, range),
+                Err(why) => fail_rr(&why),
+            }
+            return;
         }
         let viewport = ViewportHandle::new(VIEWPORT);
         let options = options(wanted);
@@ -537,9 +647,15 @@ impl Evaluator {
     /// with the old options, and the output proof starts a new generation.
     fn set_for(&mut self, wanted: OptionsKey, range: Optimal) {
         self.options_set = true;
+        self.feature = wanted.feature();
         self.previous_was_dlss = false;
+        self.origin = None;
         super::set_generation(self.proof.start(wanted));
-        note(Level::INFO, format!("options: {} (auto exposure on, alpha upscaling off)", wanted.describe()));
+        if wanted.rr {
+            note_rr(Level::INFO, format!("options: {} (default preset, roughness in the normals' alpha)", wanted.key.describe()));
+        } else {
+            note(Level::INFO, format!("options: {} (auto exposure on, alpha upscaling off)", wanted.describe()));
+        }
         self.options = Some(Options { key: wanted, range, active_said: false, outside_said: None });
     }
 
@@ -563,10 +679,10 @@ impl Evaluator {
             self.forget_options(false);
             return;
         }
-        let freed = free(api);
+        let freed = free(api, self.feature);
         note(
             if freed.is_ok() { Level::INFO } else { Level::WARN },
-            format!("free: DLSS stopped drawing: GPU drained, slFreeResources(DLSS, viewport {VIEWPORT}) {}", freed.name()),
+            format!("free: DLSS stopped drawing: GPU drained, slFreeResources({}, viewport {VIEWPORT}) {}", feature_name(self.feature), freed.name()),
         );
         self.forget_options(freed.is_ok());
     }
@@ -607,6 +723,14 @@ impl Evaluator {
             return self.fallback();
         };
         let range = options.range;
+        let rr = options.key.rr;
+        let guides = frame.guides.filter(|g| rr && g.size == frame.render_size);
+        if rr && guides.is_none() {
+            // The path tracer did not draw this frame after all.
+            self.say_once("no guides", Level::WARN, "Ray Reconstruction was to draw but has no guides: the spatial fallback draws these frames");
+            self.skipped += 1;
+            return self.fallback();
+        }
         if !range.contains(frame.render_size) {
             if options.outside_said != Some(frame.render_size) {
                 options.outside_said = Some(frame.render_size);
@@ -632,19 +756,29 @@ impl Evaluator {
         let color_in_view: &wgpu::TextureView = frame.target.main_texture_view().deref();
         let output: &wgpu::Texture = frame.target.main_texture_other().deref();
         let output_view: &wgpu::TextureView = frame.target.main_texture_other_view().deref();
-        let described = {
+        let guides = guides.map(|g| g.textures().map(|t| (t.clone(), t.create_view(&wgpu::TextureViewDescriptor::default()))));
+        let (described, described_guides) = {
             // SAFETY: only read.
             let Some(adapter) = (unsafe { held.adapter.as_hal::<wgpu::hal::api::Vulkan>() }) else {
                 self.say_once("not vulkan", Level::WARN, "the adapter is not a Vulkan one: the spatial fallback draws these frames");
                 self.failed += 1;
                 return self.fallback();
             };
-            [
+            let four = [
                 describe(&adapter, color_in, color_in_view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
                 describe(&adapter, frame.depth, &depth_view, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL),
                 describe(&adapter, frame.motion, frame.motion_view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
                 describe(&adapter, output, output_view, vk::ImageLayout::GENERAL),
-            ]
+            ];
+            (four, guides.as_ref().map(|g| g.each_ref().map(|(texture, view)| describe(&adapter, texture, view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL))))
+        };
+        let mut guide_res = match described_guides {
+            None => None,
+            Some([Some(a), Some(b), Some(c), Some(d)]) => Some([a, b, c, d]),
+            Some(_) => {
+                fail_rr("a guide has no Vulkan handle");
+                return self.fallback();
+            }
         };
         let [Some(mut color_in_res), Some(mut depth_res), Some(mut motion_res), Some(mut output_res)] = described else {
             self.say_once("handles", Level::WARN, "a texture or view has no Vulkan handle: the spatial fallback draws these frames");
@@ -665,13 +799,23 @@ impl Evaluator {
         let ours = frame.frame_index.filter(|_| super::frame_token::active());
         let mut token: *mut FrameToken = std::ptr::null_mut();
         let viewport = ViewportHandle::new(VIEWPORT);
+        let reset = frame.reset || !self.previous_was_dlss;
+        if let Some(functions) = self.reconstruction.filter(|_| rr) {
+            let origin = stable_origin(self.origin, frame.view.world_from_view.translation().as_dvec3(), reset);
+            self.origin = Some(origin);
+            let options = reconstruction_options(key, view_from_world(&frame.view.world_from_view, origin));
+            // SAFETY: from its constructor; Streamline copies the options, as DLSS's.
+            let r = unsafe { (functions.set_options)(&viewport, &options) };
+            if !r.is_ok() {
+                return self.failed_reconstruction("slDLSSDSetOptions", r);
+            }
+        }
         if ours.is_none() {
             // SAFETY: an out pointer; a null frame index lets Streamline count frames.
             let r = unsafe { (api.get_new_frame_token)(&mut token, std::ptr::null()) };
             if !r.is_ok() || token.is_null() {
                 return self.failed_call("slGetNewFrameToken", r);
             }
-            let reset = frame.reset || !self.previous_was_dlss;
             let constants = constants(frame, previous, reset);
             // SAFETY: constants from their constructor; the token is Streamline's own, valid for
             // the next MAX_FRAMES_IN_FLIGHT tokens [documented: src/sl.cpp:1120-1146].
@@ -706,7 +850,8 @@ impl Evaluator {
                     transition(frame.motion, wgpu::TextureUses::RESOURCE),
                     transition(output, wgpu::TextureUses::STORAGE_READ_WRITE),
                 ]
-                .into_iter(),
+                .into_iter()
+                .chain(guides.iter().flatten().map(|(texture, _)| transition(texture, wgpu::TextureUses::RESOURCE))),
             );
         }
 
@@ -726,14 +871,19 @@ impl Evaluator {
             ResourceTag::new(&raw mut depth_res, BUFFER_DEPTH, LIFECYCLE_VALID_UNTIL_EVALUATE, render),
             ResourceTag::new(&raw mut motion_res, BUFFER_MOTION_VECTORS, LIFECYCLE_VALID_UNTIL_EVALUATE, render),
         ];
+        let guide_tags = guide_res.as_mut().map(|[diffuse, specular, normal, hit]| {
+            [(diffuse, BUFFER_ALBEDO), (specular, BUFFER_SPECULAR_ALBEDO), (normal, BUFFER_NORMAL_ROUGHNESS), (hit, BUFFER_SPECULAR_HIT_DISTANCE)]
+                .map(|(resource, buffer)| ResourceTag::new(std::ptr::from_mut(resource), buffer, LIFECYCLE_VALID_UNTIL_EVALUATE, render))
+        });
         // The viewport first; each structure's header is its first field (repr(C)).
-        let inputs: [*const BaseStructure; 5] = [
-            (&raw const viewport).cast(),
-            (&raw const tags[0]).cast(),
-            (&raw const tags[1]).cast(),
-            (&raw const tags[2]).cast(),
-            (&raw const tags[3]).cast(),
-        ];
+        let mut inputs: [*const BaseStructure; 9] = [std::ptr::null(); 9];
+        inputs[0] = (&raw const viewport).cast();
+        let mut given = 1;
+        for (slot, tag) in inputs[1..].iter_mut().zip(tags.iter().chain(guide_tags.iter().flatten())) {
+            *slot = std::ptr::from_ref(tag).cast();
+            given += 1;
+        }
+        let feature = if rr { FEATURE_DLSS_RR } else { FEATURE_DLSS };
 
         // 5. The evaluate on its own encoder, raw recording only.
         let mut dlss_encoder = ctx.render_device().wgpu_device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dlss_evaluate") });
@@ -761,7 +911,7 @@ impl Evaluator {
                         )
                     };
                     full_barrier();
-                    let evaluate = |token: *const FrameToken| (api.evaluate_feature)(FEATURE_DLSS, token, inputs.as_ptr(), inputs.len() as u32, handle_ptr(command_buffer.as_raw()));
+                    let evaluate = |token: *const FrameToken| (api.evaluate_feature)(feature, token, inputs.as_ptr(), given, handle_ptr(command_buffer.as_raw()));
                     // Our frame number's token, taken under its lock and used after it is
                     // released, so the main thread's sleep and markers do not wait for NGX's
                     // recording (`frame_token.rs` `token` says why the slot still holds the
@@ -782,12 +932,14 @@ impl Evaluator {
         let kept = Kept {
             _textures: [color_in.clone(), frame.depth.clone(), frame.motion.clone(), output.clone()],
             _views: [color_in_view.clone(), depth_view, frame.motion_view.clone(), output_view.clone()],
+            _guides: guides,
         };
         command_buffer.on_submitted_work_done(move || drop(kept));
         ctx.add_command_buffer(command_buffer);
         match evaluated {
             Some(r) if r.is_ok() => {}
             Some(r) if r.drew() => self.count_warning("slEvaluateFeature", r),
+            Some(r) if rr => return self.failed_reconstruction("slEvaluateFeature", r),
             Some(r) => return self.failed_call("slEvaluateFeature", r),
             None => {
                 self.say_once("raw encoder", Level::WARN, "the evaluate's encoder is not a Vulkan one: the spatial fallback draws these frames");
@@ -828,6 +980,14 @@ impl Evaluator {
         self.previous_was_dlss = true;
         if let Some(options) = self.options.as_mut().filter(|o| !o.active_said) {
             options.active_said = true;
+            if let Some(functions) = self.reconstruction.filter(|_| rr) {
+                let mut state = DlssdState::new();
+                // SAFETY: from its constructor; a viewport handle from its own.
+                let r = unsafe { (functions.get_state)(&viewport, &mut state) };
+                let memory = if r.is_ok() { format!("{} MB of video memory by its own estimate", state.estimated_vram_usage_in_bytes / 1_000_000) } else { format!("slDLSSDGetState {}", r.name()) };
+                note_rr(Level::INFO, format!("evaluate active: {}, {} -> {}, {memory}", key.describe(), size(frame.render_size), size(frame.output_size)));
+                return Outcome::Evaluated;
+            }
             note(
                 Level::INFO,
                 format!(
@@ -958,6 +1118,13 @@ impl Evaluator {
         self.fallback()
     }
 
+    /// A call of Ray Reconstruction's that failed: given up for the session, not counted against
+    /// DLSS; the spatial fallback draws this frame.
+    fn failed_reconstruction(&mut self, call: &'static str, result: SlResult) -> Outcome {
+        fail_rr(&format!("{call} {}", result.name()));
+        self.fallback()
+    }
+
     fn say_once(&mut self, key: &'static str, level: Level, text: &str) {
         if !self.said.contains(&key) {
             self.said.push(key);
@@ -997,12 +1164,17 @@ fn drain(held: &Held) -> Result<(), String> {
     }
 }
 
-/// `slFreeResources(DLSS, viewport 0)`: it releases the NGX feature at once [documented:
+/// A feature's name for the log.
+pub(super) fn feature_name(feature: u32) -> &'static str {
+    if feature == FEATURE_DLSS_RR { "DLSS-RR" } else { "DLSS" }
+}
+
+/// `slFreeResources(DLSS or Ray Reconstruction, viewport 0)`: it releases the NGX feature at once [documented:
 /// `src/dlssEntry.cpp:884-902`], so only after [`drain`].
-fn free(api: &Api) -> SlResult {
+fn free(api: &Api, feature: u32) -> SlResult {
     let viewport = ViewportHandle::new(VIEWPORT);
     // SAFETY: called after the GPU drain; a viewport handle from its constructor.
-    unsafe { (api.free_resources)(FEATURE_DLSS, &viewport) }
+    unsafe { (api.free_resources)(feature, &viewport) }
 }
 
 /// The mapped readback as texels (four little-endian `f32` each, `vec4<f32>` in the buffer).
@@ -1236,7 +1408,7 @@ mod tests {
     }
 
     fn key(width: u32) -> OptionsKey {
-        OptionsKey { key: Key { quality: crate::upscaler::UpscaleQuality::Quality, output: UVec2::new(width, 720), hdr: true }, model: DlssModel::Default }
+        OptionsKey::new(Key { quality: crate::upscaler::UpscaleQuality::Quality, output: UVec2::new(width, 720), hdr: true }, DlssModel::Default, false)
     }
 
     fn range() -> Optimal {
@@ -1304,6 +1476,55 @@ mod tests {
         assert_eq!(key(1280).describe(), "Quality (MaxQuality), 1280x720 output, HDR on, model Default");
         assert_eq!(OptionsKey { model: DlssModel::L, ..key(1280) }.describe(), "Quality (MaxQuality), 1280x720 output, HDR on, model L");
         assert_ne!(OptionsKey { model: DlssModel::J, ..key(1280) }, key(1280), "the model is part of the options key");
+    }
+
+    #[test]
+    fn a_change_to_ray_reconstruction_frees_the_other_first_and_ignores_the_model() {
+        let mut eval = Evaluator::new(no_optimal_settings, no_options);
+        eval.set_for(key(1280), range());
+        eval.previous_was_dlss = true;
+        assert_eq!(eval.feature, FEATURE_DLSS);
+        let rr = OptionsKey::new(key(1280).key, DlssModel::K, true);
+        assert_eq!(rr, OptionsKey::new(key(1280).key, DlssModel::L, true), "Super Resolution's model is not Ray Reconstruction's");
+        assert_eq!(eval.plan(rr), Plan::Set { free_first: true });
+        eval.set_for(rr, range());
+        assert_eq!((eval.feature, eval.history_stale()), (FEATURE_DLSS_RR, true));
+        assert_eq!(eval.plan(rr), Plan::Keep);
+        assert_eq!(eval.plan(key(1280)), Plan::Set { free_first: true });
+        // A failed call of its is not DLSS's failure.
+        assert_eq!(eval.failed_reconstruction("slEvaluateFeature", SlResult(1)), Outcome::Fallback);
+        assert_eq!((eval.failed, eval.results.len()), (0, 0));
+        // Not fetched: refused before anything is set.
+        assert!(eval.reconstruction_takes(rr.key, UVec2::new(853, 480)).is_err());
+    }
+
+    #[test]
+    fn the_matrices_are_rows_for_row_vectors_from_a_near_origin() {
+        // A camera at (120000, -40000, 9000) looking along +x, z up; its origin 100 units behind.
+        let world = GlobalTransform::from(Transform::from_xyz(120_000.0, -40_000.0, 9_000.0).looking_to(Vec3::X, Vec3::Z));
+        let origin = bevy::math::DVec3::new(119_900.0, -40_000.0, 9_000.0);
+        let options = reconstruction_options(key(1280).key, view_from_world(&world, origin));
+        let row_times = |v: [f32; 4], m: [[f32; 4]; 4]| -> [f32; 4] { std::array::from_fn(|c| (0..4).map(|r| v[r] * m[r][c]).sum()) };
+        let close = |a: [f32; 4], b: [f32; 4]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3), "{a:?} {b:?}");
+        // The camera itself is the view's origin, and its translation is the last row.
+        close(row_times([100.0, 0.0, 0.0, 1.0], options.world_to_camera_view), [0.0, 0.0, 0.0, 1.0]);
+        close(options.camera_view_to_world[3], [100.0, 0.0, 0.0, 1.0]);
+        // A point 10 ahead and 2 up is at -z in the view (right-handed), and back.
+        close(row_times([110.0, 0.0, 2.0, 1.0], options.world_to_camera_view), [0.0, 2.0, -10.0, 1.0]);
+        close(row_times([0.0, 2.0, -10.0, 1.0], options.camera_view_to_world), [110.0, 0.0, 2.0, 1.0]);
+        assert_eq!((options.normal_roughness_mode, options.color_buffers_hdr, options.mode), (DLSSD_NORMAL_ROUGHNESS_PACKED, BOOL_TRUE, sizing::MODE_MAX_QUALITY));
+        assert_eq!([options.dlaa_preset, options.quality_preset, options.performance_preset], [0; 3]);
+    }
+
+    #[test]
+    fn the_origin_stays_until_a_reset_or_out_of_reach() {
+        use bevy::math::DVec3;
+        let (a, b) = (DVec3::new(120_000.0, 0.0, 0.0), DVec3::new(130_000.0, 50.0, 0.0));
+        assert_eq!(stable_origin(None, a, false), a);
+        assert_eq!(stable_origin(Some(a), b, false), a, "the world does not move with the camera");
+        assert_eq!(stable_origin(Some(a), b, true), b);
+        let far = a + DVec3::new(0.0, ORIGIN_REACH + 1.0, 0.0);
+        assert_eq!(stable_origin(Some(a), far, false), far);
     }
 
     #[test]
@@ -1437,10 +1658,10 @@ mod tests {
     #[test]
     fn options_carry_the_mode_size_and_hdr() {
         use crate::upscaler::UpscaleQuality;
-        let o = options(OptionsKey { key: Key { quality: UpscaleQuality::UltraPerformance, output: UVec2::new(2560, 1440), hdr: true }, model: DlssModel::Default });
+        let o = options(OptionsKey::new(Key { quality: UpscaleQuality::UltraPerformance, output: UVec2::new(2560, 1440), hdr: true }, DlssModel::Default, false));
         assert_eq!((o.mode, o.output_width, o.output_height), (sizing::MODE_ULTRA_PERFORMANCE, 2560, 1440));
         assert_eq!((o.color_buffers_hdr, o.use_auto_exposure, o.alpha_upscaling_enabled), (BOOL_TRUE, BOOL_TRUE, BOOL_FALSE));
-        let o = options(OptionsKey { key: Key { quality: UpscaleQuality::NativeAa, output: UVec2::new(1280, 720), hdr: false }, model: DlssModel::Default });
+        let o = options(OptionsKey::new(Key { quality: UpscaleQuality::NativeAa, output: UVec2::new(1280, 720), hdr: false }, DlssModel::Default, false));
         assert_eq!((o.mode, o.color_buffers_hdr), (sizing::MODE_DLAA, BOOL_FALSE));
     }
 
@@ -1451,7 +1672,7 @@ mod tests {
         let presets = |o: &DlssOptions| [o.dlaa_preset, o.quality_preset, o.balanced_preset, o.performance_preset, o.ultra_performance_preset, o.ultra_quality_preset];
         for quality in UpscaleQuality::ALL {
             for model in DlssModel::ALL {
-                let o = options(OptionsKey { key: Key { quality, output: UVec2::new(1280, 720), hdr: true }, model });
+                let o = options(OptionsKey::new(Key { quality, output: UVec2::new(1280, 720), hdr: true }, model, false));
                 assert_eq!(presets(&o), [sizing::preset(model); 6], "{quality:?} {model:?}");
                 assert_eq!(o.mode, sizing::mode(quality), "the mode untouched");
             }

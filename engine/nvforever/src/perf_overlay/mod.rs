@@ -240,6 +240,7 @@ impl UpscaleInputs<'_, '_> {
             model: graphics.dlss_model,
             drawn: self.drawn.as_ref().and_then(|d| d.get()),
             window: self.windows.single().ok().map(|w| w.physical_size()),
+            denoiser: crate::path_tracing::rr::denoiser(),
         })
     }
 }
@@ -611,6 +612,7 @@ mod tests {
             model: DlssModel::Default,
             drawn: Some(DrawnUpscale::Upscaled { choice: fsr, render: UVec2::new(853, 480), output: UVec2::new(1280, 720) }),
             window: Some(UVec2::new(1280, 720)),
+            denoiser: None,
         };
         let with = Readings { upscale: Some(upscale), ..r.clone() };
         let log = rows_log(&readings::rows(&with, &Rows { upscale: true, ..on }));
@@ -622,7 +624,7 @@ mod tests {
     fn the_upscaling_row_follows_every_frame_and_lets_go_while_off() {
         use crate::upscaler::{DlssModel, UpscalerChoice};
         let mut o = Overlay::default();
-        let off = readings::Upscale { effective: UpscalerChoice::Off, model: DlssModel::Default, drawn: None, window: Some(UVec2::new(1280, 720)) };
+        let off = readings::Upscale { effective: UpscalerChoice::Off, model: DlssModel::Default, drawn: None, window: Some(UVec2::new(1280, 720)), denoiser: None };
         // Off: nothing read, nothing kept.
         follow_upscale(&mut o, false, || panic!("not read while the row is off"));
         assert_eq!(o.readings.upscale, None);

@@ -430,6 +430,11 @@ name = "Español"
 
 # [design, #2242] The upscaling row (perf_overlay/readings.rs, settings.rs).
 "model {model}" = "modelo {model}"
+"denoiser {name}" = "reductor de ruido {name}"
+"built-in ({why})" = "integrado ({why})"
+"DLSS is not drawing" = "DLSS no está dibujando"
+"Ray Reconstruction files missing" = "Faltan los archivos de Ray Reconstruction"
+"Ray Reconstruction failed" = "Ray Reconstruction ha fallado"
 "The upscaler drawing now: its name and mode, and the sizes the world is drawn at and rebuilt to. Off and the window's size while nothing upscales." = "El escalador que dibuja ahora: su nombre y modo, y los tamaños a los que se dibuja y se reconstruye el mundo. Desactivado y el tamaño de la ventana mientras nada se escala."
 
 # [design, #2502] Our ammo effect labels when AMEF FULL is empty (pipboy/items.rs).
