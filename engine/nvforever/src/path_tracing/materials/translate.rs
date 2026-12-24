@@ -472,7 +472,7 @@ mod tests {
     fn a_persons_skin_is_marked_and_nothing_else() {
         use nvf_assets::surface_class::{classify, Class, Mask, Role, Shape};
         let marked = |class: Class, authored: bool| {
-            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask: Mask::default(), class, luminance: 1.0 };
+            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask: Mask::default(), class, luminance: 1.0, glows: false, flat: Some(1.0), picture: false, albedo: Vec4::ZERO };
             let mut m = nif(default());
             m.extension.look = shape.look().into();
             if authored {

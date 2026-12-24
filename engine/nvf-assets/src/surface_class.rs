@@ -765,7 +765,7 @@ mod tests {
         let shader = include_str!("surface_pt.wesl");
         assert!(shader.contains(&format!("return (u32(look.w) & 255u) == {}u;", Class::Skin as u32)));
         for class in Class::ALL {
-            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: true, mask: Mask::default(), class, luminance: 0.1 };
+            let shape = Shape { env_mask: true, flat: Some(1.0), ..shape(class, Mask::default()) };
             assert_eq!(is_skin(shape.look()), class == Class::Skin, "{class:?}");
         }
         assert!(!is_skin([0.0; 4]));
