@@ -183,7 +183,7 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
             if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
-                let light = pt_info.sun_light * (2.0 / (1.0 + pt_info.sun_cos) * pt_sun_through(v.position, dir));
+                let light = pt_info.sun_light * 2.0 / (1.0 + pt_info.sun_cos);
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;
@@ -219,7 +219,7 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
     let rise = 1.0 - pt_info.sun_cos;
     if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
-        sum += pt_info.sun_light * pt_sun_through(v.position, dir) / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
+        sum += pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
     return sum;
 }

@@ -54,14 +54,13 @@ fn off_changes_nothing() {
     assert_eq!(effective(&on), everything());
 }
 
-/// On: each row of the list off (Physical lighting and Cloud shadows on), every other row as the player has it.
+/// On: each row of the list off (Physical lighting on), every other row as the player has it.
 #[test]
 fn on_replaces_the_list_and_nothing_else() {
     let g = everything();
     let e = effective_of(&g, true);
     assert!(e.path_tracing && e.physical_pbr);
-    assert!(e.cloud_shadows && effective_of(&Graphics::preset(Preset::Vanilla), true).cloud_shadows, "the traced sun reads their map");
-    assert!(![e.ambient_occlusion, e.ssgi, e.light_shafts, e.terrain_shadows, e.volumetric_light, e.water_mirror].contains(&true));
+    assert!(![e.ambient_occlusion, e.ssgi, e.light_shafts, e.cloud_shadows, e.terrain_shadows, e.volumetric_light, e.water_mirror].contains(&true));
     assert!(![e.subsurface_scattering, e.screen_space_reflections, e.rt_bounce_light, e.rt_bounce_outdoors, e.rt_lamp_shadows].contains(&true));
     assert_eq!(e.reflections(), crate::graphics::Reflections::Off);
     // Put back, it is the player's again: nothing else differs.
@@ -178,10 +177,10 @@ fn the_row_registers_with_its_note() {
 #[test]
 fn the_starts_line_names_what_went_off() {
     let off = taken_away(&everything());
-    for name in ["ambient occlusion", "sun shafts", "terrain shadows", "volumetric light", "subsurface scattering", "screen-space global illumination", "ray-traced bounce light", "scene reflections"] {
+    for name in ["ambient occlusion", "sun shafts", "cloud shadows", "terrain shadows", "volumetric light", "subsurface scattering", "screen-space global illumination", "ray-traced bounce light", "scene reflections"] {
         assert!(off.iter().any(|n| n == name), "{name}: {off:?}");
     }
-    for name in ["bloom", "light glow", "volumetric clouds", "cloud shadows", "physical PBR lighting", "path tracing", "heat haze"] {
+    for name in ["bloom", "light glow", "volumetric clouds", "physical PBR lighting", "path tracing", "heat haze"] {
         assert!(!off.iter().any(|n| n == name), "{name}: {off:?}");
     }
     assert!(taken_away(&Graphics::preset(Preset::Vanilla)).is_empty());

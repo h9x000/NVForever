@@ -16,15 +16,13 @@ const MAIN: &str = "@group(0) @binding(0) var<storage, read_write> out: array<ve
     hit.object_to_world = mat4x3<f32>(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 100.0, 0.0, 0.0);
     hit.world_to_object = mat4x3<f32>(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -100.0, 0.0, 0.0);
     let s = pt_surface(hit, vec3<f32>(0.0, -1.0, 0.0), 0.01);
-    let at = 7u * id.x;
+    let at = 6u * id.x;
     out[at] = vec4<f32>(s.base, s.metallic);
     out[at + 1u] = vec4<f32>(s.ns, s.roughness);
     out[at + 2u] = vec4<f32>(s.ng, s.reflectance);
     out[at + 3u] = vec4<f32>(s.emissive, f32(pt_alpha_solid(id.x, 0u, hit.bary)));
     out[at + 4u] = vec4<f32>(s.position, pt_lamp_light(pt_lamps[0], s.position).x);
     out[at + 5u] = vec4<f32>(pt_miss(s.ns), pt_lamp_light(pt_lamps[1], s.position).x);
-    let up = vec3<f32>(0.0, 1.0, 0.0);
-    out[at + 6u] = vec4<f32>(pt_sun_through(s.position, up), pt_sun_through(s.position + 9000.0 * up, up), pt_sun_through(s.position, vec3<f32>(0.9999, 0.01, 0.0)), 0.0);
 }";
 
 const STRIDE: u32 = 18;
@@ -35,7 +33,7 @@ const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 1
 
 struct Case {
     row: Material,
-    out: [[f32; 4]; 7],
+    out: [[f32; 4]; 6],
 }
 
 fn near(got: [f32; 3], want: [f32; 3], what: &str) {
@@ -98,7 +96,6 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
             entry(6, storage(true), None),
             entry(7, texture(wgpu::TextureViewDimension::Cube), None),
             entry(8, sampler, None),
-            entry(9, texture(wgpu::TextureViewDimension::D2), None),
         ]),
         group(&[
             entry(0, storage(true), Some(4)),
@@ -129,7 +126,7 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
     };
     let geometry = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 0, first_index: 0, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: 8, tangent_at: 10, color_at: 14, deformed_slab: NONE, deformed_first: 0 };
     let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: 0, tag: 0 }.words()).collect();
-    let out = buffer(&vec![0; rows.len() * 28]);
+    let out = buffer(&vec![0; rows.len() * 24]);
     let tables = [
         buffer(&info.words()),
         buffer(&instances),
@@ -141,7 +138,6 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
     let (vertices, indices) = (buffer(&vertices()), buffer(&[0, 1, 2]));
     // The cube's faces: +x -x +y -y +z -z, each of its own brightness.
     let sky = image(&[10u8, 20, 30, 40, 50, 60].map(|v| [v, v, v, 255]).concat(), 6);
-    let clouds = image(&[51, 0, 0, 255], 1);
     let views: Vec<_> = texels.iter().map(|t| image(t, 1)).collect();
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
     let bind = |layout, entries: &[_]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
@@ -149,7 +145,6 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
     let mut scene: Vec<_> = tables.iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32 + 1, resource: b.as_entire_binding() }).collect();
     scene.push(entry(7, wgpu::BindingResource::TextureView(&sky)));
     scene.push(entry(8, wgpu::BindingResource::Sampler(&sampler)));
-    scene.push(entry(9, wgpu::BindingResource::TextureView(&clouds)));
     let groups = [
         bind(&layouts[0], &[entry(0, out.as_entire_binding())]),
         bind(&layouts[1], &scene),
@@ -179,7 +174,7 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is done");
     let bytes = read.slice(..).get_mapped_range().expect("mapped").to_vec();
     let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    Some(rows.iter().zip(floats.as_chunks::<28>().0).map(|(&row, f)| Case { row, out: std::array::from_fn(|k| std::array::from_fn(|c| f[4 * k + c])) }).collect())
+    Some(rows.iter().zip(floats.as_chunks::<24>().0).map(|(&row, f)| Case { row, out: std::array::from_fn(|k| std::array::from_fn(|c| f[4 * k + c])) }).collect())
 }
 
 /// The sRGB curve.
@@ -226,8 +221,7 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let point = Lamp { position: [116.0, 100.0, -16.0], range: 400.0, light: [3.0; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: -2.0, cos_inner: 1.0, flags: 0, id: 1 };
     // The surface lies 0.6 off the axis of this one: cosine 0.8.
     let spot = Lamp { direction: [0.6, -0.8, 0.0], cos_outer: 0.7, cos_inner: 0.9, ..point };
-    // Clouds that let a fifth of the light through, at 5000 up, with three quarters of their strength.
-    let info = Info { flags: INFO_SKY, sky_scale: 0.5, cloud_uv: [0.01, 0.01, 0.3, 0.7], cloud: [5000.0, 0.75, 0.02, 0.1], ..Info::default() };
+    let info = Info { flags: INFO_SKY, sky_scale: 0.5, ..Info::default() };
     let Some(cases) = run(&rows, &extra, info, &[point, spot], &texels) else {
         println!("no GPU here has the binding arrays: nothing checked");
         return;
@@ -278,8 +272,6 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         assert!((c.out[4][3] - 3.0 * lamp_falloff(d2, 400.0)).abs() < 1e-3, "{:?}", c.row);
         assert!((c.out[5][3] - 3.0 * lamp_falloff(d2, 400.0) * lamp_cone(0.8, 0.9, 0.7)).abs() < 1e-3, "{:?}", c.row);
     }
-    let [through, above, low, _] = cases[0].out[6];
-    assert!((through - (1.0 - 0.75 * 0.8)).abs() < 5e-3 && above == 1.0 && low == 1.0, "the clouds' share: {through} {above} {low}");
     // Straight up is the +y face; the scene's -z is the cube's +z.
     near(rgb(cases[0].out[5]), [0.5 * 30.0 / 255.0; 3], "the sky overhead");
     near(rgb(cases[7].out[5]), [0.5 * if y > (1.0 - y * y).sqrt() { 50.0 } else { 30.0 } / 255.0; 3], "the sky's face");

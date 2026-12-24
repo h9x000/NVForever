@@ -206,7 +206,6 @@ struct Bound {
     tlas: u32,
     buffers: [wgpu::Buffer; 6],
     sky: (wgpu::TextureView, wgpu::Sampler),
-    clouds: wgpu::TextureView,
 }
 
 #[derive(PartialEq, Default)]
@@ -924,7 +923,6 @@ impl Scene {
             tlas: self.tlas_made,
             buffers: [lights.info()?, &self.instances.buffer, &self.geometries.buffer, materials.buffer()?, lights.lamps()?, materials.extra()?].map(Clone::clone),
             sky: ((*sky).clone(), (*sampler).clone()),
-            clouds: lights.clouds().map_or_else(|| self.blank.clone(), |c| (**c).clone()),
         };
         let or_empty = |slabs: &Slabs| slabs.buffers().map(|b| b.unwrap_or(&self.empty).clone()).collect::<Vec<_>>();
         let mut arrays = BoundArrays {
@@ -957,7 +955,6 @@ impl Scene {
                 entry(6, extra.as_entire_binding()),
                 entry(7, wgpu::BindingResource::TextureView(&bound.sky.0)),
                 entry(8, wgpu::BindingResource::Sampler(&bound.sky.1)),
-                entry(9, wgpu::BindingResource::TextureView(&bound.clouds)),
             ],
         });
         let vertices: Vec<_> = arrays.vertices.iter().map(wgpu::Buffer::as_entire_buffer_binding).collect();
