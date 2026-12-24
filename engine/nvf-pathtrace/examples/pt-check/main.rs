@@ -3,21 +3,339 @@
 //! ```text
 //! cargo run --release -p nvf-pathtrace --example pt-check
 //! ```
+//!
+//! Each line says what was held to what, and PASS or FAIL; the pictures are in `target/pt-check`.
+//! The kernels' text is the game's; `library.wgsl` stands in for the scene's library.
 
 mod gpu;
+mod rig;
+mod scene;
 
-fn main() {
-    match gpu::Gpu::open() {
-        Ok(gpu) => {
-            let made = nvf_pathtrace::scoped(&gpu.device, "the scene's layouts", || nvf_pathtrace::SceneLayouts::new(&gpu.device));
-            match made {
-                Ok(_) => println!("pt-check: {}: PASS", gpu.name),
-                Err(why) => {
-                    println!("pt-check: {}: FAIL: {why}", gpu.name);
-                    std::process::exit(1);
-                }
+use nvf_pathtrace::layout::{INFO_SKY, Info, MASK_FIXTURE, Material};
+use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
+use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
+use std::f32::consts::PI;
+
+struct Checks {
+    failed: usize,
+}
+
+impl Checks {
+    fn say(&mut self, ok: bool, what: String) {
+        println!("pt-check: {}: {what}", if ok { "PASS" } else { "FAIL" });
+        self.failed += usize::from(!ok);
+    }
+
+    fn near(&mut self, what: &str, found: f64, truth: f64, within: f64) {
+        let off = found / truth - 1.0;
+        self.say(off.abs() <= within, format!("{what}: {found:.4} against {truth:.4} ({:+.2} %, {:.1} % allowed)", off * 100.0, within * 100.0));
+    }
+
+    fn sound(&mut self, what: &str, run: &Run) {
+        let [diffuse, specular] = run.history.result();
+        let bad: usize = [&run.main, &run.raw.diffuse, &run.raw.specular, diffuse, specular].map(|v| run.picture(v).unsound()).iter().sum();
+        self.say(bad == 0, format!("{what}: {bad} texels not finite or negative"));
+    }
+}
+
+fn mean_of(run: &mut Run, scene: &mut Scene, camera: Camera, way: Way, frames: u32) -> Picture {
+    run.restart();
+    for _ in 0..frames {
+        run.frame(scene, camera, [0.0; 2], way, Light::Mean);
+    }
+    run.picture(&run.main)
+}
+
+/// A white sphere under a white sky gives back what it gets.
+fn furnace(rig: &Rig, checks: &mut Checks) {
+    let materials: [(&str, Material); 6] = [
+        ("white paint, roughness 1", paint([1.0; 3], 1.0)),
+        ("white paint, roughness 0.3", paint([1.0; 3], 0.3)),
+        ("white metal, roughness 0.1", metal([1.0; 3], 0.1)),
+        ("white metal, roughness 0.5", metal([1.0; 3], 0.5)),
+        ("white metal, roughness 1", metal([1.0; 3], 1.0)),
+        ("white leaf", Material { transmission: 0.5, ..paint([1.0; 3], 0.8) }),
+    ];
+    let mut run = Run::new(rig, [256, 256]);
+    let camera = Camera { eye: [0.0, 0.0, 300.0], to: [0.0; 3], fov: 0.4 };
+    for (name, material) in materials {
+        let plan = Plan { objects: vec![object(Shape::default().sphere([0.0; 3], 50.0), material)], lamps: vec![], info: Info { flags: INFO_SKY, sky_scale: 1.0, ..Info::default() }, sky: [[1.0; 3]; 6] };
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        // Light that went through a leaf comes out again over many bounces.
+        let picture = mean_of(&mut run, &mut scene, camera, Way { bounces: 16, ..TRUTH }, 128);
+        // The sphere's disc, whole.
+        let radius = 50.0 / 300.0 / (2.0 * 0.2f32.tan()) * 0.97;
+        checks.near(&format!("furnace, {name}"), picture.mean(|x, y| (x - 0.5).hypot(y - 0.5) < radius), 1.0, 0.04);
+    }
+}
+
+/// A plane under one lamp: the game's falloff, whatever the lamp's radius.
+fn plane(rig: &Rig, checks: &mut Checks) {
+    const LIGHT: f32 = 3.0;
+    const RANGE: f32 = 500.0;
+    let mut run = Run::new(rig, [256, 256]);
+    let camera = Camera { eye: [0.0, 400.0, 0.01], to: [0.0; 3], fov: 0.8 };
+    for radius in [0.0, 8.0, 40.0] {
+        let plan = Plan {
+            objects: vec![object(Shape::default().quad([-2000.0, 0.0, 2000.0], [4000.0, 0.0, 0.0], [0.0, 0.0, -4000.0]), Material { reflectance: 0.0, ..paint([1.0; 3], 1.0) })],
+            lamps: vec![lamp([0.0, 100.0, 0.0], [LIGHT; 3], RANGE, radius)],
+            info: Info::default(),
+            sky: [[0.0; 3]; 6],
+        };
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        mean_of(&mut run, &mut scene, camera, Way { bounces: 0, ..TRUTH }, 256);
+        let picture = run.mean_diffuse();
+        let mut worst = 0.0f64;
+        let mut at_worst = 0.0;
+        for i in 8..120u32 {
+            // Out from under the lamp along the picture's row; a pixel's place on the plane.
+            let x = ((128 + i) as f32 + 0.5) / 256.0 * 2.0 - 1.0;
+            let p = x * 0.4f32.tan() * 400.0;
+            let d2 = p * p + 100.0 * 100.0;
+            let u = d2 / (RANGE * RANGE);
+            let w = (1.0 - u * u).max(0.0);
+            let facing = 100.0 / d2.sqrt();
+            // What the dielectric layer leaves: 1 - the split sum's bias (common.wgsl) at F0 = 0 and
+            // roughness 1.
+            let nov = 400.0 / (p * p + 400.0 * 400.0).sqrt();
+            let bias = (1.0 - nov).powi(3) * (0.4399 - 1.5622 * nov + 1.8004 * nov * nov) / (10.5013 - 15.2326 * nov + 11.2269 * nov * nov);
+            let left = 1.0 - bias.max(0.0);
+            let truth = LIGHT * w * w * 0.22 / (u + 0.09) * facing / PI * left;
+            let found = (0..16).map(|k| rig::luminance(&picture.texels[((120 + k) * 256 + 128 + i) as usize])).sum::<f64>() / 16.0;
+            let off = found / f64::from(truth) - 1.0;
+            if off.abs() > worst.abs() {
+                (worst, at_worst) = (off, p);
             }
         }
-        Err(why) => println!("pt-check: unsupported: {why}"),
+        checks.say(worst.abs() < 0.03, format!("lamp of radius {radius} over a plane: at worst {:+.2} % off the falloff, {at_worst:.0} units out (3 % allowed)", worst * 100.0));
+    }
+}
+
+fn room(size: V3, wall: Material, left: Material, right: Material) -> Vec<Object> {
+    let [x, y, z] = size;
+    let (dx, dy, dz) = ([2.0 * x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, 2.0 * z]);
+    let whole = Shape::default().quad([-x, 0.0, -z], dz, dx).quad([-x, y, -z], dx, dz).quad([-x, 0.0, -z], dx, dy).quad([-x, 0.0, z], dy, dx);
+    vec![object(whole, wall), object(Shape::default().quad([-x, 0.0, -z], dy, dz), left), object(Shape::default().quad([x, 0.0, -z], dz, dy), right)]
+}
+
+/// The closed box: lamps, one in a housing, a glowing panel, paint, metal and a glossy block.
+fn cornell(moving: V3) -> Plan {
+    let mut objects = room([200.0, 400.0, 200.0], paint([0.73; 3], 0.9), paint([0.63, 0.06, 0.05], 0.9), paint([0.12, 0.45, 0.09], 0.9));
+    objects.push(object(Shape::default().sphere([-80.0, 70.0, -60.0], 70.0), metal([0.9, 0.7, 0.4], 0.3)));
+    objects.push(object(Shape::default().cuboid([20.0, 0.0, -100.0], [130.0, 180.0, 10.0]), Material { reflectance: 0.6, ..paint([0.4, 0.5, 0.7], 0.35) }));
+    objects.push(object(Shape::default().quad([-150.0, 399.0, 50.0], [80.0, 0.0, 0.0], [0.0, 0.0, 80.0]), Material { emissive: [2.0, 2.4, 3.0], ..paint([0.5; 3], 0.9) }));
+    objects.push(Object { mask: MASK_FIXTURE, ..object(Shape::default().cuboid([-12.0, 330.0, -12.0], [12.0, 354.0, 12.0]), paint([0.5; 3], 0.8)) });
+    objects.push(Object { speed: moving, ..object(Shape::default().cuboid([-60.0, 0.0, 60.0], [-10.0, 90.0, 110.0]), paint([0.7, 0.6, 0.3], 0.8)) });
+    let lamps = vec![
+        lamp([0.0, 342.0, 0.0], [1.2, 1.1, 0.9], 700.0, 6.0),
+        lamp([150.0, 60.0, 120.0], [0.5, 0.25, 0.1], 300.0, 4.0),
+        lamp([-170.0, 200.0, -150.0], [0.1, 0.2, 0.6], 400.0, 8.0),
+        lamp([160.0, 300.0, -160.0], [0.5, 0.45, 0.4], 350.0, 3.0),
+        lamp([-20.0, 20.0, 40.0], [0.05, 0.3, 0.1], 200.0, 2.0),
+    ];
+    Plan { objects, lamps, info: Info::default(), sky: [[0.0; 3]; 6] }
+}
+
+/// Ground, blocks and a leaf under a sun and a sky of six colours.
+fn yard() -> Plan {
+    let mut objects = vec![object(Shape::default().quad([-3000.0, 0.0, 3000.0], [6000.0, 0.0, 0.0], [0.0, 0.0, -6000.0]), paint([0.45, 0.38, 0.3], 0.9))];
+    objects.push(object(Shape::default().cuboid([-150.0, 0.0, -100.0], [-40.0, 160.0, 10.0]), paint([0.6; 3], 0.6)));
+    objects.push(object(Shape::default().sphere([50.0, 60.0, 0.0], 60.0), metal([0.8; 3], 0.25)));
+    objects.push(object(Shape::default().quad([120.0, 20.0, 40.0], [90.0, 0.0, -60.0], [0.0, 140.0, 0.0]), Material { transmission: 0.5, ..paint([0.25, 0.5, 0.12], 0.7) }));
+    let sun = scene::normalize([0.5, 0.7, -0.35]);
+    Plan {
+        objects,
+        lamps: vec![],
+        info: Info { flags: INFO_SKY, sky_scale: 1.0, sun_to: sun, sun_cos: 0.02f32.cos(), sun_light: [9.0, 8.0, 6.5], ..Info::default() },
+        sky: [[0.5, 0.6, 0.9], [0.4, 0.5, 0.8], [0.3, 0.5, 1.0], [0.2; 3], [0.6, 0.6, 0.7], [0.5, 0.6, 0.8]],
+    }
+}
+
+const BOX: Camera = Camera { eye: [0.0, 200.0, 195.0], to: [0.0, 150.0, -200.0], fov: 1.45 };
+const YARD: Camera = Camera { eye: [40.0, 150.0, 420.0], to: [20.0, 70.0, 0.0], fov: 0.9 };
+
+/// The integrator's ways to the same answer against the plain one.
+fn agreement(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    for (name, plan, camera) in [("box", cornell([0.0; 3]), BOX), ("yard", yard(), YARD)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        let plain = run.brute(&mut scene, camera, 3, 1500);
+        plain.write(&format!("{name}-brute.ppm"));
+        // What the eye sees glowing is not of the light the kernels find.
+        let shown = |p: &Picture| {
+            let mut p = p.clone();
+            for (t, b) in p.texels.iter_mut().zip(&plain.texels) {
+                if b[3] == 0.0 {
+                    *t = [0.0; 4];
+                }
+            }
+            p
+        };
+        for (what, way) in [("every lamp, shared with the rays", TRUTH), ("one lamp taken evenly", Way { candidates: 1, ..TRUTH }), ("two candidates", Way { candidates: 2, ..TRUTH })] {
+            let mean = mean_of(&mut run, &mut scene, camera, way, 3000);
+            let mean = shown(&run.without_glow(&mean));
+            mean.write(&format!("{name}-{way}.ppm", way = way.candidates));
+            checks.near(&format!("{name}, {what}"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.01);
+            let error = mean.error(&plain);
+            checks.say(error < 0.004, format!("{name}, {what}: relative squared error {error:.5} against the plain integrator (0.004 allowed)"));
+        }
+        let mean = mean_of(&mut run, &mut scene, camera, GAME, 3000);
+        let mean = shown(&run.without_glow(&mean));
+        checks.near(&format!("{name}, as the game runs it (clamped, smooth surfaces roughened after a bounce)"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.03);
+    }
+}
+
+/// A hall of 80 lamps, pillars and things lying about.
+fn hall() -> Plan {
+    let pattern = |m: Material, cell: f32| Material { spare: [cell, 0.0, 0.0, 0.0, 0.0, 0.0], ..m };
+    let mut objects = room([1000.0, 350.0, 1000.0], pattern(paint([0.55, 0.5, 0.45], 0.8), 64.0), paint([0.5, 0.3, 0.2], 0.8), paint([0.3, 0.4, 0.45], 0.8));
+    let mut seed = 7u32;
+    let mut random = move || {
+        seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        (seed >> 8) as f32 / 16_777_216.0
+    };
+    for i in 0..5 {
+        for j in 0..5 {
+            let (x, z) = (-800.0 + 400.0 * i as f32, -800.0 + 400.0 * j as f32);
+            objects.push(object(Shape::default().cuboid([x - 30.0, 0.0, z - 30.0], [x + 30.0, 350.0, z + 30.0]), pattern(paint([0.6, 0.58, 0.5], 0.7), 40.0)));
+        }
+    }
+    for k in 0..120 {
+        let (x, z, s) = (random() * 1800.0 - 900.0, random() * 1800.0 - 900.0, 10.0 + 35.0 * random());
+        let color = [0.2 + 0.7 * random(), 0.2 + 0.7 * random(), 0.2 + 0.7 * random()];
+        let rough = 0.15 + 0.8 * random();
+        let material = if k % 4 == 0 { metal(color, rough) } else { paint(color, rough) };
+        let shape = if k % 5 == 0 { Shape::default().sphere([x, s, z], s) } else { Shape::default().cuboid([x - s, 0.0, z - s], [x + s, 2.0 * s, z + s]) };
+        objects.push(object(shape, material));
+    }
+    let lamps = (0..80)
+        .map(|_| {
+            let at = [random() * 1900.0 - 950.0, 60.0 + 260.0 * random(), random() * 1900.0 - 950.0];
+            lamp(at, [0.3 + 0.5 * random(), 0.3 + 0.4 * random(), 0.1 + 0.5 * random()], 250.0 + 350.0 * random(), 2.0 + 5.0 * random())
+        })
+        .collect();
+    Plan { objects, lamps, info: Info::default(), sky: [[0.0; 3]; 6] }
+}
+
+const HALL: Camera = Camera { eye: [-560.0, 130.0, 620.0], to: [100.0, 90.0, -200.0], fov: 1.1 };
+
+/// The denoised picture against the converged one: standing, walking, turning, and with things
+/// moving; and how much a still picture flickers.
+fn denoised(rig: &Rig, checks: &mut Checks) {
+    let size = [960, 540];
+    let mut run = Run::new(rig, size);
+    let moved = |c: Camera, way: V3, turn: V3, t: f32| Camera { eye: along(c.eye, way, t), to: along(c.to, turn, t), ..c };
+    let still = [0.0; 3];
+    // (name, scene, camera, the eye's way a frame, what it looks at's, allowed error)
+    let cases = [
+        ("box-still", cornell(still), BOX, still, still, 0.004),
+        ("box-moving-block", cornell([1.5, 0.0, 0.0]), BOX, still, still, 0.006),
+        ("yard-still", yard(), YARD, still, still, 0.004),
+        ("yard-walk", yard(), YARD, [2.0, 0.0, -2.0], [2.0, 0.0, -2.0], 0.008),
+        ("hall-still", hall(), HALL, still, still, 0.01),
+        ("hall-walk", hall(), HALL, [3.0, 0.0, -1.0], [3.0, 0.0, -1.0], 0.02),
+        ("hall-turn", hall(), HALL, still, [12.0, 0.0, 8.0], 0.02),
+    ];
+    for (name, plan, camera, way, turn, allowed) in cases {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        const FRAMES: u32 = 64;
+        run.restart();
+        run.seed(0);
+        for i in 0..FRAMES {
+            run.frame(&mut scene, moved(camera, way, turn, i as f32), [0.0; 2], GAME, Light::Denoised);
+        }
+        let picture = run.picture(&run.main);
+        checks.sound(name, &run);
+        let end = moved(camera, way, turn, (FRAMES - 1) as f32);
+        run.seed(FRAMES - 1);
+        run.restart();
+        run.frame(&mut scene, end, [0.0; 2], GAME, Light::Raw);
+        let raw = run.picture(&run.main);
+        // The converged picture of the same instant.
+        run.restart();
+        let truth = run.mean_at(&mut scene, end, GAME, 2048, (FRAMES - 1) as f32);
+        let error = picture.error(&truth);
+        picture.write(&format!("{name}-denoised.ppm"));
+        truth.write(&format!("{name}-truth.ppm"));
+        raw.write(&format!("{name}-raw.ppm"));
+        checks.say(error < allowed, format!("{name}: denoised, relative squared error {error:.5} ({allowed} allowed); one raw frame {:.3}; brightness {:+.2} %", raw.error(&truth), (picture.mean(|_, _| true) / truth.mean(|_, _| true) - 1.0) * 100.0));
+    }
+    // Flicker: a still picture under the upscaler's jitter, from one frame to the next.
+    for (name, plan, camera) in [("box", cornell(still), BOX), ("hall", hall(), HALL)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        for (what, jittered) in [("without jitter", false), ("with jitter", true)] {
+            run.restart();
+            let jitter = |i| if jittered { halton(i) } else { [0.0; 2] };
+            for i in 0..96 {
+                run.frame(&mut scene, camera, jitter(i), GAME, Light::Denoised);
+            }
+            let [a, _] = run.history.result();
+            let first = run.picture(a);
+            run.frame(&mut scene, camera, jitter(96), GAME, Light::Denoised);
+            let [b, _] = run.history.result();
+            let change = run.picture(b).error(&first).sqrt();
+            checks.say(change < 0.03, format!("{name} {what}: the diffuse light changes by {:.2} % (root mean square) from frame to frame (3 % allowed)", change * 100.0));
+        }
+    }
+}
+
+fn times(rig: &Rig) {
+    for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("yard", yard(), YARD)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        for size in [[1920, 1080], [2560, 1440]] {
+            let mut run = Run::new(rig, size);
+            let mut all: Vec<[f64; 3]> = Vec::new();
+            for i in 0..40 {
+                run.frame(&mut scene, camera, halton(i), GAME, Light::Denoised);
+                if i >= 10 {
+                    all.push(run.times());
+                }
+            }
+            let middle = |k: usize| {
+                let mut t: Vec<f64> = all.iter().map(|t| t[k]).collect();
+                t.sort_by(f64::total_cmp);
+                t[t.len() / 2]
+            };
+            let parts: Vec<String> = rig::PASSES.iter().enumerate().map(|(k, n)| format!("{n} {:.2} ms", middle(k))).collect();
+            println!("pt-check: {name}, {} x {}: {}", size[0], size[1], parts.join(", "));
+        }
+    }
+}
+
+fn main() {
+    let gpu = match gpu::Gpu::open() {
+        Ok(gpu) => gpu,
+        Err(why) => return println!("pt-check: unsupported: {why}"),
+    };
+    println!("pt-check: {}", gpu.name);
+    let start = std::time::Instant::now();
+    let rig = match Rig::new(gpu) {
+        Ok(rig) => rig,
+        Err(why) => {
+            println!("pt-check: FAIL: {why}");
+            std::process::exit(1);
+        }
+    };
+    let only = std::env::args().nth(1);
+    let wants = |name: &str| only.as_deref().is_none_or(|o| o == name);
+    let mut checks = Checks { failed: 0 };
+    if wants("furnace") {
+        furnace(&rig, &mut checks);
+    }
+    if wants("plane") {
+        plane(&rig, &mut checks);
+    }
+    if wants("agreement") {
+        agreement(&rig, &mut checks);
+    }
+    if wants("denoised") {
+        denoised(&rig, &mut checks);
+    }
+    if wants("times") {
+        times(&rig);
+    }
+    println!("pt-check: {} failed, {:.0} s", checks.failed, start.elapsed().as_secs_f64());
+    if checks.failed > 0 {
+        std::process::exit(1);
     }
 }
