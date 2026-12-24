@@ -1,0 +1,99 @@
+// The path tracer's surfaces (docs/design/path-tracing.md; the layout is nvf-pathtrace's
+// contract.wgsl, "THE SURFACES") [design]: NVForever's own, not a fact about the original. In a
+// run that asked for path tracing every opaque material of the main opaque pass writes, in place
+// of its raster light, what the traced light is worked out from. Imported under the def NVF_PT
+// alone, which bevy_pbr's mesh pipeline pushes beside NVF_SURFACE_BUFFER in such a run (vendored
+// mesh.rs `NVF_PT_DEF`). Every target is cleared to 0 each frame, and kind 0 means "nothing here":
+// the sky and unlit shapes, whose colour in the picture is all there is.
+//
+// Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a 0.
+// Target 1 (Rgba8Unorm): r the reflectance (F0 = 0.16 r^2 (1 - metallic) + base x metallic); g the
+//   fog's share of light added to this pixel; b the share of the diffuse light that goes through
+//   (foliage); a the kind / 3 (surface_buffer.wesl `KIND_*`).
+// Target 2 (Rgba8UnormSrgb): rgb the base colour (linear; the format encodes it), a the metallic.
+// Target 3 (Rg16Float): the geometric normal, octahedral in [0, 1], on the eye's side.
+//
+// Not carried: the materials' own occlusion (an ORM's red, a fold's or a root's darkening) and the
+// subsurface, strand and sheen terms of the raster lighting.
+
+import bevy_pbr::render::pbr_types::PbrInput;
+import bevy_pbr::render::pbr_functions::main_pass_post_lighting_processing;
+import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;
+import nvf_assets::surface_buffer::{nvf_surface_encode_normal, nvf_surface_fog_share};
+
+// [design] How much of a leaf's or blade's diffuse light goes through it.
+const PT_FOLIAGE_TRANSMISSION: f32 = 0.35;
+
+struct NvfPtSurface {
+    s0: vec4<f32>,
+    s1: vec4<f32>,
+    s2: vec4<f32>,
+    s3: vec4<f32>,
+}
+
+// `n` as a unit vector on the side `toward` points to; `toward` itself where it has no direction.
+fn nvf_pt_facing(n: vec3<f32>, toward: vec3<f32>) -> vec3<f32> {
+    let l2 = dot(n, n);
+    // Also false for a NaN.
+    if !(l2 > 0.0 && l2 < 1e30) {
+        return normalize(toward);
+    }
+    let u = n * inverseSqrt(l2);
+    return select(u, -u, dot(u, toward) < 0.0);
+}
+
+// The triangle's own normal on the eye's side, from the fragment's position relative to the camera
+// (pbr_fragment.wesl: no large number in it, so it holds far from the origin, #8261). Screen
+// derivatives: call it first, before any discard. `world_normal`: where the triangle is edge on
+// and the derivatives give no direction.
+fn nvf_pt_face(frag_coord: vec4<f32>, world_normal: vec3<f32>) -> vec3<f32> {
+    let p = parallax_camera_relative_position(frag_coord);
+    // Scaled to the pixel's own size, so that the cross product's square stays in range close up.
+    let scale = 1e3 / max(length(p), 1e-3);
+    let n = cross(dpdx(p) * scale, dpdy(p) * scale);
+    let l2 = dot(n, n);
+    return nvf_pt_facing(select(world_normal, n, l2 > 1e-12 && l2 < 1e30), -p);
+}
+
+// The four targets for the surface `in`, as the lighting call would have taken it. `face`: the
+// geometric normal (`nvf_pt_face`; a leaf's vertex normal). `kept`: the share of the surface not
+// painted over by a colour already in the picture.
+fn nvf_pt_surface(in: PbrInput, face: vec3<f32>, kind: u32, transmission: f32, kept: f32) -> NvfPtSurface {
+    var n = in.N;
+    var roughness = saturate(in.material.perceptual_roughness);
+    var f0 = 0.16 * dot(in.material.reflectance * in.material.reflectance, vec3(1.0 / 3.0));
+    // One specular lobe a pixel: a clear coat (an eye's cornea) takes it over as it thickens
+    // [design], its own normal and roughness with it.
+    @if(STANDARD_MATERIAL_CLEARCOAT) {
+        let coat = smoothstep(0.0, 0.25, in.material.clearcoat);
+        n = nvf_pt_facing(mix(n, in.clearcoat_N, coat), n);
+        roughness = mix(roughness, saturate(in.material.clearcoat_perceptual_roughness), coat);
+        f0 = max(f0, 0.04 * in.material.clearcoat);
+    }
+    let white = main_pass_post_lighting_processing(in, vec4(1.0)).rgb;
+    let black = main_pass_post_lighting_processing(in, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
+    let fog = dot(nvf_surface_fog_share(white, black), vec3(1.0 / 3.0));
+    var out: NvfPtSurface;
+    out.s0 = vec4(nvf_surface_encode_normal(n), roughness, 0.0);
+    out.s1 = vec4(sqrt(saturate(f0 / 0.16)) * kept, fog, saturate(transmission), f32(min(kind, 3u)) / 3.0);
+    out.s2 = vec4(saturate(in.material.base_color.rgb) * kept, saturate(in.material.metallic));
+    out.s3 = vec4(nvf_surface_encode_normal(face), 0.0, 0.0);
+    return out;
+}
+
+// A leaf's or blade's targets: light goes through it, and its face is its vertex normal (a card's
+// own plane says nothing about the leaves painted on it). One that points away from the eye is
+// leant until it just faces it, not mirrored: grass past a crest has the ground's normal, and its
+// mirror image would point into the ground [observed 2026-12-24].
+fn nvf_pt_foliage(in: PbrInput, kind: u32) -> NvfPtSurface {
+    let n = normalize(in.world_normal + in.V * 1e-6);
+    let leant = n - in.V * min(dot(n, in.V) - 0.02, 0.0);
+    return nvf_pt_surface(in, nvf_pt_facing(leant, in.V), kind, PT_FOLIAGE_TRANSMISSION, 1.0);
+}
+
+// The base colour of an authored metal, lifted by its set's gain: nif_material.wesl
+// `nvf_metal_base`, which is compiled only in a view with a cube of its own.
+fn nvf_pt_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
+    let brightest = max(max(base.r, base.g), max(base.b, 1e-4));
+    return mix(base, base * max(min(gain, 1.0 / brightest), 1.0), metallic);
+}

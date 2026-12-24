@@ -29,8 +29,8 @@
 // - a: the screen-space bounce light's kind (#8634, slice a; 2 bits, k / 3, exact in 8 bits:
 //   0, 85, 170, 255): whether the texel holds a surface the bounce light may use, and which.
 //   [`KIND_NONE`] no data (the sky, cleared; unlit, first-person, blended or transmissive
-//   shapes); [`KIND_FOLIAGE`] grass, leaf cards and tree billboards; 2 is kept for a later
-//   writer; [`KIND_SOLID`] every other opaque or alpha-tested lit surface. Independent of the
+//   shapes); [`KIND_FOLIAGE`] grass, leaf cards and tree billboards; [`KIND_FIRST_PERSON`]
+//   only in a path traced run (surface_pt.wesl); [`KIND_SOLID`] every other opaque or alpha-tested lit surface. Independent of the
 //   mark: a texel can hold a kind with mark 0 (normal and roughness valid, W 0), which the
 //   reflections, reading only where the mark is set, never use. CPU mirror: nvforever
 //   surface_buffer.rs `Kind`.
@@ -41,6 +41,8 @@ const MARK_PROBES: u32 = 2u;
 
 const KIND_NONE: u32 = 0u;
 const KIND_FOLIAGE: u32 = 1u;
+// The arms and the weapon in view: in a path traced run alone (surface_pt.wesl).
+const KIND_FIRST_PERSON: u32 = 2u;
 const KIND_SOLID: u32 = 3u;
 
 // The sign of each axis, 1 for 0.

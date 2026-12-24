@@ -2,7 +2,8 @@
 // [design]: one channel of the buffer (nvf_assets surface_buffer.wesl) over the whole screen, the
 // main pass's rectangle stretched over it. The normal and the roughness are drawn wherever a kind
 // or a mark is set, the mark and the weight where a mark is set, the bounce light's kind (#8634)
-// where a kind is set; any other pixel is dark purple.
+// where a kind is set; any other pixel is dark purple. Under VIEW_PT the path tracer's channels
+// (nvf_assets surface_pt.wesl), which its run's two more targets are bound for.
 
 import nvf_assets::surface_buffer::{nvf_surface_decode_normal, nvf_surface_mark, nvf_surface_bounce, KIND_NONE, KIND_FOLIAGE, KIND_SOLID};
 
@@ -10,6 +11,8 @@ import nvf_assets::surface_buffer::{nvf_surface_decode_normal, nvf_surface_mark,
 @group(0) @binding(1) var surface_1: texture_2d<f32>;
 // The main pass's rectangle from the origin (x, y).
 @group(0) @binding(2) var<uniform> rect: vec4<u32>;
+@if(VIEW_PT) @group(0) @binding(3) var surface_2: texture_2d<f32>;
+@if(VIEW_PT) @group(0) @binding(4) var surface_3: texture_2d<f32>;
 
 @fragment
 // `uv`: bevy_core_pipeline's full-screen triangle's (FullscreenVertexOutput, location 0).
@@ -27,7 +30,7 @@ fn view(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         @if(VIEW_ROUGHNESS)
         colour = vec3(t0.b);
     }
-    // White solid, green foliage, orange the kind kept for later.
+    // White solid, green foliage, orange the arms and weapon (a path traced run alone).
     @if(VIEW_BOUNCE)
     if kind != KIND_NONE {
         colour = select(select(vec3(1.0, 0.55, 0.0), vec3(1.0), kind == KIND_SOLID), vec3(0.2, 0.8, 0.1), kind == KIND_FOLIAGE);
@@ -37,6 +40,22 @@ fn view(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         colour = select(select(vec3(1.0), vec3(1.0, 0.55, 0.0), mark == 2u), vec3(0.0, 0.55, 1.0), mark == 1u);
         @if(VIEW_WEIGHT)
         colour = t1.rgb;
+    }
+    @if(VIEW_PT) if kind != KIND_NONE {
+        let t2 = textureLoad(surface_2, xy, 0);
+        let t3 = textureLoad(surface_3, xy, 0);
+        @if(VIEW_ALBEDO)
+        colour = t2.rgb;
+        @if(VIEW_METALLIC)
+        colour = vec3(t2.a);
+        @if(VIEW_REFLECTANCE)
+        colour = vec3(t1.r);
+        @if(VIEW_FOG)
+        colour = vec3(t1.g);
+        @if(VIEW_TRANSMISSION)
+        colour = vec3(t1.b);
+        @if(VIEW_GEOMETRIC)
+        colour = nvf_surface_decode_normal(t3.rg) * 0.5 + 0.5;
     }
     return vec4(colour, 1.0);
 }

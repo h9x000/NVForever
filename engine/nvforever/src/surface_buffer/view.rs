@@ -14,8 +14,10 @@
 //!   `normal` (the decoded world-space normal, 0.5 + 0.5 n) and `roughness` (grey) wherever a
 //!   kind or a mark is set; `mark` (blue for the view's cube, orange for the probes, white for
 //!   the mark kept for later) and `weight` (the stored square root of W, per channel) where a
-//!   mark is set; `bounce` (the kind: white solid, green foliage, orange the kind kept for
-//!   later) where a kind is set; any other pixel is dark purple.
+//!   mark is set; `bounce` (the kind: white solid, green foliage, orange the arms and weapon,
+//!   which only a path traced run marks) where a kind is set; any other pixel is dark purple.
+//!   In a path traced run also `albedo`, `metallic`, `reflectance`, `fog` (its share of the light
+//!   added), `transmission` and `geometric` (the triangle's normal) (nvf_assets surface_pt.wesl).
 
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::core_3d::NvfSurfaceBuffer;
@@ -37,8 +39,9 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use std::num::NonZeroU64;
 
-/// The developer aid: `normal`, `roughness`, `mark`, `weight` or `bounce` shows that channel and
-/// says the count; `stats` says the count alone; unset, empty or `0` leaves the view off. Read once at the
+/// The developer aid: `normal`, `roughness`, `mark`, `weight` or `bounce`, and in a path traced
+/// run `albedo`, `metallic`, `reflectance`, `fog`, `transmission` or `geometric`, shows that
+/// channel and says the count; `stats` says the count alone; unset, empty or `0` leaves the view off. Read once at the
 /// start.
 pub(crate) const AID: &str = "NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW";
 
@@ -60,6 +63,13 @@ pub(crate) enum Channel {
     Weight,
     /// The bounce light's kind (#8634).
     Bounce,
+    // The path tracer's.
+    Albedo,
+    Metallic,
+    Reflectance,
+    Fog,
+    Transmission,
+    Geometric,
 }
 
 impl Channel {
@@ -72,9 +82,23 @@ impl Channel {
             Channel::Mark => Some("VIEW_MARK"),
             Channel::Weight => Some("VIEW_WEIGHT"),
             Channel::Bounce => Some("VIEW_BOUNCE"),
+            Channel::Albedo => Some("VIEW_ALBEDO"),
+            Channel::Metallic => Some("VIEW_METALLIC"),
+            Channel::Reflectance => Some("VIEW_REFLECTANCE"),
+            Channel::Fog => Some("VIEW_FOG"),
+            Channel::Transmission => Some("VIEW_TRANSMISSION"),
+            Channel::Geometric => Some("VIEW_GEOMETRIC"),
         }
     }
+
+    /// Whether only a path traced run's buffer holds the channel.
+    pub(crate) fn path_tracing(self) -> bool {
+        matches!(self, Channel::Albedo | Channel::Metallic | Channel::Reflectance | Channel::Fog | Channel::Transmission | Channel::Geometric)
+    }
 }
+
+/// The def the view shader binds the path tracer's two more targets under.
+const PATH_TRACING_DEF: &str = "VIEW_PT";
 
 /// The channel the aid's value asks for; `Err` with the warning for an unknown value (which
 /// leaves the view off).
@@ -87,7 +111,13 @@ pub(crate) fn asked(value: Option<&str>) -> Result<Option<Channel>, String> {
         Some("mark") => Ok(Some(Channel::Mark)),
         Some("weight") => Ok(Some(Channel::Weight)),
         Some("bounce") => Ok(Some(Channel::Bounce)),
-        Some(other) => Err(format!("{AID}={other:?} is not normal, roughness, mark, weight, bounce or stats; the surface buffer view stays off")),
+        Some("albedo") => Ok(Some(Channel::Albedo)),
+        Some("metallic") => Ok(Some(Channel::Metallic)),
+        Some("reflectance") => Ok(Some(Channel::Reflectance)),
+        Some("fog") => Ok(Some(Channel::Fog)),
+        Some("transmission") => Ok(Some(Channel::Transmission)),
+        Some("geometric") => Ok(Some(Channel::Geometric)),
+        Some(other) => Err(format!("{AID}={other:?} is not normal, roughness, mark, weight, bounce, stats, or a path traced run's albedo, metallic, reflectance, fog, transmission or geometric; the surface buffer view stays off")),
     }
 }
 
@@ -262,12 +292,18 @@ fn init(mut commands: Commands, channel: Res<ViewChannel>, cache: Res<PipelineCa
         zero_initialize_workgroup_memory: true,
         ..default()
     });
+    let rect_binding = uniform_buffer_sized(false, NonZeroU64::new(16));
     let view_layout = BindGroupLayoutDescriptor::new(
         "nvf_surface_view_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (texture_2d(unfiltered), texture_2d(unfiltered), uniform_buffer_sized(false, NonZeroU64::new(16))),
-        ),
+        &if channel.0.path_tracing() {
+            BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (texture_2d(unfiltered), texture_2d(unfiltered), rect_binding, texture_2d(unfiltered), texture_2d(unfiltered)),
+            )
+            .to_vec()
+        } else {
+            BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(unfiltered), texture_2d(unfiltered), rect_binding)).to_vec()
+        },
     );
     let view = channel.0.def().map(|def| {
         cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -277,7 +313,7 @@ fn init(mut commands: Commands, channel: Res<ViewChannel>, cache: Res<PipelineCa
             fragment: Some(FragmentState {
                 shader: assets.load("embedded://nvforever/surface_buffer_view.wesl"),
                 entry_point: Some("view".into()),
-                shader_defs: vec![ShaderDefVal::from(def)],
+                shader_defs: std::iter::once(def).chain(channel.0.path_tracing().then_some(PATH_TRACING_DEF)).map(ShaderDefVal::from).collect(),
                 targets: vec![Some(ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
                 ..default()
             }),
@@ -345,6 +381,7 @@ fn count(
 /// the main texture is cleared rather than loaded.
 fn draw(
     view: ViewQuery<(&ViewTarget, &NvfSurfaceBuffer, Option<&MainPassResolutionOverride>)>,
+    channel: Res<ViewChannel>,
     pipelines: Res<ViewPipelines>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -361,7 +398,13 @@ fn draw(
     let (_, bytes) = rect_bytes(UVec2::new(size.width, size.height), over, 0.0);
     queue.write_buffer(&pipelines.view_rect, 0, &bytes);
     let layout = cache.get_bind_group_layout(&pipelines.view_layout);
-    let group = device.create_bind_group("nvf_surface_view_group", &layout, &BindGroupEntries::sequential((surface_0, surface_1, pipelines.view_rect.as_entire_binding())));
+    let rect = pipelines.view_rect.as_entire_binding();
+    let group = if channel.0.path_tracing() {
+        let (Some(surface_2), Some(surface_3)) = (buffer.reader_view(2), buffer.reader_view(3)) else { return };
+        device.create_bind_group("nvf_surface_view_group", &layout, &BindGroupEntries::sequential((surface_0, surface_1, rect, surface_2, surface_3)))
+    } else {
+        device.create_bind_group("nvf_surface_view_group", &layout, &BindGroupEntries::sequential((surface_0, surface_1, rect)))
+    };
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("nvf_surface_view"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -384,6 +427,15 @@ fn draw(
 mod tests {
     use super::*;
 
+    const PATH_TRACING: [(&str, Channel); 6] = [
+        ("albedo", Channel::Albedo),
+        ("metallic", Channel::Metallic),
+        ("reflectance", Channel::Reflectance),
+        ("fog", Channel::Fog),
+        ("transmission", Channel::Transmission),
+        ("geometric", Channel::Geometric),
+    ];
+
     #[test]
     fn the_aid_names_a_channel() {
         assert_eq!(asked(None), Ok(None));
@@ -395,6 +447,11 @@ mod tests {
         assert_eq!(asked(Some("mark")), Ok(Some(Channel::Mark)));
         assert_eq!(asked(Some("weight")), Ok(Some(Channel::Weight)));
         assert_eq!(asked(Some("bounce")), Ok(Some(Channel::Bounce)));
+        for (name, channel) in PATH_TRACING {
+            assert_eq!(asked(Some(name)), Ok(Some(channel)));
+            assert!(channel.path_tracing(), "{name}");
+        }
+        assert!(!Channel::Normal.path_tracing() && !Channel::Bounce.path_tracing());
         assert!(asked(Some("1")).is_err());
         assert_eq!(Channel::Stats.def(), None, "the count alone draws nothing");
     }
@@ -403,7 +460,7 @@ mod tests {
     #[test]
     fn the_shaders_agree() {
         let view = include_str!("../surface_buffer_view.wesl");
-        for channel in [Channel::Normal, Channel::Roughness, Channel::Mark, Channel::Weight, Channel::Bounce] {
+        for channel in [Channel::Normal, Channel::Roughness, Channel::Mark, Channel::Weight, Channel::Bounce].into_iter().chain(PATH_TRACING.map(|(_, c)| c)) {
             assert!(view.contains(&format!("@if({})", channel.def().unwrap())), "{channel:?}");
         }
         let count = include_str!("../surface_buffer_count.wesl");

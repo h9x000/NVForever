@@ -37,6 +37,8 @@ import bevy_render::globals::Globals;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_FOLIAGE};
+// NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::nvf_pt_foliage;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
 
@@ -211,6 +213,14 @@ fn fragment(
     @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) {
         out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);
         out.nvf_surface_1 = nvf_surface_1(vec3(0.0), KIND_FOLIAGE);
+    }
+    // NVForever path tracing surfaces: all four targets, in place of the above.
+    @if(NVF_PT && !PREPASS_PIPELINE) {
+        let nvf_pt = nvf_pt_foliage(pbr_input, KIND_FOLIAGE);
+        out.nvf_surface_0 = nvf_pt.s0;
+        out.nvf_surface_1 = nvf_pt.s1;
+        out.nvf_surface_2 = nvf_pt.s2;
+        out.nvf_surface_3 = nvf_pt.s3;
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(!PREPASS_PIPELINE && SOFT_EDGES) out.color.a = edge;

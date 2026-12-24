@@ -77,6 +77,56 @@ pub const NVF_SURFACE_BUFFER_TARGETS: &[NvfSurfaceTarget] = &[
     },
 ];
 
+/// The targets of a run that asked for path tracing ([`nvf_set_surface_buffer_path_tracing`];
+/// docs/design/path-tracing.md) [design]: the surface of each pixel in place of its raster light.
+/// The first two keep their format and place; nvforever's path tracing contract and nvf-assets'
+/// `surface_pt.wesl` have the encoding. All hold encoded values or go with them: sample 0.
+pub const NVF_SURFACE_BUFFER_PT_TARGETS: &[NvfSurfaceTarget] = &[
+    NVF_SURFACE_BUFFER_TARGETS[0],
+    NVF_SURFACE_BUFFER_TARGETS[1],
+    // The base colour, and the metallic share in alpha.
+    NvfSurfaceTarget {
+        label: "nvf_surface_2",
+        format: TextureFormat::Rgba8UnormSrgb,
+        resolve: NvfSurfaceResolve::FirstSample,
+    },
+    // The geometric normal, octahedral.
+    NvfSurfaceTarget {
+        label: "nvf_surface_3",
+        format: TextureFormat::Rg16Float,
+        resolve: NvfSurfaceResolve::FirstSample,
+    },
+];
+
+/// Whether this run's surface buffer is the path tracer's.
+static NVF_SURFACE_BUFFER_PATH_TRACING: AtomicBool = AtomicBool::new(false);
+
+/// Give the surface buffer the path tracer's targets for the whole run. Called once at the start,
+/// before the renderer is made (nvforever main.rs), and never undone: a pipeline's targets and a
+/// pass's attachments must come from one list, and pipelines are kept.
+pub fn nvf_set_surface_buffer_path_tracing() {
+    NVF_SURFACE_BUFFER_PATH_TRACING.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`nvf_set_surface_buffer_path_tracing`] was called.
+pub fn nvf_surface_buffer_path_tracing() -> bool {
+    NVF_SURFACE_BUFFER_PATH_TRACING.load(Ordering::Relaxed)
+}
+
+/// The targets of a run with (`path_tracing`) or without path tracing.
+pub fn nvf_surface_buffer_targets_of(path_tracing: bool) -> &'static [NvfSurfaceTarget] {
+    if path_tracing {
+        NVF_SURFACE_BUFFER_PT_TARGETS
+    } else {
+        NVF_SURFACE_BUFFER_TARGETS
+    }
+}
+
+/// This run's targets: what every pipeline, texture and attachment of the buffer goes by.
+pub fn nvf_surface_buffer_targets() -> &'static [NvfSurfaceTarget] {
+    nvf_surface_buffer_targets_of(nvf_surface_buffer_path_tracing())
+}
+
 /// One target's textures.
 #[derive(Clone)]
 pub struct NvfSurfaceTexture {
@@ -92,14 +142,14 @@ pub struct NvfSurfaceTexture {
 /// inserts it at extraction, so that `check_views_need_specialization` (bevy_pbr) gives the
 /// view's mesh pipelines `MeshPipelineKey::NVF_SURFACE_BUFFER` the same frame, and fills
 /// `textures` before the pass: one [`NvfSurfaceTexture`] an entry of
-/// [`NVF_SURFACE_BUFFER_TARGETS`], in its order and format, the size of the view's main texture.
+/// [`nvf_surface_buffer_targets`], in its order and format, the size of the view's main texture.
 #[derive(Component, Clone, Default)]
 pub struct NvfSurfaceBuffer {
     pub textures: Vec<NvfSurfaceTexture>,
 }
 
 impl NvfSurfaceBuffer {
-    /// What a reader binds for target `index` of [`NVF_SURFACE_BUFFER_TARGETS`]: a single-sample
+    /// What a reader binds for target `index` of [`nvf_surface_buffer_targets`]: a single-sample
     /// texture view, whether the view is multisampled or not.
     pub fn reader_view(&self, index: usize) -> Option<&TextureView> {
         self.textures.get(index).map(|t| &t.resolved.default_view)
@@ -112,7 +162,8 @@ impl NvfSurfaceBuffer {
         main_size: Extent3d,
         samples: u32,
     ) -> Result<Vec<Option<RenderPassColorAttachment<'_>>>, &'static str> {
-        if self.textures.len() != NVF_SURFACE_BUFFER_TARGETS.len() {
+        let targets = nvf_surface_buffer_targets();
+        if self.textures.len() != targets.len() {
             return Err("its textures are not prepared");
         }
         let fits = |texture: &CachedTexture, format: TextureFormat, count: u32| {
@@ -120,7 +171,7 @@ impl NvfSurfaceBuffer {
                 && texture.texture.format() == format
                 && texture.texture.sample_count() == count
         };
-        for (texture, target) in self.textures.iter().zip(NVF_SURFACE_BUFFER_TARGETS) {
+        for (texture, target) in self.textures.iter().zip(targets) {
             let drawn = match (&texture.multisampled, samples) {
                 (None, 1) => true,
                 (Some(multisampled), n) if n > 1 => fits(multisampled, target.format, n),
@@ -134,7 +185,7 @@ impl NvfSurfaceBuffer {
         Ok(self
             .textures
             .iter()
-            .zip(NVF_SURFACE_BUFFER_TARGETS)
+            .zip(targets)
             .map(|(texture, target)| {
                 Some(match (&texture.multisampled, target.resolve) {
                     (None, _) => RenderPassColorAttachment {

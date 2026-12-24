@@ -125,4 +125,9 @@ struct FragmentOutput {
     @location(1) nvf_surface_0: vec4<f32>,
     @if(NVF_SURFACE_BUFFER)
     @location(2) nvf_surface_1: vec4<f32>,
+    // NVForever path tracing surfaces (docs/design/path-tracing.md): the run's two more targets.
+    @if(NVF_PT)
+    @location(3) nvf_surface_2: vec4<f32>,
+    @if(NVF_PT)
+    @location(4) nvf_surface_3: vec4<f32>,
 }

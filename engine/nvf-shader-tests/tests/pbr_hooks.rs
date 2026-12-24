@@ -33,6 +33,9 @@ const PHYSICAL: &str = "NVF_LIGHTS_PHYSICAL";
 const SSS: &str = "NVF_LIGHTS_SSS";
 const RT_SHADOWS: &str = "NVF_LIGHTS_RT_SHADOWS";
 const PAIRING: &str = "NVF_LIGHTS_PAIRING";
+/// A path traced run's def (bevy_pbr mesh.rs `NVF_PT_DEF`): its lines went into the file after the
+/// patchers were frozen, so the refactor's proof is held with it off, as in every other run.
+const PATH_TRACING: &str = "NVF_PT";
 const RUN_DEFS: [&str; 5] = [DISPLAY, PHYSICAL, SSS, RT_SHADOWS, PAIRING];
 
 /// Every run's choices the game can make (lights.rs): the display-value sum with or without
@@ -118,6 +121,7 @@ fn first_difference(old: &str, new: &str) -> String {
 
 fn keep_all_but(run: &[&str]) -> Features {
     let mut features = Features { default: Feature::Keep, ..Default::default() };
+    features.set(PATH_TRACING, false);
     for def in RUN_DEFS {
         features.set(def, run.contains(&def));
     }
@@ -140,13 +144,14 @@ fn every_run_composes_what_the_patches_made() {
         assert!(old == new, "{name}, other conditions kept: {}", first_difference(&old, &new));
         // Every flag set: 64 assignments from a fixed seed, the run defs as the run has them.
         let names: Vec<String> =
-            flags(patched).union(&flags(&vendored)).filter(|f| !RUN_DEFS.contains(&f.as_str())).cloned().collect();
+            flags(patched).union(&flags(&vendored)).filter(|f| !RUN_DEFS.contains(&f.as_str()) && *f != PATH_TRACING).cloned().collect();
         let mut seed = 0x6219_u64;
         for round in 0..64 {
             let mut features = Features::default();
             for def in RUN_DEFS {
                 features.set(def, defs.contains(&def));
             }
+            features.set(PATH_TRACING, false);
             let mut assignment = Vec::new();
             for flag in &names {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
