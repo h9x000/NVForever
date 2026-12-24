@@ -14,6 +14,7 @@
 //! takes of it ([`SKY_SHARE`]) and the visual preset's scale. **Indoors** it takes the ambient the
 //! raster's indoor cube holds.
 
+use super::lamp_source::Given;
 use super::materials::{MaterialTable, TablesReady};
 use super::scene::SceneOrigin;
 use crate::flashlight::PlayerFlashlight;
@@ -123,12 +124,12 @@ fn linear_hdr(c: [f32; 3]) -> [f32; 3] {
 }
 
 /// `PtLamp::light` of a Bevy lamp: the irradiance it would give a facing surface at a falloff of 1.
-fn lamp_light(color: LinearRgba, intensity: f32, exposure: f32) -> [f32; 3] {
+pub(super) fn lamp_light(color: LinearRgba, intensity: f32, exposure: f32) -> [f32; 3] {
     let display = intensity * exposure / (4.0 * PI * PI);
     linear_hdr([color.red * display, color.green * display, color.blue * display]).map(|v| v * 1.10 * PI)
 }
 
-fn luma(c: [f32; 3]) -> f32 {
+pub(super) fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
@@ -179,6 +180,7 @@ struct Lights<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     preset: Option<Res<'w, crate::environment_light::SkyLight>>,
+    sources: Option<Res<'w, super::lamp_source::LampSources>>,
 }
 
 impl Lights<'_, '_> {
@@ -195,6 +197,7 @@ impl Lights<'_, '_> {
         let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
         // How much larger the sources are: how soft the shadows.
         let soft = super::settings::tuned("softness", 1.0);
+        let fake = super::settings::tuned("fake-lights", 1.0);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
             if !shines(shown, layers) {
@@ -205,7 +208,9 @@ impl Lights<'_, '_> {
                 (None, Some(s)) => (s.color, s.intensity, s.range),
                 (None, None) => continue,
             };
-            let gain = if flashlight { 1.0 } else { lamp_gain };
+            // What lights the room out of nothing keeps a share (lamp_source.rs).
+            let given = self.sources.as_ref().map_or(Given::WHOLE, |s| s.given(entity)).by(fake);
+            let gain = if flashlight { 1.0 } else { lamp_gain * given.share };
             let light = lamp_light(color.to_linear(), intensity, exposure);
             // As bright, less coloured.
             let light = greyed(light, lamp_white).map(|v| v * gain);
@@ -216,13 +221,15 @@ impl Lights<'_, '_> {
             let radius = match source.map(|s| s.0) {
                 Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
                 _ if flashlight => FLASHLIGHT_RADIUS,
+                _ if given.stage => super::settings::tuned("stage-size", super::lamp_source::STAGE_RADIUS),
                 _ => LAMP_RADIUS,
             } * soft;
             let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
                 None => (Vec3::NEG_Y, 1.0, POINT),
             };
-            lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags: layout::LAMP_NATURAL, id: entity.index_u32() });
+            let flags = layout::LAMP_NATURAL | if given.stage { layout::LAMP_FILL } else { 0 };
+            lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
         }
 
         let mut info = Info::default();
@@ -469,6 +476,7 @@ fn say(mut materials: ResMut<MaterialTable>, lights: Res<LightTable>, seen: Res<
 const SAID_EVERY: u32 = 300;
 
 pub(super) fn build(app: &mut App) {
+    app.init_resource::<super::lamp_source::LampSources>().add_systems(Last, super::lamp_source::judge.run_if(super::asked));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()
