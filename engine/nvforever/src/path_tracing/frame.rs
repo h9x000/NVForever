@@ -35,6 +35,8 @@ const CLAMP_INDIRECT: f32 = 8.0;
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
 const BOUNCE_GAIN: f32 = 2.0;
+/// Game units a millimetre of skin is to the light in it (scatter.wgsl); the tune `skin` is times this.
+const SKIN: f32 = 1.0 / nvf_assets::skin_curvature::MM_PER_UNIT;
 /// The reference's: every lamp of any cell.
 const REFERENCE_BOUNCES: u32 = 8;
 const REFERENCE_CANDIDATES: u32 = 4096;
@@ -238,6 +240,7 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         view: 0,
         bounce_gain: super::settings::tuned("bounce", BOUNCE_GAIN),
         glow_gain,
+        skin: SKIN * super::settings::tuned("skin", 1.0),
     }
 }
 

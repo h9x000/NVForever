@@ -108,6 +108,8 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
+@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_pt::nvf_pt_look_skin;
+@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::MARK_PT_SKIN;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -1880,6 +1882,9 @@ fn nif_fragment(
             @if(!FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_SOLID;
             let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, nvf_pt_kind, 0.0, 1.0 - holes_band);
             out.nvf_surface_0 = nvf_pt.s0;
+            @if(!PIPBOY_SCREEN) if nvf_pt_look_skin(surface.pipboy_b) {
+                out.nvf_surface_0.a = f32(MARK_PT_SKIN) / 3.0;
+            }
             out.nvf_surface_1 = nvf_pt.s1;
             out.nvf_surface_2 = nvf_pt.s2;
             out.nvf_surface_3 = nvf_pt.s3;
@@ -2043,7 +2048,7 @@ fn nif_fragment(
     // rt_shadows/hook.rs, rtgi_volume/hook.rs) draw a value that does not depend on the colour,
     // so white and black give the same and the share is 0: no reflection is added over those
     // views.
-    @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
+    @if(NVF_SURFACE_BUFFER && !NVF_PT && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
         let nvf_fog_white = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb;
         let nvf_fog_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
         out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), nvf_surface_bounce(out.nvf_surface_1));

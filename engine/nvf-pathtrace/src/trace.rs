@@ -10,6 +10,7 @@ use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureV
 pub const COMMON: &str = include_str!("common.wgsl");
 /// `pt_lamp_open`: after the library.
 pub const LAMP_RAY: &str = include_str!("lamp_ray.wgsl");
+const SCATTER: &str = include_str!("scatter.wgsl");
 const TRACE: &str = include_str!("trace.wgsl");
 const REFERENCE: &str = include_str!("reference.wgsl");
 
@@ -53,6 +54,8 @@ pub struct Frame {
     pub bounce_gain: f32,
     /// How many times brighter a glowing surface is to a ray; 0 is 1.
     pub glow_gain: f32,
+    /// Game units a millimetre is to light in skin; 0: none scatters.
+    pub skin: f32,
 }
 
 impl Frame {
@@ -67,7 +70,7 @@ impl Frame {
         out[64..].copy_from_slice(&[
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
-            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), 0, 0,
+            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.skin.to_bits(), 0,
         ]);
         out
     }
@@ -87,7 +90,7 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, TRACE]);
+    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, SCATTER, TRACE]);
     kernel(&parts)
 }
 
@@ -385,14 +388,48 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             view: 16,
             bounce_gain: 17.0,
             glow_gain: 18.0,
+            skin: 19.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {
             assert_eq!(words[at(name)], value, "{name}");
         }
+    }
+
+    /// scatter.wgsl's spread: over a flat wall it is 1 in each colour, by the integral and by what the
+    /// kernel's own choice of a way gives; red goes the farthest.
+    #[test]
+    fn skin_gives_back_what_it_gets() {
+        let text = SCATTER.split("PT_SKIN_SPREAD: vec3<f32> = vec3<f32>(").nth(1).expect("the spread");
+        let d: Vec<f64> = text.split(')').next().unwrap_or_default().split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        for (d, (l, a)) in d.iter().zip([(3.67f64, 0.44f64), (1.37, 0.22), (0.68, 0.13)]) {
+            assert!((d - l / (3.5 + 100.0 * (a - 0.33).powi(4))).abs() < 1e-3, "{d}");
+        }
+        let spread = |r: f64, d: f64| ((-r / d).exp() + (-r / (3.0 * d)).exp()) / d;
+        const STEP: f64 = 0.001;
+        for d in &d {
+            let whole: f64 = (0..80_000).map(|i| (f64::from(i) + 0.5) * STEP).map(|r| spread(r, *d) / (8.0 * std::f64::consts::PI * r) * 2.0 * std::f64::consts::PI * r * STEP).sum();
+            assert!((whole - 1.0).abs() < 1e-3, "{whole}");
+        }
+        // The kernel's estimate: a colour, a part and a way, weighed by the colours' mean density.
+        let mut mean = [0.0f64; 3];
+        const WAYS: u32 = 20_000;
+        for from in 0..3 {
+            for (share, long) in [(0.25, 1.0), (0.75, 3.0)] {
+                for i in 0..WAYS {
+                    let r = -(1.0 - (f64::from(i) + 0.5) / f64::from(WAYS)).ln() * d[from] * long;
+                    let at = [0, 1, 2].map(|c| spread(r, d[c]));
+                    for c in 0..3 {
+                        mean[c] += at[c] * 3.0 / at.iter().sum::<f64>() * share / 3.0 / f64::from(WAYS);
+                    }
+                }
+            }
+        }
+        assert!(mean.iter().all(|m| (m - 1.0).abs() < 1e-3), "{mean:?}");
+        assert!(d[0] > d[1] && d[1] > d[2]);
     }
 
     #[test]

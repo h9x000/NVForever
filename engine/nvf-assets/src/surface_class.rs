@@ -246,6 +246,11 @@ pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
     [surface[0] + (surface[1] - surface[0]) * h, surface[2], metallic, 1.0 + (MOST_GAIN - 1.0) * last[2]]
 }
 
+/// Whether `look` is a person's skin (surface_pt.wesl `nvf_pt_look_skin`).
+pub fn is_skin(look: [f32; 4]) -> bool {
+    look[3] as u32 & 255 == Class::Skin as u32
+}
+
 /// Whether `look` reads the environment map's mask ([`LOOK_ENV_MASK`]).
 pub fn reads_env_mask(look: [f32; 4]) -> bool {
     (look[3] as u32 >> 8) & LOOK_ENV_MASK != 0
@@ -575,5 +580,17 @@ mod tests {
         assert!(!reads_env_mask(without));
         assert_eq!(read_look(without, 1.0), read_look(without, 0.0), "the middle, whatever is read");
         assert_eq!(without_env_mask(dull.look()), dull.look());
+    }
+
+    /// The picture's shader knows skin by the class's number.
+    #[test]
+    fn the_shader_knows_skin_by_its_number() {
+        let shader = include_str!("surface_pt.wesl");
+        assert!(shader.contains(&format!("return (u32(look.w) & 255u) == {}u;", Class::Skin as u32)));
+        for class in Class::ALL {
+            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: true, mask: Mask::default(), class, luminance: 0.1 };
+            assert_eq!(is_skin(shape.look()), class == Class::Skin, "{class:?}");
+        }
+        assert!(!is_skin([0.0; 4]));
     }
 }

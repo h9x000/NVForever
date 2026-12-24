@@ -12,7 +12,7 @@ mod rig;
 mod scene;
 
 use nvf_pathtrace::fog::Medium;
-use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
 use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
@@ -502,6 +502,128 @@ fn air(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+const SKIN: V3 = [0.75, 0.55, 0.45];
+
+fn skin(base: V3) -> Material {
+    Material { flags: FLAG_SKIN | FLAG_CULL_BACK, reflectance: 0.42, ..paint(base, 0.47) }
+}
+
+/// A head of 20 cm with an ear 4 mm thick on either side, a brow that shades it, on a painted neck.
+fn head() -> Plan {
+    let mut objects = vec![object(Shape::default().sphere([0.0; 3], 7.0).cuboid([-11.0, -2.0, -0.14], [-6.0, 3.0, 0.14]).cuboid([6.0, -2.0, -0.14], [11.0, 3.0, 0.14]), skin(SKIN))];
+    objects.push(object(Shape::default().cuboid([-9.0, 4.0, 4.0], [9.0, 4.6, 12.0]), paint([0.3, 0.25, 0.2], 0.9)));
+    objects.push(object(Shape::default().cuboid([-3.0, -20.0, -3.0], [3.0, -6.5, 3.0]), paint([0.4, 0.4, 0.45], 0.9)));
+    Plan {
+        objects,
+        lamps: vec![],
+        info: Info { flags: INFO_SKY, sky_scale: 0.3, sun_to: scene::normalize([0.6, 0.6, 0.55]), sun_cos: 0.0047f32.cos(), sun_light: [4.0, 3.8, 3.5], ..Info::default() },
+        sky: [[0.5, 0.6, 0.9]; 6],
+    }
+}
+
+const FACE: Camera = Camera { eye: [0.0, 0.0, 45.0], to: [0.0; 3], fov: 0.5 };
+
+/// Light through skin: nothing gained or lost, red the farthest, and only in skin.
+fn scattering(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [256, 256]);
+    let plain = |way: Way| Way { skin: 0.0, ..way };
+    let white = Info { flags: INFO_SKY, sky_scale: 1.0, ..Info::default() };
+    // White skin under a white sky, thick and thin.
+    for (name, shape, eye, edge) in [("a ball of 20 cm", Shape::default().sphere([0.0; 3], 7.0), 42.0, 0.32), ("a leaf 3 mm thick", Shape::default().cuboid([-7.0, -7.0, -0.1], [7.0, 7.0, 0.1]), 42.0, 0.3)] {
+        let plan = Plan { objects: vec![object(shape, Material { reflectance: 0.42, ..skin([1.0; 3]) })], lamps: vec![], info: white, sky: [[1.0; 3]; 6] };
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        let camera = Camera { eye: [0.0, 0.0, eye], to: [0.0; 3], fov: 0.4 };
+        let picture = mean_of(&mut run, &mut scene, camera, Way { bounces: 8, ..TRUTH }, 256);
+        checks.near(&format!("skin, furnace, {name}"), picture.mean(|x, y| (x - 0.5).hypot(y - 0.5) < edge), 1.0, 0.02);
+    }
+    // A flat wall half in the shadow of an edge.
+    let sun = |to: V3| Info { sun_to: scene::normalize(to), sun_cos: 0.0047f32.cos(), sun_light: [PI; 3], ..Info::default() };
+    let half = |material| Plan { objects: vec![object(Shape::default().quad([-40.0, -40.0, 0.0], [80.0, 0.0, 0.0], [0.0, 80.0, 0.0]), material), object(Shape::default().quad([-80.0, -80.0, 5.0], [80.0, 0.0, 0.0], [0.0, 160.0, 0.0]), paint([0.0; 3], 1.0))], lamps: vec![], info: sun([0.0, 0.0, 1.0]), sky: [[0.0; 3]; 6] };
+    // Under the edge, so that the shadow's border is seen from the lit side.
+    let camera = Camera { eye: [9.0, 0.0, 9.0], to: [0.0; 3], fov: 0.12 };
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &half(skin([1.0; 3])));
+    let direct = Way { bounces: 0, ..TRUTH };
+    mean_of(&mut run, &mut scene, camera, plain(direct), 1024);
+    let sharp = run.mean_diffuse();
+    mean_of(&mut run, &mut scene, camera, direct, 4096);
+    let soft = run.mean_diffuse();
+    soft.write("skin-edge.ppm");
+    let lit = |p: &Picture, k: usize, of: &dyn Fn(f32) -> bool| {
+        let (sum, count) = p.texels.iter().enumerate().filter(|(i, _)| of(((*i as u32 % 256) as f32 + 0.5) / 256.0)).fold((0.0f64, 0u32), |(s, c), (_, t)| (s + f64::from(t[k]), c + 1));
+        sum / f64::from(count.max(1))
+    };
+    let names = ["red", "green", "blue"];
+    for (k, name) in names.iter().enumerate() {
+        checks.near(&format!("skin, a wall half in shadow, {name}"), lit(&soft, k, &|_| true), lit(&sharp, k, &|_| true), 0.02);
+        checks.say(lit(&soft, k, &|x| x > 0.95) <= lit(&sharp, k, &|x| x > 0.95) * 1.01, format!("skin, its lit side, {name}: {:.4} against {:.4} plain", lit(&soft, k, &|x| x > 0.95), lit(&sharp, k, &|x| x > 0.95)));
+    }
+    let dark = [0, 1, 2].map(|k| lit(&soft, k, &|x| (0.3..0.48).contains(&x)));
+    checks.say(dark[0] > 1.5 * dark[1] && dark[1] > dark[2] && lit(&sharp, 0, &|x| (0.3..0.48).contains(&x)) < 1e-3, format!("skin, just inside the shadow: {dark:.4?} (red the farthest)"));
+    // The sun behind it: through an ear, not through a head.
+    let mut through = Vec::new();
+    for thick in [3.0f32, 6.0, 200.0] {
+        let z = thick / 14.3;
+        let plan = Plan { objects: vec![object(Shape::default().cuboid([-20.0, -20.0, -z], [20.0, 20.0, 0.0]), skin([1.0; 3]))], lamps: vec![], info: sun([0.0, 0.0, -1.0]), sky: [[0.0; 3]; 6] };
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        mean_of(&mut run, &mut scene, Camera { eye: [0.0, 0.0, 20.0], to: [0.0; 3], fov: 0.2 }, direct, 256);
+        let p = run.mean_diffuse();
+        through.push([0, 1, 2].map(|k| lit(&p, k, &|_| true)));
+    }
+    let [ear, thicker, block] = [through[0], through[1], through[2]];
+    checks.say(ear[0] > 0.05 && ear[0] < 0.5 && ear[0] > ear[1] && ear[1] > ear[2] && thicker[0] < ear[0] && block == [0.0; 3], format!("skin, the sun behind 3 mm, 6 mm and 200 mm (the lit side has 1): {ear:.3?}, {thicker:.3?}, {block:.3?}"));
+    // Nothing else changes: to the last bit.
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &cornell([0.0; 3]));
+    let [with, without] = [GAME, plain(GAME)].map(|way| {
+        run.restart();
+        run.seed(5);
+        run.frame(&mut scene, BOX, [0.0; 2], way, Light::Raw);
+        run.picture(&run.main)
+    });
+    checks.say(with.texels == without.texels, "skin, a room with none in it is the same to the last bit".into());
+
+    // A face, for the eye, and how restless it is.
+    let mut run = Run::new(rig, [960, 540]);
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &head());
+    for (name, way) in [("plain", plain(GAME)), ("skin", GAME)] {
+        let truth = mean_of(&mut run, &mut scene, FACE, way, 2048);
+        truth.write(&format!("face-{name}-truth.ppm"));
+        run.restart();
+        run.seed(0);
+        run.frame(&mut scene, FACE, [0.0; 2], way, Light::Raw);
+        let raw = run.picture(&run.main);
+        run.restart();
+        run.seed(0);
+        for _ in 0..64 {
+            run.frame(&mut scene, FACE, [0.0; 2], way, Light::Denoised);
+        }
+        let first = run.picture(&run.main);
+        checks.sound(&format!("face, {name}"), &run);
+        run.frame(&mut scene, FACE, [0.0; 2], way, Light::Denoised);
+        let next = run.picture(&run.main);
+        next.write(&format!("face-{name}-denoised.ppm"));
+        let error = next.error(&truth);
+        checks.say(error < 0.006, format!("face, {name}: denoised, relative squared error {error:.5} (0.006 allowed); one raw frame {:.3}; from frame to frame {:.2} %", raw.error(&truth), next.error(&first).sqrt() * 100.0));
+    }
+}
+
+/// The trace of a face that fills a 4K picture, with light through its skin and without.
+fn skin_times(rig: &Rig) {
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &head());
+    let near = Camera { eye: [0.0, 0.0, 14.0], to: [0.0; 3], fov: 0.5 };
+    let mut run = Run::new(rig, [3840, 2160]);
+    for (name, skin) in [("without scattering", 0.0), ("with it", GAME.skin), ("without, again", 0.0), ("with it, again", GAME.skin)] {
+        let mut all: Vec<f64> = Vec::new();
+        for i in 0..40 {
+            run.frame(&mut scene, near, halton(i), Way { skin, ..GAME }, Light::Denoised);
+            if i >= 10 {
+                all.push(run.times()[0]);
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        println!("pt-check: a face filling 3840 x 2160, {name}: trace {:.2} ms", all[all.len() / 2]);
+    }
+}
+
 fn times(rig: &Rig) {
     for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("neon", neon(vec![]), NEON), ("yard", yard(), YARD)] {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
@@ -564,6 +686,10 @@ fn main() {
     }
     if wants("air") {
         air(&rig, &mut checks);
+    }
+    if wants("skin") {
+        scattering(&rig, &mut checks);
+        skin_times(&rig);
     }
     if wants("times") {
         times(&rig);

@@ -30,6 +30,8 @@ pub const FLAG_HAS_LAMP: u32 = 128;
 /// Its emission is not black: with no placed lamp to stand for it, its triangles are asked for light
 /// directly ([`crate::aim::Emitters`]). For the CPU side alone.
 pub const FLAG_GLOWS: u32 = 1 << 16;
+/// A person's skin, in which light scatters (scatter.wgsl).
+pub const FLAG_SKIN: u32 = 1 << 17;
 
 pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;
