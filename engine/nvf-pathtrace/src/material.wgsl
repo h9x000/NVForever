@@ -268,9 +268,9 @@ fn pt_m_ground(m: PtMaterial, uv: vec2<f32>, footprint: f32, colour: vec4<f32>, 
 // The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
 // nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
 // floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
-// As surface_pt.wesl `nvf_pt_gloss`. Material sets of their own (F0 0.04 and up) and metals are left as they are.
-fn pt_m_gloss(roughness: f32, reflectance: f32, metallic: f32) -> vec2<f32> {
-    let m = smoothstep(0.02, 0.32, reflectance) * f32(metallic < 0.01 && reflectance < 0.45);
+// As surface_pt.wesl `nvf_pt_gloss`, for the same surfaces: with a mask, and none of their own rules.
+fn pt_m_gloss(roughness: f32, reflectance: f32) -> vec2<f32> {
+    let m = smoothstep(0.02, 0.32, reflectance);
     return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
 }
 
@@ -481,9 +481,11 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
         }
         s.roughness = min(s.roughness, 0.98);
         s.reflectance = min(s.reflectance, 0.38);
-        let gloss = pt_m_gloss(s.roughness, s.reflectance, s.metallic);
-        s.roughness = gloss.x;
-        s.reflectance = gloss.y;
+        if masked {
+            let gloss = pt_m_gloss(s.roughness, s.reflectance);
+            s.roughness = gloss.x;
+            s.reflectance = gloss.y;
+        }
     }
     return s;
 }

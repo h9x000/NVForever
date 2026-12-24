@@ -411,6 +411,22 @@ fn path_traced_materials_write_all_four_targets_and_light_nothing() {
     assert!(nif.contains("out.nvf_surface_0, out.nvf_surface_1, out.nvf_surface_2, out.nvf_surface_3);"), "the arms and weapon pass theirs on");
 }
 
+/// The body of the function `name` in `text`.
+fn body<'a>(text: &'a str, name: &str) -> &'a str {
+    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+    &text[start..][text[start..].find('{').unwrap()..text[start..].find("\n}").unwrap()]
+}
+
+/// A surface in the picture and the same one in a reflection: one rule, in two texts.
+#[test]
+fn the_picture_and_the_rays_share_the_gloss_rule() {
+    let (raster, rays) = (source("nvf-assets/src/surface_pt.wesl"), source("nvf-pathtrace/src/material.wgsl"));
+    assert_eq!(body(&raster, "nvf_pt_gloss"), body(&rays, "pt_m_gloss"));
+    // Only the NIF shapes have it, not the writer every material goes through.
+    assert!(!body(&raster, "nvf_pt_surface").contains("nvf_pt_gloss"));
+    assert_eq!(source("nvf-assets/src/nif_material.wesl").matches("nvf_pt_gloss(").count(), 1);
+}
+
 /// The skin's, eyes' and hair's variants of a path traced run (the subsurface row on).
 #[test]
 fn path_traced_skin_eyes_and_hair_compose() {

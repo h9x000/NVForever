@@ -9,6 +9,7 @@
 
 use super::judge::{self, Above, Verdict, Waiting};
 use super::SceneOrigin;
+use crate::grass::{GrassChunk, GrassInstancedMaterial};
 use crate::limbs::ActorRig;
 use crate::place_layers::{PlaceLayered, PlaceSlots};
 use crate::rooms::RoomHidden;
@@ -19,11 +20,13 @@ use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::system::SystemParam;
 use bevy::math::Affine3A;
+use bevy::mesh::MeshTag;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::storage::ShaderBuffer;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::Extract;
 use nvf_assets::nif_surface_blend::{source_material, BlendShape};
@@ -36,6 +39,8 @@ type CodemodMaterial = crate::codemod_gltf_pbr::CodemodPbrMaterial;
 const SWEEP: usize = 256;
 /// The most vertices skinned a frame, outside a loading screen.
 const SKIN_VERTICES: u32 = 150_000;
+/// How far from the eye grass is in the scene.
+const GRASS_REACH: f32 = 4000.0;
 /// Entities climbed above a shape for its actor or reference.
 const DEEPEST: usize = 64;
 
@@ -48,6 +53,8 @@ pub(super) enum Form {
     Leaves,
     /// Skinned into scene space.
     Skinned,
+    /// A patch of grass: `plants` of its material's records from `first` on, grown in its cell's space.
+    Grass { first: u32, plants: u32 },
 }
 
 /// A shape in the scene.
@@ -60,6 +67,17 @@ pub(super) struct Shape {
     pub(super) form: Form,
     /// Mesh to world.
     pub(super) place: Affine3A,
+    /// A patch of grass's middle in the world (elsewhere 0).
+    pub(super) middle: Vec3,
+}
+
+/// What a grass material's patches are grown with (grass.rs `GrassInstanced`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GrassKind {
+    pub(super) params: crate::grass::GrassParams,
+    pub(super) model: AssetId<ShaderBuffer>,
+    pub(super) plants: AssetId<ShaderBuffer>,
+    pub(super) burn: AssetId<Image>,
 }
 
 /// A skinned shape to skin this frame, its joints' rows (three each) from `first_joint` on.
@@ -107,6 +125,7 @@ pub(super) struct Shapes {
     pub(super) meshes: HashSet<AssetId<Mesh>>,
     pub(super) skins: Vec<Skin>,
     pub(super) joints: Vec<[f32; 4]>,
+    pub(super) grass: HashMap<UntypedAssetId, GrassKind>,
     /// The world camera's view and its eye.
     pub(super) camera: Option<Entity>,
     pub(super) eye: Vec3,
@@ -209,6 +228,7 @@ type Drawn<'a> = (
         Option<&'a MeshMaterial3d<LeafMaterial>>,
         Option<&'a MeshMaterial3d<BarkMaterial>>,
         Option<&'a MeshMaterial3d<CodemodMaterial>>,
+        Option<(&'a MeshMaterial3d<GrassInstancedMaterial>, &'a GrassChunk, &'a MeshTag)>,
     ),
     (Has<SkinnedMesh>, Option<&'a LeafOrder>, Has<crate::light_shadows::LightFixture>),
     (Has<crate::solid_cores::SolidCore>, Has<crate::effect_shaders::Overlay>, Has<crate::fsr::FsrReactive>),
@@ -231,6 +251,7 @@ type Touched = (
             Changed<MeshMaterial3d<LeafMaterial>>,
             Changed<MeshMaterial3d<BarkMaterial>>,
             Changed<MeshMaterial3d<CodemodMaterial>>,
+            Changed<MeshMaterial3d<GrassInstancedMaterial>>,
         )>,
     )>,
 );
@@ -249,6 +270,7 @@ pub(super) struct MainWorld<'w, 's> {
     touched: Extract<'w, 's, Query<'static, 'static, Entity, Touched>>,
     above: Extract<'w, 's, Query<'static, 'static, Rung<'static>>>,
     materials: Extract<'w, 's, Option<Res<'static, Assets<NifMaterial>>>>,
+    grasses: Extract<'w, 's, Option<Res<'static, Assets<GrassInstancedMaterial>>>>,
     slots: Extract<'w, 's, Option<Res<'static, PlaceSlots>>>,
     loading: Extract<'w, 's, Option<Res<'static, nvf_play::loading::Loading>>>,
 }
@@ -282,7 +304,7 @@ fn above(world: &MainWorld, e: Entity) -> Above {
 
 impl Shapes {
     fn judge(&mut self, world: &MainWorld, slots: PlaceSlots, e: Entity) {
-        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
+        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
             self.forget(e);
             return;
         };
@@ -292,6 +314,8 @@ impl Shapes {
         } else if let Some(m) = leaf {
             (Some(m.0.id().untyped()), true)
         } else if let Some(m) = bark {
+            (Some(m.0.id().untyped()), true)
+        } else if let Some((m, ..)) = grass {
             (Some(m.0.id().untyped()), true)
         } else {
             (land.map(|m| m.0.id().untyped()).or_else(|| codemod.map(|m| m.0.id().untyped())), false)
@@ -303,6 +327,20 @@ impl Shapes {
             let (here, body) = judge::placed_in(slots.current, layers, hidden, placed);
             if !here || !judge::shown(range, place.translation().distance(self.eye)) {
                 return None;
+            }
+            let mut middle = Vec3::ZERO;
+            let mut form = match (skinned, leaf.is_some()) {
+                (true, _) => Form::Skinned,
+                (_, true) => Form::Leaves,
+                _ => Form::Rigid,
+            };
+            if let Some((_, chunk, tag)) = grass {
+                let (centre, radius, plants) = chunk.stand();
+                middle = crate::world::game_to_bevy().transform_point(centre);
+                if middle.distance(self.eye) - radius > GRASS_REACH || plants == 0 {
+                    return None;
+                }
+                form = Form::Grass { first: tag.value, plants };
             }
             let mut foliage = foliage;
             if let Some(id) = nif {
@@ -326,12 +364,9 @@ impl Shapes {
                 mesh: orders.map_or(mesh.0.id(), |o| o.meshes[0].id()),
                 material,
                 mask: judge::mask(above(world, e), body, fixture, foliage),
-                form: match (skinned, leaf.is_some()) {
-                    (true, _) => Form::Skinned,
-                    (_, true) => Form::Leaves,
-                    _ => Form::Rigid,
-                },
+                form,
                 place: place.affine(),
+                middle,
             })
         });
         self.set(e, nif, shape);
@@ -381,6 +416,14 @@ pub(super) fn gather(
     let mut look: Vec<Entity> = Vec::new();
     // What is a mesh's no longer is known no longer: `judge` forgets it, or never knew it.
     look.extend(gone.layers.read().chain(gone.hidden.read()).chain(gone.range.read()).chain(gone.nif.read()).chain(gone.blend.read()).filter(|e| shapes.known.contains_key(e)));
+
+    shapes.grass.clear();
+    if let Some(grasses) = world.grasses.as_ref() {
+        shapes.grass.extend(grasses.iter().map(|(id, m)| {
+            let x = &m.extension;
+            (id.untyped(), GrassKind { params: x.params, model: x.proto.id(), plants: x.instances.id(), burn: x.burn.id() })
+        }));
+    }
 
     let mut turned: HashSet<AssetId<NifMaterial>> = HashSet::default();
     for event in materials.read() {
@@ -457,7 +500,7 @@ pub(super) fn moves(
             vertices: meshes.get(shape.mesh)?.vertex_count,
         })
     });
-    let order = judge::skin_order(waiting.collect(), if shapes.loading { u32::MAX } else { SKIN_VERTICES });
+    let order = judge::due_order(waiting.collect(), if shapes.loading { u32::MAX } else { SKIN_VERTICES }, judge::skin_every);
     let from_world = Affine3A::from_translation(-origin.0);
     for at in order {
         let slot = candidates[at];
@@ -502,7 +545,7 @@ mod tests {
     use super::*;
 
     fn shape(entity: Entity, form: Form) -> Shape {
-        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY }
+        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO }
     }
 
     #[test]

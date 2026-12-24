@@ -1,7 +1,7 @@
 //! The picture's look while path tracing acts and the visual preset is Default [design]
 //! (tone_presets.rs `traced_static`): a film curve that holds the bright windows and the dark corners
-//! of traced light. The game's own Colour grade rests meanwhile (sky.rs `graded`). A preset the player picked is
-//! left as it is, and Toggle Visual Preset still shows the plain picture.
+//! of traced light. The game's own Colour grade rests meanwhile (sky.rs `graded`). A preset the player
+//! picked is left as it is, and Toggle Visual Preset still shows the plain picture.
 
 use crate::tone_presets::{AtmospherePreset, BloomPreset, ExposurePeriods, PresetCurve, SectionGrading, TonePreset};
 
@@ -25,10 +25,31 @@ fn own() -> TonePreset {
         curve: PresetCurve::AgX,
         exposure: 0.0,
         exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.3), night: Some(1.0), interior: Some(1.2) },
-        post_saturation: 1.05,
+        post_saturation: 1.12,
         shadows: SectionGrading { saturation: 1.0, gamma: 0.96, ..Default::default() },
-        bloom: BloomPreset { intensity: 0.8, halation: 0.1, ..Default::default() },
+        bloom: BloomPreset { intensity: 2.8, halation: 0.3, ..Default::default() },
         atmosphere: AtmospherePreset { fog_density: 1.0, haze: 1.0, ..Default::default() },
         ..TonePreset::default_preset()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::path_tracing::test_as;
+    use crate::tone_presets::TonePresets;
+
+    #[test]
+    fn default_is_the_traced_look_only_while_path_tracing_acts() {
+        let presets = TonePresets::default();
+        assert_eq!(presets.effective_preset(), TonePreset::default_preset());
+        test_as(false, || assert_eq!(presets.effective_preset(), own()));
+        test_as(true, || assert_eq!(presets.effective_preset(), TonePreset::default_preset(), "refused: the raster picture's"));
+    }
+
+    #[test]
+    fn the_look_is_a_preset_a_file_can_hold() {
+        let again = TonePreset::from_toml(&own().to_toml(), "look").unwrap();
+        assert_eq!((again.curve, again.exposure_periods, again.bloom), (own().curve, own().exposure_periods, own().bloom));
     }
 }

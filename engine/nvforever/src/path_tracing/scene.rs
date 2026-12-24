@@ -16,6 +16,8 @@ use bevy::render::mesh::allocator::{MeshAllocator, MeshAllocatorSettings};
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue};
+use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::{init_gpu_resource, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 mod gather;
@@ -112,9 +114,10 @@ fn prepare(
     origin: Res<SceneOrigin>,
     (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
     (materials, lights, clouds): (Res<MaterialTable>, Res<LightTable>, Res<CloudTable>),
+    (buffers, images, time): (Res<RenderAssets<GpuShaderBuffer>>, Res<RenderAssets<GpuImage>>, Res<Time>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
-    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, clouds: &clouds };
+    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, clouds: &clouds, buffers: &buffers, images: &images, seconds: time.elapsed_secs_wrapped() };
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);

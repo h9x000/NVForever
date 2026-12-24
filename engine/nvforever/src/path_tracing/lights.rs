@@ -49,6 +49,17 @@ const NIGHT_SKY_GAIN: f32 = 1.2;
 /// in the dark, and the game's night is violet.
 const NIGHT_GREY: f32 = 0.5;
 
+/// And by day, the sky's light alone [design, by eye]: the game's sky is a purer blue than a real one,
+/// and would dye every shadow.
+const DAY_GREY: f32 = 0.35;
+
+/// How far a room's own light goes to grey: its ambient, its directional light and its fog [design].
+/// They are painted blue or violet to set off the lamps, which a photograph of the room would not show.
+const INDOOR_GREY: f32 = 0.9;
+
+/// The part of a room's fog that is kept [design]: it shines by itself, whatever the lamps do.
+const INDOOR_AIR: f32 = 0.35;
+
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
 const NIGHT_GLOW: f32 = 5.0;
@@ -180,7 +191,7 @@ impl Lights<'_, '_> {
             let gain = if flashlight { 1.0 } else { lamp_gain };
             let light = lamp_light(color.to_linear(), intensity, exposure);
             // As bright, less coloured.
-            let light = light.map(|v| (v + (luma(light) - v) * lamp_white) * gain);
+            let light = greyed(light, lamp_white).map(|v| v * gain);
             let position = at.translation();
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
@@ -217,6 +228,9 @@ impl Lights<'_, '_> {
             if interior {
                 let daylight = self.emittance.as_ref().map_or(0.0, |e| e.weather_daylight_luma);
                 if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
+                    let grey = super::settings::tuned("indoor-grey", INDOOR_GREY);
+                    info.sun_light = greyed(info.sun_light, grey);
+                    let ambient = Vec3::from(greyed(ambient.to_array(), grey));
                     info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
                 }
             } else {
@@ -224,10 +238,10 @@ impl Lights<'_, '_> {
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
                 info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
-                let grey = super::settings::tuned("night-grey", NIGHT_GREY) * night;
-                info.ambient[0] = grey;
-                let l = luma(info.sun_light);
-                info.sun_light = info.sun_light.map(|v| v + (l - v) * grey);
+                let grey = super::settings::tuned("night-grey", NIGHT_GREY);
+                let day_grey = super::settings::tuned("day-grey", DAY_GREY);
+                info.ambient[0] = day_grey + (grey - day_grey) * night;
+                info.sun_light = greyed(info.sun_light, grey * night);
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
         }
@@ -235,6 +249,21 @@ impl Lights<'_, '_> {
         let lamps = chosen(lamps, eye.translation());
         Some(Seen { lamps, shining, info, glow_gain })
     }
+}
+
+/// `light` as bright, `share` of the way to grey.
+fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
+    let l = luma(light);
+    light.map(|v| v + (l - v) * share)
+}
+
+/// The linear colour of a room's fog: `fog` itself unless path tracing acts.
+pub(crate) fn indoor_air(fog: [f32; 3]) -> [f32; 3] {
+    if !super::on() {
+        return fog;
+    }
+    let share = super::settings::tuned("indoor-air", INDOOR_AIR);
+    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY)).map(|v| v * share)
 }
 
 /// Render world: `pt_info`, `pt_lamps` and `pt_sky` (contract.wgsl group 1), written in
@@ -409,6 +438,19 @@ mod tests {
 
     fn lamp(id: u32, x: f32, light: f32) -> Lamp {
         Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
+    }
+
+    #[test]
+    fn a_rooms_air_is_nearly_grey_and_thin_only_with_path_tracing() {
+        let violet = [0.02, 0.015, 0.06];
+        assert_eq!(indoor_air(violet), violet, "off: the cell's own");
+        crate::path_tracing::test_as(false, || {
+            let air = indoor_air(violet);
+            assert!((luma(air) - INDOOR_AIR * luma(violet)).abs() < 1e-6);
+            assert!(air[2] / air[1] < 1.35 && violet[2] / violet[1] > 3.9);
+        });
+        assert_eq!(greyed(violet, 0.0), violet);
+        assert!(greyed(violet, 1.0).iter().all(|v| (v - luma(violet)).abs() < 1e-6));
     }
 
     #[test]

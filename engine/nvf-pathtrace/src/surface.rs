@@ -106,6 +106,12 @@ mod tests {
         assert_eq!(lamp_falloff(9e9, 500.0), 0.0);
         // Half the range: u = 1/4, w = 15/16.
         assert!((lamp_falloff(250.0 * 250.0, 500.0) - (15.0f32 / 16.0).powi(2) * 0.22 / 0.34).abs() < 1e-5);
+        // The natural one: the raster's at 0.3 of the range, brighter nearer, darker farther, four times
+        // less at twice the distance once past its source.
+        let (natural, raster) = (|d: f32| lamp_natural(d * d, 1.0), |d: f32| lamp_falloff(d * d, 1.0));
+        assert!((natural(0.3) - raster(0.3)).abs() < 0.01 * raster(0.3));
+        assert!(natural(0.1) > 2.0 * raster(0.1) && natural(0.6) < 0.8 * raster(0.6));
+        assert_eq!(natural(1.0), 0.0);
         assert_eq!(lamp_cone(-1.0, 0.0, -2.0), 1.0, "a point light has no cone");
         assert_eq!(lamp_cone(0.95, 0.9, 0.8), 1.0);
         assert!((lamp_cone(0.85, 0.9, 0.8) - 0.25).abs() < 1e-4);

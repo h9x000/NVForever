@@ -887,6 +887,16 @@ pub fn gloss_roughness(gloss: f32) -> f32 {
     (2.0 / (gloss.max(0.0) + 2.0)).sqrt().sqrt()
 }
 
+/// Whether a lower-case texture path names ice. A path traced run takes the word alone ("ice01",
+/// "ice_wall"); any other run also finds it inside "office" and "device", as the raster's look was
+/// tuned with it [observed: 68 of the 75 textures only this word matches are no ice].
+fn names_ice(lower: &str, path_traced: bool) -> bool {
+    if !path_traced {
+        return lower.contains("ice");
+    }
+    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|word| word == "ice")
+}
+
 /// Physical-lighting roughness calibration for un-authored vanilla NIF surfaces [design].
 /// Display-value lighting continues to call [`gloss_roughness`] directly and is untouched.
 /// Under Physical lighting, Fallout: New Vegas's legacy Blinn-Phong `glossiness = 10` maps to
@@ -914,10 +924,11 @@ pub(crate) fn physical_unauthored_roughness(
         let lower = path.to_ascii_lowercase();
         let is_shiny = [
             "metal", "steel", "iron", "chrome", "brass", "copper", "gold", "silver",
-            "glass", "window", "water", "ice", "neon", "lamp", "light", "glow",
+            "glass", "window", "water", "neon", "lamp", "light", "glow",
         ]
         .iter()
-        .any(|k| lower.contains(k));
+        .any(|k| lower.contains(k))
+            || names_ice(&lower, bevy::core_pipeline::core_3d::nvf_surface_buffer_path_tracing());
         if !is_shiny {
             let is_dry_mineral = [
                 "landscape", "rock", "cliff", "stone", "canyon", "dirt", "sand", "mud",
@@ -4513,6 +4524,15 @@ mod bc5_material_tests {
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\male\headhuman.dds")));
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\head\earshuman.dds")));
         assert!(!is_body_skin_shape(&Props::default(), Some(r"textures\characters\female\upperbodyfemale.dds")));
+    }
+
+    #[test]
+    fn ice_is_a_word_of_its_own_in_a_path_traced_run_only() {
+        let office = r"textures\architecture\urban\officebuildingwall01.dds";
+        assert!(names_ice(office, false) && !names_ice(office, true));
+        for path in [r"textures\ice\wall.dds", r"textures\clutter\ice01.dds", r"textures\clutter\block_ice.dds"] {
+            assert!(names_ice(path, false) && names_ice(path, true), "{path}");
+        }
     }
 
     #[test]
