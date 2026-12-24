@@ -64,8 +64,8 @@ fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
         return e;
     }
     let shines = smoothstep(0.25, 0.9, most);
-    let pure = mix(vec3(1.0), e / most, 0.8 * shines);
-    let lit = e * pure * mix(1.0, 3.0, shines);
+    let pure = mix(vec3(1.0), e / most, 0.6 * shines);
+    let lit = e * pure * mix(1.0, 6.0, shines);
     return lit * min(1.0, 16.0 / max(max(lit.r, max(lit.g, lit.b)), 1e-4));
 }
 

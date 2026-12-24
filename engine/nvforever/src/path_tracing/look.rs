@@ -3,7 +3,7 @@
 //! of traced light. The game's own Colour grade rests meanwhile (sky.rs `graded`). A preset the player
 //! picked is left as it is, and Toggle Visual Preset still shows the plain picture.
 
-use crate::tone_presets::{AtmospherePreset, BloomPreset, ExposurePeriods, PresetCurve, SectionGrading, TonePreset};
+use crate::tone_presets::{AtmosphereOverride, AtmospherePreset, BloomPreset, ExposurePeriods, PresetCurve, SectionGrading, TonePreset};
 
 /// The developer aid: a preset file (docs/design/tonemapping-presets.md) in the look's place.
 const LOOK_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LOOK";
@@ -24,11 +24,12 @@ fn own() -> TonePreset {
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
         exposure: 0.0,
-        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.3), night: Some(1.0), interior: Some(1.2) },
-        post_saturation: 1.12,
+        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.3), night: Some(1.0), interior: Some(0.5) },
+        post_saturation: 1.0,
         shadows: SectionGrading { saturation: 1.0, gamma: 0.96, ..Default::default() },
-        bloom: BloomPreset { intensity: 2.8, halation: 0.3, ..Default::default() },
-        atmosphere: AtmospherePreset { fog_density: 1.0, haze: 1.0, ..Default::default() },
+        bloom: BloomPreset { intensity: 1.4, halation: 0.15, ..Default::default() },
+        // The game's night sky is violet; a camera sees it nearly black and grey.
+        atmosphere: AtmospherePreset { night: AtmosphereOverride { sky_saturation: Some(0.4), ..AtmosphereOverride::NONE }, ..Default::default() },
         ..TonePreset::default_preset()
     }
 }

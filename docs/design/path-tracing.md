@@ -34,20 +34,19 @@ Path tracing aims at a photograph, not at the original's picture [design: owner 
 are constants with a comment each; all are chosen by eye on a dozen places unless it says otherwise.
 
 - **Lamps** (`lights.rs`): the light falls off by the distance's square (`light.wgsl` `pt_lamp_natural`),
-  twice the raster's brightness indoors and four times outdoors, a third less coloured. Every lamp casts
+  twice the raster's brightness indoors and four times outdoors, nearly half less coloured. Every lamp casts
   shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
   units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
   under or inside their models.
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
-  (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to three times,
+  (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
-- **Sky and sun**: the sky lights 3.5 times as much as its cube, 1.2 at night; the night's light is half
-  grey, the day's sky a third.
+- **Sky and sun**: the sky lights 4.5 times as much as its cube, 0.8 at night; the night's light is mostly
+  grey, the day's sky two thirds, so that no shadow is dyed blue. Below 28 degrees the sun goes to a warm 3200 K.
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
   or violet; a fifth of the ambient and a third of the fog stay. Bounces send on 1.5 times what the texture's colour
   says, since the textures have shade painted in.
-- **The camera** (`look.rs`): AgX, an exposure for day, sunset, night and indoors, bloom, a little more
-  saturation. It stands in for the preset Default alone; one the player picked is used as it is, and
+- **The camera** (`look.rs`): AgX, an exposure for day, sunset, night and indoors, and bloom. It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
 
 ## The run's choice
@@ -142,7 +141,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+  `indoor-grey`, `low-sun`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
