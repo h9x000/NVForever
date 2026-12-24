@@ -241,6 +241,9 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
     return out;
 }
 
+// The points a cell takes while it has fewer frames than this behind it.
+const PT_FOG_NEW_POINTS: u32 = 4u;
+const PT_FOG_NEW: f32 = 6.0;
 // Each cell asks for the room's light every so many frames, its neighbours in other ones.
 const PT_FOG_ROOM_EVERY: f32 = 2.0;
 
@@ -268,17 +271,6 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(pt_light_out, at, vec4(0.0));
         return;
     }
-    pt_random_start(vec2(id.x + id.z * PT_FOG_CELLS.x, id.y));
-    let jitter = pt_fog_jitter(id.xy);
-    let way = pt_fog_way((vec2<f32>(id.xy) + jitter.xy) / vec2<f32>(PT_FOG_CELLS.xy));
-    // Before what is seen there: not in the wall, nor in the room behind it.
-    let depth = min(pt_fog_depth(f32(id.z) + jitter.z), max(reach - 1.0, 0.5 * reach));
-    let side = pt_fog_way((vec2<f32>(id.xy) + jitter.xy + vec2(1.0, 0.0)) / vec2<f32>(PT_FOG_CELLS.xy));
-    let half_width = 0.5 * max(length(side - way) * depth, pt_fog_depth(f32(id.z) + 1.0) - first);
-    let room = f32((id.x + id.y + id.z + pt_frame.frame) % u32(PT_FOG_ROOM_EVERY)) == 0.0;
-    let air = pt_fog_gather(pt_frame.eye + way * depth, normalize(way), half_width, room);
-    let light = min(pt_scrub(air.light), vec3(PT_FOG_MOST * 8.0));
-
     // Over the frames before: the cell's middle, where it was in the last one's grid.
     var known = 0.0;
     var before = vec3(0.0);
@@ -294,8 +286,29 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+
+    // One point of the cell; several where little is known of it yet, or it would show as a blotch.
+    pt_random_start(vec2(id.x + id.z * PT_FOG_CELLS.x, id.y));
+    let points = select(1u, PT_FOG_NEW_POINTS, known < PT_FOG_NEW);
+    let jitter = pt_fog_jitter(id.xy);
+    var light = vec3(0.0);
+    var quick = false;
+    for (var i = 0u; i < points; i++) {
+        // R2 again, for the points beside the first.
+        let place = fract(jitter + f32(i) * vec3(0.8191725134, 0.6710436067, 0.5497004779) * 16.0);
+        let way = pt_fog_way((vec2<f32>(id.xy) + place.xy) / vec2<f32>(PT_FOG_CELLS.xy));
+        // Before what is seen there: not in the wall, nor in the room behind it.
+        let depth = min(pt_fog_depth(f32(id.z) + place.z), max(reach - 1.0, 0.5 * reach));
+        let side = pt_fog_way((vec2<f32>(id.xy) + place.xy + vec2(1.0, 0.0)) / vec2<f32>(PT_FOG_CELLS.xy));
+        let half_width = 0.5 * max(length(side - way) * depth, pt_fog_depth(f32(id.z) + 1.0) - first);
+        let room = f32((id.x + id.y + id.z + pt_frame.frame + i) % u32(PT_FOG_ROOM_EVERY)) == 0.0;
+        let air = pt_fog_gather(pt_frame.eye + way * depth, normalize(way), half_width, room);
+        light += min(pt_scrub(air.light), vec3(PT_FOG_MOST * 8.0)) / f32(points);
+        quick |= air.quick;
+    }
+
     var share = max(1.0 / (known + 1.0), pt_fog.rates.x);
-    if air.quick {
+    if quick {
         share = max(share, pt_fog.rates.y);
     }
     let now = mix(before, light, share);

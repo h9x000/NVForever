@@ -8,6 +8,8 @@
 const PT_FRAME_WHITE_NOISE: u32 = 4u;    // independent random numbers: what Ray Reconstruction asks for
 const PT_FRAME_NO_MOTION: u32 = 8u;      // no motion vectors: the camera's own motion is taken
 const PT_FRAME_UNTRACED: u32 = 16u;      // the kernels are not made yet: the composite lights flatly
+const PT_FRAME_CACHE: u32 = 32u;         // the light cache is fed and read (cache.wgsl)
+const PT_FRAME_FRESH: u32 = 64u;         // it holds another place: emptied
 
 // `pt_frame.view`, the developer's picture in place of the lit one; 0: none (trace.rs `VIEWS`).
 const PT_VIEW_RAW_DIFFUSE: u32 = 1u;
@@ -20,6 +22,7 @@ const PT_VIEW_BASE: u32 = 7u;
 const PT_VIEW_TRACED_NORMAL: u32 = 8u;  // from here on: what rays from the eye find in the traced scene
 const PT_VIEW_TRACED_BASE: u32 = 9u;
 const PT_VIEW_TRACED_INSTANCE: u32 = 10u;
+const PT_VIEW_LIGHT_CACHE: u32 = 11u;
 
 const PT_PI: f32 = 3.14159265358979;
 // The hit distance written for a ray that found nothing (Rgba16Float holds up to 65504).

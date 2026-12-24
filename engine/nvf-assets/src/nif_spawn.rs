@@ -1192,7 +1192,7 @@ pub(crate) fn collision_family(file: &NifFile, dec: &Decoded) -> Option<crate::s
 /// A shape's facts for the path tracer's classes (`crate::surface_class`), of the material just
 /// built for it; none for what is not lit.
 fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, textures: &impl TextureSource) -> Option<crate::surface_class::Shape> {
-    use crate::surface_class::{Class, Mask, Role, Shape};
+    use crate::surface_class::{flatness, Class, Mask, Role, Shape};
     if props.unlit || props.refraction.is_some() {
         return None;
     }
@@ -1207,7 +1207,7 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
     } else if props.skin {
         Role::Skin
     } else if mirrors && x.env_how.z > 0.5 {
-        Role::Window
+        if matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied) { Role::Window } else { Role::Pane }
     } else if x.outfit_kind == OUTFIT_LEATHER {
         Role::Leather
     } else if x.outfit_kind == OUTFIT_CLOTH {
@@ -1236,9 +1236,15 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
         mask: mask.unwrap_or(Mask::default()),
         class: Class::Plain,
         luminance: 1.0,
+        // No normal map, or a flat one: the colour stands in for it.
+        flat: (material.base.depth_map.is_none() && !props.decal && !matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Premultiplied))
+            .then(|| props.textures.get(1).filter(|_| material.base.normal_map_texture.is_some()).and_then(|path| textures.texel_stats(path)).map_or(1.0, |s| flatness(s.red.spread))),
+        picture: false,
+        glows: props.textures.get(2).is_some_and(|glow| !glow.is_empty()),
+        albedo: Vec4::ZERO,
     };
     let diffuse = props.textures.first().map_or("", String::as_str);
-    shape.wear(diffuse, || textures.texel_stats(diffuse));
+    shape.wear(diffuse, textures.texel_stats(diffuse));
     Some(shape)
 }
 
@@ -2062,7 +2068,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     });
     if crate::surface_class::active() {
         let class = surface_shape(props, &material, props.textures.get(5).filter(|t| !t.is_empty()).map(String::as_str), textures);
-        material.extension.look = class.as_ref().map_or(Vec4::ZERO, |class| class.look().into());
+        (material.extension.look, material.extension.albedo) = class.as_ref().map_or_else(Default::default, |class| (class.look().into(), class.albedo));
         material.extension.class = class;
     }
     // The authored set last, over the legacy values chosen above and after the extension's
@@ -4658,7 +4664,7 @@ mod bc5_material_tests {
             let props = Props { textures: vec![format!(r"textures\clutter\{name}.dds"), "n.dds".into()], specular: true, ..Default::default() };
             let mask = masked.then(|| Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(7), std::marker::PhantomData));
             let material = nif_material(StandardMaterial { normal_map_texture: mask.clone(), specular_texture: mask, ..default() });
-            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, alpha, red: Mask::default() }));
+            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, colour: Vec3::splat(0.1), spread: 0.02, alpha, red: Mask::default() }));
             surface_shape(&props, &material, None, &texels).expect("lit")
         };
         for (name, class) in [("metalbox", Class::Metal), ("bathroomtile", Class::Tile), ("curtain01", Class::Cloth), ("thing07", Class::Plain)] {

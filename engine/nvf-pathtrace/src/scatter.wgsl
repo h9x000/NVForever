@@ -1,7 +1,7 @@
 // Light through skin [design]: light goes in at one place and comes out at another, red the farthest,
 // so a shadow's edge on a face is soft and red and a thin part glows with a lamp behind it. For a pixel
 // marked as skin the diffuse part gathers its light at a point near by, one a frame, chosen as the skin
-// spreads light; the highlight stays where it is. After common.wgsl; `PtVertex` is trace.wgsl's.
+// spreads light; the highlight stays where it is. After path.wgsl.
 //
 // The spread is P. Christensen and B. Burley's "Approximate Reflectance Profiles for Efficient
 // Subsurface Scattering" (Pixar technical memo 15-04, 2015), the fit for the diffuse mean free path:
@@ -168,7 +168,7 @@ fn pt_skin_front(front_face: bool, object_to_world: mat4x3<f32>) -> bool {
     return front_face != (dot(cross(object_to_world[0], object_to_world[1]), object_to_world[2]) < 0.0);
 }
 
-// The path's diffuse ray from where the light went in (trace.wgsl `pt_next`).
+// The path's diffuse ray from where the light went in (path.wgsl `pt_next`).
 fn pt_scattered_ray(v: PtVertex, specular_chance: f32) -> PtBounce {
     var out: PtBounce;
     out.dir = pt_cosine_direction(v.bsdf.n, pt_random2());

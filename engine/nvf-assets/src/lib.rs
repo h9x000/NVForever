@@ -28,6 +28,7 @@ pub mod room_rays;
 pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;
+pub mod surface_albedo;
 pub mod surface_class;
 pub mod skin_curvature;
 pub mod tangents;
@@ -51,6 +52,7 @@ pub use pbr_field::ground::{ground_pack_requested, seed_ground_pack, GroundPack,
 pub use texture::{TextureCache, TextureWarmer, ALPHA_HEIGHT_DEPTH};
 
 pub mod nif_surface_blend;
+pub mod traced_mirror;
 
 #[cfg(test)]
 mod visual_bones_tests;

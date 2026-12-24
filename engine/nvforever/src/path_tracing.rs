@@ -34,6 +34,7 @@ pub(crate) mod frame;
 pub(crate) mod lights;
 pub(crate) mod look;
 pub(crate) mod materials;
+pub(crate) mod mirror;
 pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
@@ -77,6 +78,10 @@ pub(crate) fn test_as<R>(refused: bool, f: impl FnOnce() -> R) -> R {
 /// Fix the run's choice (main.rs, before the renderer is made). Later calls change nothing.
 pub(crate) fn set(asked: bool) {
     let _ = STATE.compare_exchange(UNSET, if asked { ASKED } else { OFF }, Ordering::Relaxed, Ordering::Relaxed);
+    if asked {
+        nvf_assets::surface_albedo::set_share(settings::tuned("albedo", 1.0));
+        nvf_assets::surface_class::set_relief(settings::tuned("relief", 1.0));
+    }
 }
 
 /// Whether the run asked for path tracing at its start, refused since or not: what is fixed before
@@ -148,6 +153,7 @@ impl Plugin for PathTracingPlugin {
         trace::build(app);
         fog::build(app);
         denoise::build(app);
+        mirror::build(app);
         rr::build(app);
     }
 }

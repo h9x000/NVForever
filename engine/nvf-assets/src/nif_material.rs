@@ -1114,6 +1114,9 @@ pub struct NifSurface {
     /// Reaches the shaders in the lanes of [`pipboy_b`](Self::pipboy_b), which only the Pip-Boy's
     /// screen has a use for.
     pub look: Vec4,
+    /// The correction of the texture's colour that goes with it (`crate::surface_albedo`), in the
+    /// lanes of [`pipboy_a`](Self::pipboy_a); all zero for none.
+    pub albedo: Vec4,
     /// What [`look`](Self::look) was made from, for a change of texture. CPU only.
     #[reflect(ignore)]
     pub class: Option<crate::surface_class::Shape>,
@@ -1168,7 +1171,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_a } else { s.albedo }, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1339,6 +1342,7 @@ impl Default for NifSurface {
             outfit_kind: 0.0,
             skin_body: false,
             look: Vec4::ZERO,
+            albedo: Vec4::ZERO,
             class: None,
         }
     }
@@ -1603,6 +1607,10 @@ impl MaterialExtension for NifSurface {
         }
         // Last: it reads the depth write and alpha to coverage set above.
         blended_discard(descriptor, key.mesh_key);
+        // Path tracing: glass lit and mirrored by traced rays.
+        if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) {
+            crate::traced_mirror::opt_in(descriptor);
+        }
         Ok(())
     }
 }
@@ -2844,7 +2852,12 @@ mod tests {
         let apply = shader.find("@if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);").expect("apply_shade_light call");
         let light = shader.find("out.color = apply_pbr_lighting(pbr_input);").expect("single lighting call");
         assert!(apply < light, "shade-light override must be populated before apply_pbr_lighting");
-        assert_eq!(shader.matches("apply_pbr_lighting(").count(), 1, "nif_material.wesl must call apply_pbr_lighting once");
+        // Glass in a path traced run (NVF_TRACED_MIRROR) has the call's other form: the same one call,
+        // where the traced light does not take its place.
+        let traced = "} else {\n            out.color = apply_pbr_lighting(pbr_input);\n        }\n";
+        assert_eq!(shader.matches(traced).count(), 1);
+        assert!(shader.contains("@if(!NVF_TRACED_MIRROR) out.color = apply_pbr_lighting(pbr_input);"));
+        assert_eq!(shader.replace(traced, "").matches("apply_pbr_lighting(").count(), 1, "nif_material.wesl must call apply_pbr_lighting once");
         assert!(!shader.contains("with_shade_light"));
 
         // Vendored bevy_pbr reads the override strictly under `@if(SHADE_LIGHT)` inside the

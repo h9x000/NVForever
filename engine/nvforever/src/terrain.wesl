@@ -85,7 +85,7 @@ import bevy_pbr::{
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
-@if(NVF_PT && !SURFACE_BAKE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_surface};
+@if(NVF_PT && !SURFACE_BAKE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_relief_normal, nvf_pt_surface};
 
 struct TerrainLayers {
     // x: how many layers the material holds (0 to 6); y: bit i set when layer i has a
@@ -1281,6 +1281,12 @@ fn fragment(
     }
     // NVForever path tracing surfaces: all four targets, in place of the above.
     @if(NVF_PT && !SURFACE_BAKE) {
+        // The landscape's normal maps deepened (surface_class.rs `relief`), where it marches no heights.
+        @if(BINDLESS) let nvf_pt_deep = terrain_layers[terrain_indices[material_slot(in.instance_index)].layers].tile.w;
+        @if(!BINDLESS) let nvf_pt_deep = terrain_layer_values.tile.w;
+        if nvf_pt_deep > 0.0 {
+            pbr_input.N = nvf_pt_relief_normal(pbr_input.N, normalize(pbr_input.world_normal), vec3(0.0), vec3(0.0), vec2(0.0), nvf_pt_deep);
+        }
         let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, KIND_SOLID, 0.0, 1.0);
         out.nvf_surface_0 = nvf_pt.s0;
         out.nvf_surface_1 = nvf_pt.s1;
