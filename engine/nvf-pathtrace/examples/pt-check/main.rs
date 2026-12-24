@@ -13,7 +13,7 @@ mod scene;
 
 use nvf_pathtrace::fog::Medium;
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
-use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
+use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
 
@@ -530,16 +530,56 @@ fn air(rig: &Rig, checks: &mut Checks) {
     checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
+/// The light cache against the plain integrator with bounces to spare, and what it does for one frame.
+fn cached(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    let lit = vec![lamp([-150.0, 200.0, 100.0], [0.4, 0.35, 0.3], 500.0, 5.0)];
+    for (name, plan, camera) in [("box", cornell([0.0; 3]), BOX), ("yard", yard(), YARD), ("neon", neon(lit), NEON), ("hall", hall(), HALL)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        let truth = run.brute(&mut scene, camera, 10, 3000);
+        let held = |run: &mut Run, picture: Picture| {
+            let mut out = run.without_glow(&picture);
+            for (t, b) in out.texels.iter_mut().zip(&truth.texels) {
+                if b[3] == 0.0 {
+                    *t = [0.0; 4];
+                }
+            }
+            out
+        };
+        let mean = mean_of(&mut run, &mut scene, camera, CACHED, 3000);
+        let mean = held(&mut run, mean);
+        mean.write(&format!("{name}-cached.ppm"));
+        truth.write(&format!("{name}-all-bounces.ppm"));
+        checks.near(&format!("{name}, with the light cache, against 10 bounces"), mean.mean(|_, _| true), truth.mean(|_, _| true), 0.04);
+        let error = mean.coarse().error(&truth.coarse());
+        checks.say(error < 0.01, format!("{name}, with the light cache: relative squared error of blocks of 8 x 8 pixels {error:.5} (0.01 allowed)"));
+        // One frame, the cache as it stands, and the same without.
+        run.frame(&mut scene, camera, [0.0; 2], CACHED, Light::Raw);
+        let with = run.picture(&run.main);
+        run.frame(&mut scene, camera, [0.0; 2], Way { flags: 0, ..CACHED }, Light::Raw);
+        let without = run.picture(&run.main);
+        let (with, without) = (held(&mut run, with), held(&mut run, without));
+        println!("pt-check: {name}: one raw frame's relative squared error {:.3} with the cache, {:.3} without", with.error(&truth), without.error(&truth));
+    }
+}
+
 fn times(rig: &Rig) {
+    for way in [GAME, CACHED] {
+        println!("pt-check: {} the light cache", if way.flags == 0 { "without" } else { "with" });
+        times_of(rig, way);
+    }
+}
+
+fn times_of(rig: &Rig, way: Way) {
     for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("neon", neon(vec![]), NEON), ("yard", yard(), YARD)] {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
         for size in [[1920, 1080], [2560, 1440], [3840, 2160]] {
             let mut run = Run::new(rig, size);
             run.medium = Some((AIR, vec![], false));
             let mut all: Vec<[f64; 4]> = Vec::new();
-            for i in 0..40 {
-                run.frame(&mut scene, camera, halton(i), GAME, Light::Denoised);
-                if i >= 10 {
+            for i in 0..80 {
+                run.frame(&mut scene, camera, halton(i), way, Light::Denoised);
+                if i >= 40 {
                     all.push(run.times());
                 }
             }
@@ -586,6 +626,9 @@ fn main() {
     if wants("glowing") {
         glowing(&rig, &mut checks);
         mixed(&rig, &mut checks);
+    }
+    if wants("cached") {
+        cached(&rig, &mut checks);
     }
     if wants("denoised") {
         denoised(&rig, &mut checks);
