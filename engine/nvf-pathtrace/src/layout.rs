@@ -12,6 +12,7 @@ pub const MASK_ACTOR: u8 = 0x02;
 pub const MASK_PLAYER: u8 = 0x04;
 pub const MASK_FIXTURE: u8 = 0x08;
 pub const MASK_FOLIAGE: u8 = 0x10;
+pub const MASK_WATER: u8 = 0x20;
 
 pub const INFO_SKY: u32 = 1;
 

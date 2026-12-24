@@ -40,10 +40,10 @@ const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
 /// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-const SKY_GAIN: f32 = 6.0;
+const SKY_GAIN: f32 = 4.5;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
-const NIGHT_SKY_GAIN: f32 = 1.2;
+const NIGHT_SKY_GAIN: f32 = 1.5;
 
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
@@ -51,13 +51,16 @@ const NIGHT_GREY: f32 = 0.8;
 
 /// And by day, the sky's light alone [design, by eye]: the game's sky is a purer blue than a real one,
 /// and would dye every shadow.
-const DAY_GREY: f32 = 0.65;
+const DAY_GREY: f32 = 0.9;
 
 /// The colour the sun goes to near the horizon [design]: about 3200 K, dust and haze in its way, where
 /// the clear air of the dome (sky.rs `physical_sun_color`) leaves it nearly white until it is very low.
 const LOW_SUN: [f32; 3] = [1.0, 0.63, 0.31];
 /// How far it goes there, all of it below the first height in degrees and none above the second.
-const LOW_SUN_SHARE: f32 = 0.7;
+const LOW_SUN_SHARE: f32 = 0.95;
+/// How many times brighter it is there [design, by eye]: the game's own sun fades long before it sets,
+/// and leaves the evening to a grey sky.
+const LOW_SUN_GAIN: f32 = 2.5;
 /// How far the clouds take the low sun's colour, how bright they are in it (the film curve would
 /// bleach them), and the height, degrees, where they have lost it.
 const CLOUD_LOW_SUN: f32 = 1.0;
@@ -74,7 +77,7 @@ const INDOOR_AIR: f32 = 0.35;
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
-const NIGHT_GLOW: f32 = 5.0;
+const NIGHT_GLOW: f32 = 2.5;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.
@@ -84,7 +87,7 @@ const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 
 /// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
 /// surface takes up; over two bounces they would dye a room.
-const LAMP_WHITE: f32 = 0.45;
+const LAMP_WHITE: f32 = 0.65;
 
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
@@ -255,7 +258,9 @@ impl Lights<'_, '_> {
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
                 info.sun_light = greyed(info.sun_light, grey * night);
                 if night <= 0.0 {
-                    info.sun_light = low_sun(info.sun_light, sky.sun_elevation(), super::settings::tuned("low-sun", LOW_SUN_SHARE));
+                    let height = sky.sun_elevation();
+                    let gain = 1.0 + (super::settings::tuned("low-sun-gain", LOW_SUN_GAIN) - 1.0) * low_share(height);
+                    info.sun_light = low_sun(info.sun_light, height, super::settings::tuned("low-sun", LOW_SUN_SHARE)).map(|v| v * gain);
                 }
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }

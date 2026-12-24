@@ -134,6 +134,7 @@ struct Nif<'a> {
     alpha_cut: f32,
     depth_write: bool,
     blended_cutout: Option<f32>,
+    hair: bool,
     refract: bool,
     emissive_rule: Vec4,
     metal_gain: f32,
@@ -152,6 +153,7 @@ impl Nif<'_> {
         }
         let blended = match self.blended_cutout {
             Some(cut) => Some(cut),
+            None if self.hair => Some(self.alpha_cut.max(HAIR_CUT)),
             None if self.alpha_cut <= 0.0 => None,
             None if self.depth_write => Some(self.alpha_cut.max(HAIR_CUT)),
             None => Some(self.alpha_cut),
@@ -209,6 +211,7 @@ impl Traced for NifMaterial {
             alpha_cut: x.alpha_cut,
             depth_write: x.depth_write,
             blended_cutout: x.blended_cutout,
+            hair: x.hair,
             refract: x.refract,
             emissive_rule: x.emissive_rule,
             metal_gain: x.metal_gain,
@@ -232,6 +235,7 @@ impl Traced for NifBlendMaterial {
             alpha_cut: x.alpha_cut,
             depth_write: x.depth_write,
             blended_cutout: x.blended_cutout,
+            hair: false,
             refract: x.refract,
             emissive_rule: x.emissive_rule,
             metal_gain: x.metal_gain,
@@ -296,6 +300,17 @@ impl Traced for crate::grass::GrassInstancedMaterial {
 impl Traced for crate::tree::BarkMaterial {
     fn draft(&self) -> Option<Draft> {
         standard(&self.base, Blended(None)).map(plain_emission)
+    }
+}
+
+/// Water as a ray from above meets it [design]: a smooth surface of water's own reflectance (F0 0.02)
+/// over a body of the type's colours. From below a ray passes it (the back faces, which only a surface
+/// with a cut is asked about), so that the bed and a diver still see the sky.
+impl Traced for crate::water::WaterMaterial {
+    fn draft(&self) -> Option<Draft> {
+        let body = self.params.shallow.lerp(self.params.deep, 0.5);
+        let row = layout::Material { flags: FLAG_ALPHA_TEST | FLAG_CULL_BACK, base: [body.x, body.y, body.z, 1.0], roughness: 0.12, reflectance: 0.354, ..standard(&default(), Blended(None))?.row };
+        Some(Draft { row, ..default() })
     }
 }
 
@@ -401,6 +416,14 @@ mod tests {
         assert_eq!(cut(AlphaMode::Blend, 0.2, true, None), Some((true, HAIR_CUT)));
         assert_eq!(cut(AlphaMode::Blend, 0.0, false, Some(0.6)), Some((true, 0.6)));
         assert_eq!(cut(AlphaMode::Opaque, 0.2, false, None), Some((true, 0.2)));
+        // Whatever the scene lets a ray stop at has a row: one without would stand grey and whole.
+        for (mode, hair) in [(AlphaMode::Blend, true), (AlphaMode::Blend, false), (AlphaMode::Premultiplied, true), (AlphaMode::Add, true), (AlphaMode::Opaque, false)] {
+            for (alpha_cut, cutout) in [(0.0, None), (0.3, None), (0.0, Some(0.6))] {
+                let mut m = nif(StandardMaterial { alpha_mode: mode, ..default() });
+                (m.extension.alpha_cut, m.extension.blended_cutout, m.extension.hair) = (alpha_cut, cutout, hair);
+                assert_eq!(super::super::super::scene::stops_a_ray(&m), m.draft().is_some(), "{mode:?} hair {hair} {alpha_cut} {cutout:?}");
+            }
+        }
     }
 
     #[test]
