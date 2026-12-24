@@ -105,7 +105,7 @@ import bevy_pbr::{
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
-@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_albedo, nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
@@ -1370,6 +1370,7 @@ fn nif_fragment(
             pbr_input.material.perceptual_roughness = clamp(sqrt(sqrt(nvf_pt_a * nvf_pt_a + nvf_pt_var)), nvf_pt_l.x, 0.98);
             pbr_input.material.reflectance = vec3(nvf_pt_l.y);
             pbr_input.material.metallic = nvf_pt_l.z;
+            pbr_input.material.base_color = vec4(nvf_pt_albedo(pbr_input.material.base_color.rgb, surface.pipboy_a), pbr_input.material.base_color.a);
             nvf_pt_gain = nvf_pt_l.w;
         }
     }

@@ -95,6 +95,20 @@ fn nvf_pt_look_env_mask(look: vec4<f32>) -> bool {
     return ((u32(look.w) >> 8u) & 1u) != 0u;
 }
 
+// A texture's colour corrected toward what the surface is made of (nvf-assets surface_albedo.rs
+// `correction`, all zero for none): x to z each channel's factor; w the root of the texture's mean
+// luminance, a saturation and a contrast about that mean, in three bytes. Nothing gets brighter than
+// 0.9 that was not.
+fn nvf_pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
+    if fix.w <= 0.0 {
+        return colour;
+    }
+    let read = nvf_pt_look_bytes(fix.w);
+    let l = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lift = clamp(pow(max(l, 1e-4) / max(read.x * read.x, 1e-4), read.z - 1.0), 0.6, 1.6);
+    return min(mix(vec3<f32>(l), colour, read.y) * lift * fix.xyz, max(colour, vec3<f32>(0.9)));
+}
+
 // The four targets for the surface `in`, as the lighting call would have taken it. `face`: the
 // geometric normal (`nvf_pt_face`; a leaf's vertex normal). `kept`: the share of the surface not
 // painted over by a colour already in the picture.

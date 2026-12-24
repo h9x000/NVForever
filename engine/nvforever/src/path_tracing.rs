@@ -75,6 +75,9 @@ pub(crate) fn test_as<R>(refused: bool, f: impl FnOnce() -> R) -> R {
 /// Fix the run's choice (main.rs, before the renderer is made). Later calls change nothing.
 pub(crate) fn set(asked: bool) {
     let _ = STATE.compare_exchange(UNSET, if asked { ASKED } else { OFF }, Ordering::Relaxed, Ordering::Relaxed);
+    if asked {
+        nvf_assets::surface_albedo::set_share(settings::tuned("albedo", 1.0));
+    }
 }
 
 /// Whether the run asked for path tracing at its start, refused since or not: what is fixed before

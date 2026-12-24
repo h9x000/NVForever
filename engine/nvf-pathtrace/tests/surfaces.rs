@@ -29,6 +29,7 @@ const STRIDE: u32 = 18;
 
 /// A look as nvf-assets surface_class.rs packs one: roughness 153 to 51, reflectance 128; metal 0 to
 /// 230 from 64 up; the mask's mean 64, inverse spread 20, full weight; class 1, a gain of about 4.
+const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 204 << 16) as f32];
 const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 16) as f32, (64 | 20 << 8 | 255 << 16) as f32, (1 | 70 << 16) as f32];
 
 struct Case {
@@ -211,7 +212,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.1, 0.05, 1.0], ..plain },
         // 9: the same class with the environment map's mask, slot 1's red.
         Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
-        // 10: an authored set on a shape that still names a class: the set wins.
+        // 10: a class's texture corrected: factors 1.5, 1.2 and 1.1, a mean of 0.25, saturation 0.8, contrast 0.8.
+        Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: FIX, base: [0.2, 0.1, 0.05, 1.0], ..plain },
+        // 11: an authored set on a shape that still names a class: the set wins.
         Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
@@ -252,7 +255,12 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     }
     let (dark, look) = (times([0.2, 0.1, 0.05], tint), read_look(METAL, mask));
     near(rgb(cases[8].out[0]), dark.map(|v| v + (v * look[3].min(10.0) - v) * look[2]), "and its colour's gain");
-    near([cases[10].out[1][3], cases[10].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
+    let before = times([0.2, 0.1, 0.05], tint);
+    let l = 0.2126 * before[0] + 0.7152 * before[1] + 0.0722 * before[2];
+    let part = 204.0 / 255.0;
+    let lift = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(part - 1.0).clamp(0.6, 1.6);
+    near(rgb(cases[10].out[0]), std::array::from_fn(|i| (l + (before[i] - l) * part) * lift * FIX[i]), "a texture's correction");
+    near([cases[11].out[1][3], cases[11].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
     near(rgb(cases[3].out[3]), times([2.0, 2.0 * 128.0 / 255.0, 0.0], tint), "emission");

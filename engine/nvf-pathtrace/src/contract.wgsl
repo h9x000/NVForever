@@ -72,6 +72,7 @@ struct PtMaterial {
     metallic: f32, transmission: f32, spare_0: f32, spare_1: f32,
     spare_2: vec4<f32>,
     look: vec4<f32>,                      // the surface's class, packed (nvf-assets surface_class.rs); w 0: none
+    albedo: vec4<f32>,                    // its texture's correction (nvf-assets surface_albedo.rs); w 0: none
 }
 const PT_MATERIAL_NIF: u32 = 0u;
 const PT_MATERIAL_TERRAIN: u32 = 1u;

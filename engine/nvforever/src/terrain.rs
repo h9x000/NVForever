@@ -1250,6 +1250,15 @@ pub fn ground_pack_diffuses(plugins: &[fnv_esm::Plugin], schema_dir: &std::path:
     Ok(ground_pack_list(fnv_world::land::ltex_diffuses(&lo, &schema).into_iter()))
 }
 
+/// Works out the ground's factor of a path traced run (nvf_assets surface_albedo.rs `set_ground`) from
+/// every landscape texture of the load order.
+pub(crate) fn measure_ground(world: &WorldData, game: &nvf_assets::GameData) {
+    let t0 = std::time::Instant::now();
+    let list = ground_pack_list(fnv_world::land::ltex_diffuses(world.lo, world.schema).into_iter());
+    let factor = nvf_assets::surface_albedo::set_ground(&list, |path| nvf_assets::texture::read_texel_stats(game, &nvf_assets::texture::resolved_path(path, |p| game.vfs.exists(p))));
+    info!("path tracing: the ground's colours x{factor:.2}, of {} textures in {:.0} ms", list.len(), t0.elapsed().as_secs_f64() * 1e3);
+}
+
 /// [`ground_pack_diffuses`]' list from the LTEX records' diffuses (`None`: no texture set or
 /// no TX00): the default ground texture added, sorted, without repeats.
 fn ground_pack_list(diffuses: impl Iterator<Item = Option<String>>) -> Vec<String> {
@@ -1590,7 +1599,13 @@ impl TerrainCtx<'_, '_, '_> {
     fn surface(&mut self, tex: Option<&str>) -> StandardMaterial {
         let image = tex.and_then(|t| self.image(t, true));
         let normal = tex.and_then(|t| self.tm.cache.normals.get(t).cloned()).and_then(|n| self.normal(&n));
-        surface_material(image, normal)
+        let mut material = surface_material(image, normal);
+        // The path tracer's brightness of the ground; 1 in any other run.
+        let ground = nvf_assets::surface_albedo::ground();
+        if ground != 1.0 {
+            material.base_color = Color::linear_rgb(ground, ground, ground);
+        }
+        material
     }
 
     /// A landscape NIF material: `base` with the texture repeat and the anti-tiling switch

@@ -171,6 +171,10 @@ pub struct Shape {
     pub class: Class,
     /// The colour picture's mean linear luminance (1: not known).
     pub luminance: f32,
+    /// It has a glow map: its colours belong with its light.
+    pub glows: bool,
+    /// The correction of the texture's colour ([`crate::surface_albedo::correction`]).
+    pub albedo: bevy::math::Vec4,
 }
 
 /// [`Shape::look`]'s flag (the second byte of its last float): the mask is the environment map's.
@@ -192,22 +196,23 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Three shares of 0 to 1 in one float: a whole number under 2^24, so exact, and never a NaN.
-fn pack(v: [f32; 3]) -> f32 {
+pub(crate) fn pack(v: [f32; 3]) -> f32 {
     let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u32;
     (byte(v[0]) | byte(v[1]) << 8 | byte(v[2]) << 16) as f32
 }
 
-fn unpack(v: f32) -> [f32; 3] {
+pub(crate) fn unpack(v: f32) -> [f32; 3] {
     let w = v as u32;
     [w & 255, (w >> 8) & 255, w >> 16].map(|b| b as f32 / 255.0)
 }
 
 impl Shape {
     /// The class for the texture at `path` in place of the one worn before; the mask stays the
-    /// shape's own. `stats`: the texture's texels, asked only of a metal.
-    pub fn wear(&mut self, path: &str, stats: impl FnOnce() -> Option<crate::texture::TexelStats>) {
+    /// shape's own. `stats`: the texture's texels.
+    pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
-        self.luminance = if self.class.measured() { stats().map_or(1.0, |s| s.luminance) } else { 1.0 };
+        self.luminance = stats.filter(|_| self.class.measured()).map_or(1.0, |s| s.luminance);
+        self.albedo = stats.filter(|_| !self.glows).map_or(bevy::math::Vec4::ZERO, |s| crate::surface_albedo::correction(path, self.class, &s));
     }
 
     /// The look the shaders read: matte, smooth, reflectance | metal low, high, edge | the mask's
@@ -237,7 +242,9 @@ impl Shape {
         }
         let (matte, smooth) = (matte.clamp(0.04, 0.98), smooth.clamp(0.04, 0.98));
         let gain = if luminance > 0.0 { (luminance / self.luminance.max(1e-3)).clamp(1.0, MOST_GAIN) } else { 1.0 };
-        let f0 = if self.class.pales() { f0 * (self.luminance / PALEST.0).clamp(PALEST.1, 1.0) } else { f0 };
+        // As the picture is seen, its correction with it.
+        let seen = if self.albedo.w > 0.0 { self.luminance * self.albedo.truncate().dot(bevy::math::Vec3::new(0.2126, 0.7152, 0.0722)) } else { self.luminance };
+        let f0 = if self.class.pales() { f0 * (seen / PALEST.0).clamp(PALEST.1, 1.0) } else { f0 };
         let Mask { mean, spread } = self.mask;
         let weight = smoothstep(0.008, 0.03, spread);
         let head = self.class as u32 as f32 / 255.0;
@@ -361,7 +368,7 @@ fn last(text: &str, table: &[(&str, Class)]) -> Option<Class> {
 }
 
 /// `text` without the words that only contain one of the tables' words.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     let mut out = text.to_string();
     for (from, to) in TRAPS {
         if out.contains(from) {
@@ -443,7 +450,7 @@ mod tests {
     }
 
     fn shape(class: Class, mask: Mask) -> Shape {
-        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07 }
+        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, glows: false, albedo: bevy::math::Vec4::ZERO }
     }
 
     #[test]
