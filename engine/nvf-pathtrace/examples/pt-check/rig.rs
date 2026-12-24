@@ -235,6 +235,16 @@ impl Run<'_> {
         self.accumulated = 0;
     }
 
+    /// Denoised frames ahead of a check with nothing moving, for the light cache to fill, as a game's
+    /// has before its picture is judged: from empty it takes some hundred frames [observed].
+    pub fn settle(&mut self, scene: &mut Scene, camera: Camera, way: Way) {
+        self.held = Some(0.0);
+        for _ in 0..600 {
+            self.frame(scene, camera, [0.0; 2], way, Light::Denoised);
+        }
+        self.held = None;
+    }
+
     /// Another run of random numbers.
     pub fn seed(&mut self, frame: u32) {
         self.frame = frame;

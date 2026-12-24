@@ -316,6 +316,8 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
     let mut run = Run::new(rig, size);
     let moved = |c: Camera, way: V3, turn: V3, t: f32| Camera { eye: along(c.eye, way, t), to: along(c.to, turn, t), ..c };
     let still = [0.0; 3];
+    // The light cache brings the light of all further bounces, so the converged picture has them too.
+    let whole = Way { bounces: 10, ..GAME };
     // (name, scene, camera, the eye's way a frame, what it looks at's, allowed error)
     let cases = [
         ("box-still", cornell(still), BOX, still, still, 0.004),
@@ -332,20 +334,21 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
         const FRAMES: u32 = 64;
         run.restart();
+        run.settle(&mut scene, camera, CACHED);
         run.seed(0);
         for i in 0..FRAMES {
-            run.frame(&mut scene, moved(camera, way, turn, i as f32), [0.0; 2], GAME, Light::Denoised);
+            run.frame(&mut scene, moved(camera, way, turn, i as f32), [0.0; 2], CACHED, Light::Denoised);
         }
         let picture = run.picture(&run.main);
         checks.sound(name, &run);
         let end = moved(camera, way, turn, (FRAMES - 1) as f32);
         run.seed(FRAMES - 1);
         run.restart();
-        run.frame(&mut scene, end, [0.0; 2], GAME, Light::Raw);
+        run.frame(&mut scene, end, [0.0; 2], CACHED, Light::Raw);
         let raw = run.picture(&run.main);
         // The converged picture of the same instant.
         run.restart();
-        let truth = run.mean_at(&mut scene, end, GAME, 2048, (FRAMES - 1) as f32);
+        let truth = run.mean_at(&mut scene, end, whole, 2048, (FRAMES - 1) as f32);
         let error = picture.error(&truth);
         picture.write(&format!("{name}-denoised.ppm"));
         truth.write(&format!("{name}-truth.ppm"));
@@ -357,12 +360,13 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
         for (what, jittered) in [("without jitter", false), ("with jitter", true)] {
             run.restart();
+            run.settle(&mut scene, camera, CACHED);
             let jitter = |i| if jittered { halton(i) } else { [0.0; 2] };
             for i in 0..96 {
-                run.frame(&mut scene, camera, jitter(i), GAME, Light::Denoised);
+                run.frame(&mut scene, camera, jitter(i), CACHED, Light::Denoised);
             }
             let first = run.picture(&run.main);
-            run.frame(&mut scene, camera, jitter(96), GAME, Light::Denoised);
+            run.frame(&mut scene, camera, jitter(96), CACHED, Light::Denoised);
             let change = run.picture(&run.main).error(&first).sqrt();
             // What the converged picture itself does between the same two frames, its own noise taken
             // off: under jitter a pixel on an edge shows one surface, then the other.
@@ -370,7 +374,7 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
                 let converged = |run: &mut Run, scene: &mut Scene, i: u32| {
                     run.restart();
                     for _ in 0..384 {
-                        run.frame(scene, camera, jitter(i), GAME, Light::Mean);
+                        run.frame(scene, camera, jitter(i), whole, Light::Mean);
                     }
                     run.picture(&run.main)
                 };
@@ -393,11 +397,12 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
                     Picture { size, texels: sum }
                 };
                 run.restart();
+                run.settle(&mut scene, camera, CACHED);
                 for i in 0..96 {
-                    run.frame(&mut scene, camera, jitter(i), GAME, Light::Denoised);
+                    run.frame(&mut scene, camera, jitter(i), CACHED, Light::Denoised);
                 }
-                let ours = round(&mut run, &mut scene, GAME, Light::Denoised, 32);
-                let truth = round(&mut run, &mut scene, GAME, Light::Raw, 512);
+                let ours = round(&mut run, &mut scene, CACHED, Light::Denoised, 32);
+                let truth = round(&mut run, &mut scene, whole, Light::Raw, 512);
                 ours.write(&format!("{name}-jittered-denoised.ppm"));
                 truth.write(&format!("{name}-jittered-truth.ppm"));
                 let error = ours.error(&truth);

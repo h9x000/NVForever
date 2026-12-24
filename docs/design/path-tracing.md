@@ -42,7 +42,9 @@ Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the su
   scene's surfaces, in cells of 10 units near the eye and larger with the distance, one for each of six facings.
   One pixel in 25 a frame feeds it. A path ends at its first bounce where the cell there is known, which brings the
   light of all further bounces and takes about a quarter to a half off the trace [observed: strip, Prospector Saloon
-  and McCarran terminal, 2026-12-24]. It is 0.7 to 3.7 % too dark against ten bounces (`pt-check cached`).
+  and McCarran terminal, 2026-12-24]. Once filled, the picture is
+  within 1 % of the brightness the same sampling has with ten bounces, still and in motion (`pt-check denoised`), and
+  0.7 to 3.7 % darker than plain paths of ten bounces (`pt-check cached`) [observed].
   The reference does without it.
 
 ## The air
@@ -175,7 +177,8 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 - What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
-- The light cache takes a second or two to follow a light that changes [design].
+- The light cache starts empty after loading: in a closed box the picture is 6 % too dark after 64 frames and
+  right after 600 [observed: pt-check]. It lags a light that changes in the same way [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.
