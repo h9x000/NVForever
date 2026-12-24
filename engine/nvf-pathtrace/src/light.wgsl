@@ -42,6 +42,20 @@ fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
     return lamp.light * falloff * pt_lamp_cone(lamp, to * inverseSqrt(max(d2, 1e-6)));
 }
 
+// The sun's or the moon's light at `at` through the clouds' map, as the raster's receivers take it
+// (nvforever sun_visibility_lookup.wesl `nvf_cloud_image_transmittance`, term by term).
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> {
+    let plane = pt_cloud.plane;
+    let to = normalize(pt_info.sun_to);
+    if plane.y <= 0.0 || to.y <= plane.z || at.y >= plane.x {
+        return pt_info.sun_light;
+    }
+    let hit = at.xz + to.xz * ((plane.x - at.y) / to.y);
+    let open = textureSampleLevel(pt_cloud_map, pt_cloud_sampler, hit * pt_cloud.uv.xy + pt_cloud.uv.zw, 0.0).r;
+    let k = saturate(1.0 - plane.y * (1.0 - open));
+    return pt_info.sun_light * mix(1.0, k, smoothstep(plane.z, plane.w, to.y));
+}
+
 // The interiors' ambient toward `dir`: the raster's indoor cube is ambient x (0.68 + 0.38 t), t the
 // smooth step of the height (nvforever physical_ibl.rs `eval_sky_with_boost`), and
 // pt_info.ambient is its mean over the sphere, x 0.87.

@@ -38,6 +38,7 @@ pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 32;
 pub const LAMP_WORDS: usize = 16;
 pub const FRAME_WORDS: usize = 84;
+pub const CLOUD_WORDS: usize = 8;
 
 /// `PtInfo`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -198,6 +199,27 @@ impl Lamp {
 
 /// `Lamp::flags`: its light falls off by the distance's square (light.wgsl `pt_lamp_natural`).
 pub const LAMP_NATURAL: u32 = 1;
+/// `Lamp::flags`: it flickers, moves or has just been lit.
+pub const LAMP_QUICK: u32 = 2;
+
+/// `PtCloud`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cloud {
+    pub uv_scale: [f32; 2],
+    pub uv_offset: [f32; 2],
+    pub height: f32,
+    /// 0: no shade, and the map is not read.
+    pub strength: f32,
+    pub begins: f32,
+    pub whole: f32,
+}
+
+impl Cloud {
+    pub fn words(&self) -> [u32; CLOUD_WORDS] {
+        let ([sx, sy], [ox, oy]) = (self.uv_scale, self.uv_offset);
+        [sx, sy, ox, oy, self.height, self.strength, self.begins, self.whole].map(f32::to_bits)
+    }
+}
 
 /// Little-endian bytes of words, as every buffer here is written.
 pub fn bytes(words: &[u32]) -> Vec<u8> {
@@ -238,6 +260,7 @@ mod tests {
             ("PtMaterial", MATERIAL_WORDS),
             ("PtLamp", LAMP_WORDS),
             ("PtFrame", FRAME_WORDS),
+            ("PtCloud", CLOUD_WORDS),
         ] {
             assert_eq!(words_of(name), words, "{name}");
         }

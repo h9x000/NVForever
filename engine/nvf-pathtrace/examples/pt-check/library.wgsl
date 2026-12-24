@@ -87,6 +87,10 @@ fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
     return lamp.light * (w * w * 0.22 / (u + 0.09));
 }
 
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> {
+    return pt_info.sun_light;
+}
+
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_info.ambient;

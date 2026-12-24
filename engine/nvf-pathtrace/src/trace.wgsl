@@ -150,7 +150,7 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
             if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
-                let light = pt_info.sun_light * 2.0 / (1.0 + pt_info.sun_cos);
+                let light = pt_sun_light(v.position) * 2.0 / (1.0 + pt_info.sun_cos);
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;

@@ -11,6 +11,7 @@ mod gpu;
 mod rig;
 mod scene;
 
+use nvf_pathtrace::fog::Medium;
 use nvf_pathtrace::layout::{INFO_SKY, Info, MASK_FIXTURE, Material};
 use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
@@ -315,12 +316,108 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// The air of the checks; air.wgsl has the same numbers.
+const AIR: Medium = Medium {
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, drift: [0.0; 3],
+    share: 0.08, quick_share: 0.25, candidates: 12,
+};
+
+/// A black room with a post before its lamp, and one the sun falls into through a slot in the roof: what
+/// is seen is the light in the air alone.
+fn dark_room(slot: bool) -> Plan {
+    let black = || Material { reflectance: 0.0, ..paint([0.0; 3], 1.0) };
+    let mut shell = Shape::default()
+        .cuboid([-420.0, -20.0, -420.0], [420.0, 0.0, 420.0])
+        .cuboid([-420.0, 0.0, -420.0], [-400.0, 300.0, 420.0])
+        .cuboid([400.0, 0.0, -420.0], [420.0, 300.0, 420.0])
+        .cuboid([-420.0, 0.0, -420.0], [420.0, 300.0, -400.0])
+        .cuboid([-420.0, 0.0, 400.0], [420.0, 300.0, 420.0])
+        .cuboid([-420.0, 300.0, -420.0], [if slot { -40.0 } else { 420.0 }, 320.0, 420.0]);
+    if slot {
+        shell = shell.cuboid([40.0, 300.0, -420.0], [420.0, 320.0, 420.0]);
+    }
+    let mut objects = vec![object(shell, black())];
+    let mut lamps = Vec::new();
+    let mut info = Info { flags: INFO_SKY, ..Info::default() };
+    if slot {
+        info = Info { sun_to: scene::normalize([0.35, 1.0, 0.1]), sun_cos: 1.0, sun_light: [6.0, 5.5, 4.5], ..info };
+    } else {
+        objects.push(object(Shape::default().cuboid([-75.0, 0.0, -115.0], [-45.0, 300.0, -85.0]), black()));
+        objects.push(object(Shape::default().quad([390.0, 100.0, -100.0], [0.0, 0.0, 200.0], [0.0, 100.0, 0.0]), Material { emissive: [1.5, 0.4, 0.3], ..black() }));
+        lamps.push(lamp([0.0, 180.0, -100.0], [6.0, 5.0, 3.5], 900.0, 0.1));
+        // Another room's, behind the wall: none of it may come through.
+        lamps.push(lamp([-450.0, 150.0, 0.0], [0.0, 0.0, 40.0], 900.0, 0.1));
+    }
+    Plan { objects, lamps, info, sky: [[0.0; 3]; 6] }
+}
+
+/// `p` where `plain` has something.
+fn masked(p: &Picture, plain: &Picture) -> Picture {
+    Picture { size: p.size, texels: p.texels.iter().zip(&plain.texels).map(|(t, b)| if b[3] > 0.0 { *t } else { [0.0; 4] }).collect() }
+}
+
+/// The light in the air against the plain one: still, walking, and once its lamp is out.
+fn air(rig: &Rig, checks: &mut Checks) {
+    let camera = Camera { eye: [0.0, 130.0, 380.0], to: [0.0, 140.0, -100.0], fov: 1.2 };
+    let way = Way { bounces: 0, ..GAME };
+    let mut run = Run::new(rig, [640, 360]);
+    for (name, slot) in [("lamp behind a post", false), ("sun through a slot", true)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &dark_room(slot));
+        run.medium = Some((AIR, vec![], false));
+        let plain = run.plain_air(&mut scene, camera, 400);
+        plain.write(&format!("air-{slot}-plain.ppm"));
+        run.restart();
+        let mut last: Option<Picture> = None;
+        for i in 0..96 {
+            run.frame(&mut scene, camera, halton(i), way, Light::Raw);
+            if i == 94 {
+                last = Some(run.picture(&run.main));
+            }
+        }
+        let still = run.picture(&run.main);
+        still.write(&format!("air-{slot}.ppm"));
+        checks.near(&format!("air, {name}"), masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
+        let error = masked(&still, &plain).error(&plain);
+        checks.say(error < 0.02, format!("air, {name}: relative squared error {error:.5} (0.02 allowed)"));
+        if let Some(last) = last {
+            let change = masked(&still, &plain).error(&masked(&last, &plain)).sqrt();
+            checks.say(change < 0.02, format!("air, {name}: changes by {:.2} % from frame to frame (2 % allowed)", change * 100.0));
+        }
+        if !slot {
+            let blue = |p: &Picture| p.texels.iter().map(|t| f64::from(t[2])).sum::<f64>() / p.texels.iter().map(|t| f64::from(t[0])).sum::<f64>();
+            let (ours, theirs) = (blue(&masked(&still, &plain)), blue(&plain));
+            checks.near("air: the colour, with a blue lamp behind the wall", ours, theirs, 0.05);
+        }
+        // Walking: this instant's picture against the plain one from there.
+        run.restart();
+        let there = |i: u32| Camera { eye: along(camera.eye, [1.5, 0.0, -1.5], i as f32), to: along(camera.to, [1.5, 0.0, -1.5], i as f32), ..camera };
+        for i in 0..64 {
+            run.frame(&mut scene, there(i), halton(i), way, Light::Raw);
+        }
+        let walked = run.picture(&run.main);
+        walked.write(&format!("air-{slot}-walk.ppm"));
+        let walked_plain = run.plain_air(&mut scene, there(63), 400);
+        walked_plain.write(&format!("air-{slot}-walk-plain.ppm"));
+        let error = masked(&walked, &walked_plain).error(&walked_plain);
+        checks.say(error < 0.03, format!("air, {name}, walking: relative squared error {error:.5} (0.03 allowed)"));
+        // Its light gone: what the average still holds 15 frames on.
+        let mut dark = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &Plan { lamps: vec![], info: Info { flags: INFO_SKY, ..Info::default() }, ..dark_room(slot) });
+        run.restart();
+        for i in 0..79 {
+            run.frame(if i < 64 { &mut scene } else { &mut dark }, camera, halton(i), way, Light::Raw);
+        }
+        let left = masked(&run.picture(&run.main), &plain).mean(|_, _| true) / masked(&still, &plain).mean(|_, _| true);
+        checks.say(left < 0.35, format!("air, {name}: {:.0} % of the light is left 15 frames after it went (35 % allowed)", left * 100.0));
+    }
+}
+
 fn times(rig: &Rig) {
     for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("yard", yard(), YARD)] {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
-        for size in [[1920, 1080], [2560, 1440]] {
+        for size in [[1920, 1080], [2560, 1440], [3840, 2160]] {
             let mut run = Run::new(rig, size);
-            let mut all: Vec<[f64; 3]> = Vec::new();
+            run.medium = Some((AIR, vec![], false));
+            let mut all: Vec<[f64; 4]> = Vec::new();
             for i in 0..40 {
                 run.frame(&mut scene, camera, halton(i), GAME, Light::Denoised);
                 if i >= 10 {
@@ -366,6 +463,9 @@ fn main() {
     }
     if wants("denoised") {
         denoised(&rig, &mut checks);
+    }
+    if wants("air") {
+        air(&rig, &mut checks);
     }
     if wants("times") {
         times(&rig);
