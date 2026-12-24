@@ -46,6 +46,23 @@ Which shapes: water, and what is blended by alpha and stands on its own (`nvf-as
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
+## What aims the rays
+
+Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the surfaces and the air [design]:
+
+- **The lamps in reach**: two boxes of 32 x 16 x 32 cells about the eye, 128 and 512 units a cell, hold a bit
+  for each lamp whose range touches the cell (`lamp_grid.wgsl`). A surface tries up to 16 of its cell's.
+- **The glowing triangles** (`emitters.wgsl`): of neon tubes, windows and screens no placed lamp stands for, up
+  to 262,144, weighed by area, glow and nearness, 4,096 points are drawn. A surface tries some beside its
+  lamps and sends a ray to one source, the first surface to two (`source.wgsl`). A path's own ray may meet the same
+  triangle; the two share its light by their densities, so none counts twice.
+- **The light cache** (`cache.wgsl`, `cache_gather.wgsl`, `cache_resolve.wgsl`): the light that arrives at the
+  scene's surfaces, in cells of 10 units near the eye and larger with the distance, one for each of six facings.
+  One pixel in 25 a frame feeds it. A path ends at its first bounce where the cell there is known, which brings the
+  light of all further bounces and takes about a quarter to a half off the trace [observed: strip, Prospector Saloon
+  and McCarran terminal, 2026-12-24]. It is 0.7 to 3.7 % too dark against ten bounces (`pt-check cached`).
+  The reference does without it.
+
 ## The air
 
 Dust and mist between the eye and the surfaces, lit by the traced scene (`nvf-pathtrace/src/fog.wgsl`,
@@ -185,6 +202,8 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
   `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
+- A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
+- The light cache takes a second or two to follow a light that changes [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.
@@ -199,11 +218,12 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare.
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
-  `traced-instance`).
+  `traced-instance`, `light-cache`: magenta where no cell is known).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+  `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,

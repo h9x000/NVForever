@@ -15,7 +15,7 @@ use bevy::render::{
 };
 use nvf_pathtrace::denoise::History;
 use nvf_pathtrace::layout::{bytes, FRAME_REFERENCE, FRAME_RESET, FRAME_WORDS};
-use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WHITE_NOISE, VIEWS};
+use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_CACHE, FRAME_FRESH, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WHITE_NOISE, VIEWS};
 
 use super::scene::{SceneBindings, SceneOrigin};
 use super::trace::Kernels;
@@ -103,6 +103,8 @@ pub(super) struct Work {
     pub(super) sums: Option<Sums>,
     /// Frames in [`Work::sums`] with this one.
     accumulated: u32,
+    /// The loading and the swap of worlds behind the place whose light the cache holds.
+    cache_of: Option<(u32, u32)>,
     /// The frame whose light is in `raw`, in the denoiser's result, in the reference's.
     pub(super) raw_of: Option<u32>,
     pub(super) denoised_of: Option<u32>,
@@ -312,6 +314,11 @@ fn prepare(
         .iter()
         .filter(|(on, _)| *on)
         .fold(0, |flags, (_, flag)| flags | flag);
+    if traced && !aids.reference && super::settings::tuned("cache", 1.0) > 0.0 {
+        let place = Some((camera.loading_generation, camera.swap_generation));
+        frame.flags |= FRAME_CACHE | if work.cache_of == place { 0 } else { FRAME_FRESH };
+        work.cache_of = place;
+    }
     if aids.reference {
         frame.bounces = REFERENCE_BOUNCES;
         frame.candidates = REFERENCE_CANDIDATES;

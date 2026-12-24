@@ -1,0 +1,74 @@
+// THE LIGHT CACHE [design]: the light that arrives at the scene's surfaces, remembered in the world's space,
+// so that a path may end at its first bounce and yet bring what came over all further ones. After
+// contract.wgsl, common.wgsl and aim.wgsl; for the air too.
+//
+// A cell is a cube of the world, larger with the distance to the eye, and one of the six ways a surface can
+// mostly face, found by a hash of the two (J. Pantaleoni, "Online path-space filtering by hashing", 2020;
+// P. Gautron, "Real-time ray-traced ambient occlusion of complex scenes using spatial hashing", 2020). It
+// holds the light that arrives over pi, WITHOUT the surface's colour or glow, so textures stay sharp: its
+// reader multiplies by its own. cache_gather.wgsl finds that light, cache_resolve.wgsl keeps the mean.
+
+const PT_CACHE_CELLS: u32 = 1048576u;    // a power of two
+const PT_CACHE_WINDOW: u32 = 8u;         // places in a row a cell may lie at
+const PT_CACHE_EDGE: f32 = 10.0;         // a cell's in game units, as far as PT_CACHE_NEAR; then it doubles
+const PT_CACHE_NEAR: f32 = 512.0;        // with the distance
+const PT_CACHE_LEAST: u32 = 16u;         // samples before a cell is believed
+// A frame's samples (cache_gather.wgsl): words a cell, the sums' unit, the brightest one counted.
+const PT_CACHE_WORDS: u32 = 5u;
+const PT_CACHE_UNIT: f32 = 4096.0;
+const PT_CACHE_MOST: f32 = 64.0;
+
+struct PtCached {
+    key: u32,                            // 0: free
+    rg: u32, b_idle: u32,                // the light as halves; frames without a sample in the high half
+    samples: u32,
+}
+
+@group(3) @binding(4) var<storage, read> pt_cache: array<PtCached>;
+
+fn pt_cache_edge(at: vec3<f32>) -> f32 {
+    return PT_CACHE_EDGE * exp2(clamp(floor(log2(max(distance(at, pt_frame.eye) / PT_CACHE_NEAR, 1.0))), 0.0, 12.0));
+}
+
+// Where a cell's window starts, and its key.
+fn pt_cache_key(at: vec3<f32>, normal: vec3<f32>) -> vec2<u32> {
+    let edge = pt_cache_edge(at);
+    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((at + pt_info.origin) / edge)));
+    let size = abs(normal);
+    var way = select(2u, 1u, size.y >= size.z);
+    way = select(way, 0u, size.x >= size.y && size.x >= size.z);
+    let last = 2u * way + u32(normal[way] < 0.0) + 8u * u32(edge / PT_CACHE_EDGE);
+    let place = pt_hash(cell.x + pt_hash(cell.y + pt_hash(cell.z + pt_hash(last))));
+    let key = pt_hash(cell.z ^ pt_hash(cell.x ^ pt_hash(cell.y ^ pt_hash(last ^ 0x9e3779b9u))));
+    return vec2(place & (PT_CACHE_CELLS - 1u), max(key, 1u));
+}
+
+fn pt_cache_find(k: vec2<u32>) -> u32 {
+    // All of the window, always: a cell that is freed must not hide the ones behind it.
+    for (var i = 0u; i < PT_CACHE_WINDOW; i++) {
+        let slot = (k.x + i) & (PT_CACHE_CELLS - 1u);
+        if pt_cache[slot].key == k.y {
+            return slot;
+        }
+    }
+    return PT_NONE;
+}
+
+// The light arriving at a surface over pi; w 0: not known.
+fn pt_cache_light(at: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    if (pt_frame.flags & (PT_FRAME_CACHE | PT_FRAME_FRESH)) != PT_FRAME_CACHE {
+        return vec4(0.0);
+    }
+    let slot = pt_cache_find(pt_cache_key(at, normal));
+    if slot == PT_NONE || pt_cache[slot].samples < PT_CACHE_LEAST {
+        return vec4(0.0);
+    }
+    return vec4(unpack2x16float(pt_cache[slot].rg), unpack2x16float(pt_cache[slot].b_idle & 0xffffu).x, 1.0);
+}
+
+// The same from a place up to half a cell off along the surface: the cells' edges become noise.
+fn pt_cache_light_near(at: vec3<f32>, normal: vec3<f32>, u: vec2<f32>) -> vec4<f32> {
+    let side = normalize(select(cross(normal, vec3(0.0, 1.0, 0.0)), vec3(1.0, 0.0, 0.0), abs(normal.y) > 0.99));
+    let off = (u - 0.5) * pt_cache_edge(at);
+    return pt_cache_light(at + side * off.x + cross(normal, side) * off.y, normal);
+}

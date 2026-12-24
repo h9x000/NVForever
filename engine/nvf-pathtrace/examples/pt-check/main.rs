@@ -13,7 +13,7 @@ mod scene;
 
 use nvf_pathtrace::fog::Medium;
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
-use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
+use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
 
@@ -459,6 +459,23 @@ fn clear_of_glow(plain: &Picture) -> Picture {
     Picture { size: plain.size, texels: texels.collect() }
 }
 
+/// How blotchy `p` is: the root mean square and the largest of its blocks' (16 pixels) difference from
+/// `plain`, over the picture's mean. Blocks `plain` has a hole in are left out.
+fn blotches(p: &Picture, plain: &Picture) -> (f64, f64) {
+    let [w, h] = plain.size.map(|v| v as usize);
+    let level = |t: &[f32; 4]| f64::from(t[0] + t[1] + t[2]) / 3.0;
+    let mut off = Vec::new();
+    for (by, bx) in (0..h / 16).flat_map(|y| (0..w / 16).map(move |x| (y, x))) {
+        let cells: Vec<usize> = (0..256).map(|i| (by * 16 + i / 16) * w + bx * 16 + i % 16).collect();
+        if cells.iter().all(|c| plain.texels[*c][3] > 0.0) {
+            off.push(cells.iter().map(|c| level(&p.texels[*c]) - level(&plain.texels[*c])).sum::<f64>() / 256.0);
+        }
+    }
+    let mean = plain.mean(|_, _| true);
+    let square = off.iter().map(|d| d * d).sum::<f64>() / off.len() as f64;
+    (square.sqrt() / mean, off.iter().fold(0.0, |m: f64, d| m.max(d.abs())) / mean)
+}
+
 /// The light in the air against the plain one: still, walking, and once its lamp is out.
 fn air(rig: &Rig, checks: &mut Checks) {
     let camera = Camera { eye: [0.0, 130.0, 380.0], to: [0.0, 140.0, -100.0], fov: 1.2 };
@@ -527,19 +544,70 @@ fn air(rig: &Rig, checks: &mut Checks) {
     let still = run.picture(&run.main);
     still.write("air-neon.ppm");
     plain.write("air-neon-plain.ppm");
+    // How uneven it is ten frames after a reset and later, and what it was when a ray had to find the
+    // tubes by chance.
+    for (name, list, frames, most) in [("3 frames after a reset", true, 3, f64::MAX), ("10 frames after a reset", true, 10, 0.15), ("settled", true, 64, 0.15), ("settled, the tubes not listed", false, 64, f64::MAX)] {
+        scene.list = list;
+        run.restart();
+        for i in 0..frames {
+            run.frame(&mut scene, NEON, halton(i), way, Light::Raw);
+        }
+        let (usual, largest) = blotches(&masked(&run.picture(&run.main), &plain), &plain);
+        checks.say(usual < most, format!("air, neon, {name}: blotches of {:.1} % of the light, the largest {:.0} %", usual * 100.0, largest * 100.0));
+    }
     checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
+/// The light cache against the plain integrator with bounces to spare, and what it does for one frame.
+fn cached(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    let lit = vec![lamp([-150.0, 200.0, 100.0], [0.4, 0.35, 0.3], 500.0, 5.0)];
+    for (name, plan, camera) in [("box", cornell([0.0; 3]), BOX), ("yard", yard(), YARD), ("neon", neon(lit), NEON), ("hall", hall(), HALL)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        let truth = run.brute(&mut scene, camera, 10, 3000);
+        let held = |run: &mut Run, picture: Picture| {
+            let mut out = run.without_glow(&picture);
+            for (t, b) in out.texels.iter_mut().zip(&truth.texels) {
+                if b[3] == 0.0 {
+                    *t = [0.0; 4];
+                }
+            }
+            out
+        };
+        let mean = mean_of(&mut run, &mut scene, camera, CACHED, 3000);
+        let mean = held(&mut run, mean);
+        mean.write(&format!("{name}-cached.ppm"));
+        truth.write(&format!("{name}-all-bounces.ppm"));
+        checks.near(&format!("{name}, with the light cache, against 10 bounces"), mean.mean(|_, _| true), truth.mean(|_, _| true), 0.04);
+        let error = mean.coarse().error(&truth.coarse());
+        checks.say(error < 0.01, format!("{name}, with the light cache: relative squared error of blocks of 8 x 8 pixels {error:.5} (0.01 allowed)"));
+        // One frame, the cache as it stands, and the same without.
+        run.frame(&mut scene, camera, [0.0; 2], CACHED, Light::Raw);
+        let with = run.picture(&run.main);
+        run.frame(&mut scene, camera, [0.0; 2], Way { flags: 0, ..CACHED }, Light::Raw);
+        let without = run.picture(&run.main);
+        let (with, without) = (held(&mut run, with), held(&mut run, without));
+        println!("pt-check: {name}: one raw frame's relative squared error {:.3} with the cache, {:.3} without", with.error(&truth), without.error(&truth));
+    }
+}
+
 fn times(rig: &Rig) {
+    for way in [GAME, CACHED] {
+        println!("pt-check: {} the light cache", if way.flags == 0 { "without" } else { "with" });
+        times_of(rig, way);
+    }
+}
+
+fn times_of(rig: &Rig, way: Way) {
     for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("neon", neon(vec![]), NEON), ("yard", yard(), YARD)] {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
         for size in [[1920, 1080], [2560, 1440], [3840, 2160]] {
             let mut run = Run::new(rig, size);
             run.medium = Some((AIR, vec![], false));
             let mut all: Vec<[f64; 4]> = Vec::new();
-            for i in 0..40 {
-                run.frame(&mut scene, camera, halton(i), GAME, Light::Denoised);
-                if i >= 10 {
+            for i in 0..80 {
+                run.frame(&mut scene, camera, halton(i), way, Light::Denoised);
+                if i >= 40 {
                     all.push(run.times());
                 }
             }
@@ -586,6 +654,9 @@ fn main() {
     if wants("glowing") {
         glowing(&rig, &mut checks);
         mixed(&rig, &mut checks);
+    }
+    if wants("cached") {
+        cached(&rig, &mut checks);
     }
     if wants("denoised") {
         denoised(&rig, &mut checks);

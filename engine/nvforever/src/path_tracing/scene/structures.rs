@@ -944,7 +944,8 @@ impl Scene {
                 },
                 _ => (None, Affine3A::IDENTITY),
             };
-            let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS;
+            // `glow-list=0` leaves them to the paths' own rays, to compare.
+            let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS && crate::path_tracing::settings::tuned("glow-list", 1.0) > 0.0;
             let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
             let emitter = made.filter(|m| shape.is_some() && glows(flags) && m.moved.is_none() && m.standing().is_some());
             self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
@@ -1043,7 +1044,9 @@ impl Scene {
 
     /// The glowing shapes, for the tracer: as [`Scene::prepare`] placed them.
     pub(super) fn emitters(&mut self, given: &Given<'_>, eye: Vec3) -> &Listed {
-        self.emitters.flush(given.device, given.queue, (eye - self.origin).to_array())
+        let listed = self.emitters.flush(given.device, given.queue, (eye - self.origin).to_array());
+        debug!("path tracing: {} glowing shapes of {} triangles listed", listed.instances, listed.triangles);
+        listed
     }
 
     /// The jobs' rows, before their encoder is submitted.

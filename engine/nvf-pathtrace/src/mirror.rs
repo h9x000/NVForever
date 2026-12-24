@@ -128,7 +128,7 @@ mod tests {
             let text = &text[text[from..].find('{').expect("its body") + from..];
             text[..text.find("\n}").expect("its end")].to_string()
         };
-        let trace = include_str!("trace.wgsl").replace("\r\n", "\n");
+        let trace = include_str!("path.wgsl").replace("\r\n", "\n");
         assert_eq!(body(&MIRROR.replace("\r\n", "\n"), "pt_mirror_lift"), body(&trace, "pt_lift"));
     }
 
