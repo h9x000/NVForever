@@ -19,7 +19,7 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
 // Path tracing: the water lit and mirrored by traced rays (nvf-pathtrace mirror.wgsl).
-@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_lit, pt_mirror_seen, pt_mirror_water_roughness};
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_lit, pt_mirror_seen, pt_mirror_tame, pt_mirror_water_roughness};
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
 @if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
@@ -277,6 +277,45 @@ const REFLECTION_SAMPLE_DISTANCE: f32 = 500.0;
 
 // Water's reflectance as Bevy counts it: 0.16 of its square is 0.02 head on [documented: index 1.33].
 @if(NVF_TRACED_MIRROR) const WATER_REFLECTANCE: f32 = 0.354;
+// Path tracing [design]: waves finer than a pixel turn the mirrored ray by this much (radians), one
+// deviation: slopes of about 0.03. The noise texels a pixel covers where that begins and is whole.
+@if(NVF_TRACED_MIRROR) const FAR_SPREAD: f32 = 0.06;
+@if(NVF_TRACED_MIRROR) const FAR_TEXELS: vec2<f32> = vec2(1.0, 12.0);
+// How far behind the water the picture's surfaces must lie to stand for what no ray meets.
+@if(NVF_TRACED_MIRROR) const MIRROR_FAR_LAND: f32 = 12000.0;
+
+// How far a pixel's waves have sunk into its roughness: 0 near, 1 where the finest layer's are lost.
+// From the ground a pixel covers, not from the normals of its neighbours, which sparkle there.
+@if(NVF_TRACED_MIRROR) fn waves_lost(g: vec2<f32>) -> f32 {
+    let scale = max(water.layers[0].z, max(water.layers[1].z, water.layers[2].z)) * f32(textureDimensions(noise_texture).x);
+    let texels = scale * max(length(dpdx(g)), length(dpdy(g)));
+    return smoothstep(FAR_TEXELS.x, FAR_TEXELS.y, texels);
+}
+
+// The sky the picture shows toward `dir`, clouds and far landscape with it, over `without` where the
+// picture does not reach or something near stands there. Blurred along the height by `spread`.
+@if(NVF_TRACED_MIRROR) fn seen_sky(dir: vec3<f32>, spread: f32, without: vec3<f32>) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0; i < 3; i++) {
+        let up = max(dir.y + f32(i - 1) * spread, 1.0e-3);
+        let clip = view.unjittered_clip_from_world * vec4(dir.x, up, dir.z, 0.0);
+        var share = 0.0;
+        var shown = vec3(0.0);
+        @if(DEPTH_PREPASS) if clip.w > 1.0e-4 {
+            let uv = ndc_to_uv(clip.xy / clip.w);
+            let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+            if edge > 0.0 {
+                let d = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + uv * view.main_pass_viewport.zw, 0.0, 1.0), 0u);
+                if d <= view.clip_from_view[3][2] / MIRROR_FAR_LAND {
+                    share = smoothstep(0.0, 0.2, edge);
+                    shown = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(uv), 0.0).rgb;
+                }
+            }
+        }
+        sum += mix(without, shown, share);
+    }
+    return sum / 3.0;
+}
 
 // Refraction: the scene behind the surface is sampled this far (in screen UV per unit of
 // view-space normal tilt) from the pixel, growing to that over this much water
@@ -695,9 +734,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     s += shot.xy;
     // Game-space normal (-sx, -sy, 1) in Bevy space.
     var N = normalize(vec3(-s.x, 1.0, s.y));
+    @if(NVF_TRACED_MIRROR) let nvf_lost = select(0.0, waves_lost(g), pt_mirror_on());
+    @if(NVF_TRACED_MIRROR) N = normalize(vec3(N.x, N.y * (1.0 + 4.0 * nvf_lost), N.z));
     // [design] Soften unresolved wave slopes before they steer Fresnel,
     // mirror, SSR and refraction. Keep coherent waves intact at any depth.
-    let variance = select(0.0, reflection_variance(N), above);
+    @if(!NVF_TRACED_MIRROR) let variance = select(0.0, reflection_variance(N), above);
+    @if(NVF_TRACED_MIRROR) let variance = select(0.0, mix(reflection_variance(N), FAR_SPREAD * FAR_SPREAD, nvf_lost), above);
     N = normalize(vec3(N.x, N.y * sqrt(1.0 + 128.0 * variance), N.z));
     var up = vec3(0.0, 1.0, 0.0);
     if !above {
@@ -846,7 +888,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if !hidden {
             let light = pt_mirror_lit(pos, select(pbr.N, N, above), pbr.N, select(pbr.N, V, above), pbr.material.base_color.rgb, pt_mirror_water_roughness(water.surface.z, variance), WATER_REFLECTANCE, dist);
             diffuse = light.diffuse * pbr.material.base_color.rgb;
-            nvf_glints = select(vec3(0.0), light.specular, above);
+            nvf_glints = select(vec3(0.0), pt_mirror_tame(light.specular, sqrt(variance)), above);
         }
     } else {
         diffuse = pbr_functions::apply_pbr_lighting(pbr).rgb;
@@ -972,6 +1014,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         pbr_seen.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
                         pbr_seen.world_position = vec4(view.world_position.xyz + nvf_mirror_ray * seen.distance, 1.0);
                         light = pbr_functions::main_pass_post_lighting_processing(pbr_seen, vec4(light, 1.0)).rgb;
+                    } else {
+                        light = pt_mirror_tame(seen_sky(nvf_mirror_ray, nvf_mirror_spread, light), 1.0);
                     }
                     reflected += light / f32(nvf_mirror_rays);
                 }
