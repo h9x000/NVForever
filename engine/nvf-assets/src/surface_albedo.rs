@@ -74,12 +74,19 @@ const PICTURES: &[&str] = &[
     "magazine", "book", "decal", "blood", "stain", "light", "lamp", "bulb", "sky", "water",
 ];
 
-fn range(path: &str, class: Class) -> Option<Range> {
+/// Whether the texture at `path` shows something rather than being a surface.
+pub(crate) fn is_picture(path: &str) -> bool {
     let path = path.to_ascii_lowercase().replace('/', "\\");
     let file = path.rsplit('\\').next().unwrap_or(&path);
-    if PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood"))) {
+    PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood")))
+}
+
+fn range(path: &str, class: Class) -> Option<Range> {
+    if is_picture(path) {
         return None;
     }
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    let file = path.rsplit('\\').next().unwrap_or(&path);
     let own = |low, high, saturation| Some(Range { low, high, saturation, grey: false });
     match class {
         Class::Mineral => {

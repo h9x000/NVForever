@@ -253,6 +253,7 @@ impl Traced for crate::terrain::TerrainMaterial {
         }
         let mut out = standard(&self.base, Blended(None))?;
         out.row.kind = MATERIAL_TERRAIN;
+        out.row.spare[0] = x.traced_relief();
         out.extra = vec![NONE; TERRAIN_WORDS];
         let most = if x.tile > 0.0 { crate::terrain::FOLDED_LAYERS } else { crate::terrain::FOLDED_LAYERS_WITH_UV };
         out.extra[0] = x.count.min(most as u32);
@@ -417,7 +418,7 @@ mod tests {
     #[test]
     fn a_class_reaches_the_row_and_an_authored_set_wins() {
         use nvf_assets::surface_class::{Class, Mask, Role, Shape};
-        let class = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: true, env_mask: true, mask: Mask { mean: 0.3, spread: 0.1 }, class: Class::Chrome, luminance: 0.1, glows: false, albedo: Vec4::new(1.2, 1.1, 1.0, 77.0) };
+        let class = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: true, env_mask: true, mask: Mask { mean: 0.3, spread: 0.1 }, class: Class::Chrome, luminance: 0.1, glows: false, flat: None, picture: false, albedo: Vec4::new(1.2, 1.1, 1.0, 77.0) };
         let mut m = nif(StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.2, ..default() });
         (m.extension.look, m.extension.albedo) = (class.look().into(), class.albedo);
         m.extension.env_mask = Some(image(5));

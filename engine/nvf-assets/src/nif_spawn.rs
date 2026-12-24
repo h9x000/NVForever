@@ -1192,7 +1192,7 @@ pub(crate) fn collision_family(file: &NifFile, dec: &Decoded) -> Option<crate::s
 /// A shape's facts for the path tracer's classes (`crate::surface_class`), of the material just
 /// built for it; none for what is not lit.
 fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, textures: &impl TextureSource) -> Option<crate::surface_class::Shape> {
-    use crate::surface_class::{Class, Mask, Role, Shape};
+    use crate::surface_class::{flatness, Class, Mask, Role, Shape};
     if props.unlit || props.refraction.is_some() {
         return None;
     }
@@ -1236,6 +1236,10 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
         mask: mask.unwrap_or(Mask::default()),
         class: Class::Plain,
         luminance: 1.0,
+        // No normal map, or a flat one: the colour stands in for it.
+        flat: (material.base.depth_map.is_none() && !props.decal && !matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Premultiplied))
+            .then(|| props.textures.get(1).filter(|_| material.base.normal_map_texture.is_some()).and_then(|path| textures.texel_stats(path)).map_or(1.0, |s| flatness(s.red.spread))),
+        picture: false,
         glows: props.textures.get(2).is_some_and(|glow| !glow.is_empty()),
         albedo: Vec4::ZERO,
     };

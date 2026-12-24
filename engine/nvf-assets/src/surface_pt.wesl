@@ -109,6 +109,51 @@ fn nvf_pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
     return min(mix(vec3<f32>(l), colour, read.y) * lift * fix.xyz, max(colour, vec3<f32>(0.9)));
 }
 
+// The relief a class adds: x its strength, 0 to 2; y how much of it the colour gives, as the normal
+// map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
+fn nvf_pt_look_relief(look: vec4<f32>) -> vec2<f32> {
+    let flags = (u32(look.w) >> 8u) & 255u;
+    return vec2<f32>(f32((flags >> 1u) & 15u) * 2.0 / 15.0, f32(flags >> 5u) / 7.0);
+}
+
+// The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to
+// either side (`l`: u-, u+, v-, v+): dark is deep, by its share of the mean, so a picture's brightness
+// does not matter; broad shade makes next to no slope, and no edge is steeper than 0.45.
+fn nvf_pt_relief_slope(l: vec4<f32>, step: vec2<f32>) -> vec2<f32> {
+    let s = vec2<f32>(l.y - l.x, l.w - l.z) / (dot(l, vec4<f32>(0.25)) + 0.02) * 0.0012 / (2.0 * step);
+    return s / sqrt(1.0 + dot(s, s) / (0.45 * 0.45));
+}
+
+// The level at which a colour picture is read as heights, for the level `level` it is drawn at: no
+// finer than 1024 texels a repeat, so a sharper replacer gives the same relief and no noise.
+fn nvf_pt_relief_level(level: f32, size: vec2<f32>) -> f32 {
+    return max(max(level, 0.0), log2(max(size.x, size.y)) - 10.0);
+}
+
+// `n` with the relief: its own slopes against the smooth normal `smooth_n` deepened, and `slope` added
+// along the unit directions `u` and `v` in which the coordinates grow.
+fn nvf_pt_relief_normal(n: vec3<f32>, smooth_n: vec3<f32>, u: vec3<f32>, v: vec3<f32>, slope: vec2<f32>, strength: f32) -> vec3<f32> {
+    let up = dot(n, smooth_n);
+    return normalize(smooth_n * max(up, 0.1) + (n - smooth_n * up) * (1.0 + 0.5 * strength) - u * slope.x - v * slope.y);
+}
+
+// The directions on the surface in which `uv` grows, from the pixel's own differences; 0 where they
+// say nothing. Call it outside any branch.
+fn nvf_pt_uv_directions(frag_coord: vec4<f32>, uv: vec2<f32>, n: vec3<f32>) -> mat2x3<f32> {
+    let p = parallax_camera_relative_position(frag_coord);
+    let scale = 1e3 / max(length(p), 1e-3);
+    let px = dpdx(p) * scale;
+    let py = dpdy(p) * scale;
+    let ux = dpdx(uv);
+    let uy = dpdy(uv);
+    let across = cross(py, n);
+    let along = cross(n, px);
+    let turn = sign(dot(px, across));
+    let u = (across * ux.x + along * uy.x) * turn;
+    let v = (across * ux.y + along * uy.y) * turn;
+    return mat2x3<f32>(u * inverseSqrt(max(dot(u, u), 1e-20)), v * inverseSqrt(max(dot(v, v), 1e-20)));
+}
+
 // The four targets for the surface `in`, as the lighting call would have taken it. `face`: the
 // geometric normal (`nvf_pt_face`; a leaf's vertex normal). `kept`: the share of the surface not
 // painted over by a colour already in the picture.

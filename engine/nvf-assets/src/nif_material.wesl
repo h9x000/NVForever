@@ -106,6 +106,7 @@ import bevy_pbr::{
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
 @if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_albedo, nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE && VERTEX_UVS_A) import nvf_assets::surface_pt::{nvf_pt_look_relief, nvf_pt_relief_level, nvf_pt_relief_normal, nvf_pt_relief_slope, nvf_pt_uv_directions};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
@@ -1355,10 +1356,32 @@ fn nif_fragment(
     // the pixel as they do. An authored set keeps its own numbers.
     @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) var nvf_pt_gain = 1.0;
     @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) {
+        @if(VERTEX_UVS_A) let nvf_pt_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+        // The class's relief (material.wgsl does the same for a ray), before the normals' variation.
+        @if(VERTEX_UVS_A) {
+            let nvf_pt_axes = nvf_pt_uv_directions(in.position, nvf_pt_uv, pbr_input.world_normal);
+            let nvf_pt_size = vec2<f32>(base_color_size(in.instance_index));
+            let nvf_pt_across = max(length(dpdx(nvf_pt_uv) * nvf_pt_size), length(dpdy(nvf_pt_uv) * nvf_pt_size));
+            let nvf_pt_deep = nvf_pt_look_relief(surface.pipboy_b);
+            if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 && nvf_pt_deep.x > 0.0 {
+                var nvf_pt_slope = vec2(0.0);
+                if nvf_pt_deep.y > 0.0 {
+                    let level = nvf_pt_relief_level(log2(max(nvf_pt_across, 1e-6)), nvf_pt_size);
+                    let step = exp2(level) / nvf_pt_size;
+                    let luma = vec3(0.2126, 0.7152, 0.0722);
+                    nvf_pt_slope = nvf_pt_deep.x * nvf_pt_deep.y * nvf_pt_relief_slope(vec4(
+                        dot(base_color_texel_level(in.instance_index, nvf_pt_uv - vec2(step.x, 0.0), level).rgb, luma),
+                        dot(base_color_texel_level(in.instance_index, nvf_pt_uv + vec2(step.x, 0.0), level).rgb, luma),
+                        dot(base_color_texel_level(in.instance_index, nvf_pt_uv - vec2(0.0, step.y), level).rgb, luma),
+                        dot(base_color_texel_level(in.instance_index, nvf_pt_uv + vec2(0.0, step.y), level).rgb, luma),
+                    ), step);
+                }
+                pbr_input.N = nvf_pt_relief_normal(pbr_input.N, normalize(pbr_input.world_normal), nvf_pt_axes[0], nvf_pt_axes[1], nvf_pt_slope, nvf_pt_deep.x);
+            }
+        }
         let nvf_pt_dndx = dpdx(pbr_input.N);
         let nvf_pt_dndy = dpdy(pbr_input.N);
         var nvf_pt_mask = 1.0;
-        @if(VERTEX_UVS_A) let nvf_pt_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
         @if(VERTEX_UVS_A) { nvf_pt_mask = normal_map_texel(in.instance_index, nvf_pt_uv).a; }
         @if(VERTEX_UVS_A && !NIF_SURFACE_BLEND) if nvf_pt_look_env_mask(surface.pipboy_b) {
             nvf_pt_mask = env_mask_texel(in.instance_index, nvf_pt_uv);

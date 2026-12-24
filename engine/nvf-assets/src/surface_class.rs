@@ -117,6 +117,16 @@ impl Class {
         self.row().luminance > 0.0 || self.pales()
     }
 
+    /// How much relief its surfaces take [design]: what is rough in itself, nothing smooth or soft.
+    fn relief(self) -> f32 {
+        match self {
+            Class::Mineral => 1.0,
+            Class::Wood => 0.8,
+            Class::RustyMetal => 0.4,
+            _ => 0.0,
+        }
+    }
+
     /// Whether the highlight weakens over a picture painted darker than the thing is ([`PALEST`]).
     /// Not where dark and glossy is the thing itself (varnish, glaze, gun metal, rubber, people).
     fn pales(self) -> bool {
@@ -176,8 +186,34 @@ pub struct Shape {
     pub luminance: f32,
     /// It has a glow map: its colours belong with its light.
     pub glows: bool,
+    /// How flat its normal map is, 1 for none; `None` where no relief may be added: it has heights of
+    /// its own, or is laid over another surface.
+    pub flat: Option<f32>,
+    /// The texture is a picture of something (a sign, a poster), not a surface.
+    pub picture: bool,
     /// The correction of the texture's colour ([`crate::surface_albedo::correction`]).
     pub albedo: bevy::math::Vec4,
+}
+
+/// How much relief path tracing adds to surfaces of the run, 0 to 2, as f32 bits; 0 until told.
+static RELIEF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Sets the relief of the run ([`relief`]), before materials are made.
+pub fn set_relief(share: f32) {
+    RELIEF.store(share.clamp(0.0, MOST_RELIEF).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The relief added to a full class, and to the landscape: 0 in a run without path tracing, 1 as
+/// designed.
+pub fn relief() -> f32 {
+    f32::from_bits(RELIEF.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+const MOST_RELIEF: f32 = 2.0;
+
+/// [`Shape::flat`] of a normal map whose red channel is spread by `spread` (0.5 is a full slope).
+pub fn flatness(spread: f32) -> f32 {
+    1.0 - smoothstep(0.03, 0.10, spread)
 }
 
 /// [`Shape::look`]'s flag (the second byte of its last float): the mask is the environment map's.
@@ -214,6 +250,7 @@ impl Shape {
     /// shape's own. `stats`: the texture's texels.
     pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
+        self.picture = crate::surface_albedo::is_picture(path);
         self.luminance = stats.filter(|_| self.class.measured()).map_or(1.0, |s| s.luminance);
         self.albedo = stats.filter(|_| !self.glows).map_or(bevy::math::Vec4::ZERO, |s| crate::surface_albedo::correction(path, self.class, &s));
     }
@@ -251,7 +288,12 @@ impl Shape {
         let Mask { mean, spread } = self.mask;
         let weight = smoothstep(0.008, 0.03, spread);
         let head = self.class as u32 as f32 / 255.0;
-        let flags = if self.env_mask { LOOK_ENV_MASK } else { 0 } as f32 / 255.0;
+        // Bits 1 to 4 the relief's strength over MOST_RELIEF, 5 to 7 how much of it the colour gives.
+        let relief = match self.flat {
+            Some(flat) if !self.picture && self.role != Role::Distant => ((self.class.relief() * relief() / MOST_RELIEF * 15.0).round() as u32) << 1 | ((flat * 7.0).round() as u32) << 5,
+            _ => 0,
+        };
+        let flags = (if self.env_mask { LOOK_ENV_MASK } else { 0 } | if relief & 30 == 0 { 0 } else { relief }) as f32 / 255.0;
         [
             pack([matte, smooth, (f0 / 0.16f32).sqrt()]),
             pack([low, high, edge]),
@@ -270,6 +312,27 @@ pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
     let metallic = metal[0] + (metal[1] - metal[0]) * smoothstep(metal[2], 1.0, h);
     [surface[0] + (surface[1] - surface[0]) * h, surface[2], metallic, 1.0 + (MOST_GAIN - 1.0) * last[2]]
 }
+
+/// The CPU mirror of the shaders' rule (`pt_look_relief`): the relief's strength, 0 to 2, and the share
+/// of it that the colour gives.
+pub fn read_relief(look: [f32; 4]) -> [f32; 2] {
+    let flags = look[3] as u32 >> 8 & 255;
+    [(flags >> 1 & 15) as f32 * MOST_RELIEF / 15.0, (flags >> 5) as f32 / 7.0]
+}
+
+/// The CPU mirror of the shaders' rule (`pt_relief_slope`): the slopes along u and v of a colour
+/// picture read as heights, from its luminance `step` to either side (u-, u+, v-, v+).
+pub fn relief_slope(l: [f32; 4], step: [f32; 2]) -> [f32; 2] {
+    let mean = l.iter().sum::<f32>() / 4.0 + 0.02;
+    let s = [(l[1] - l[0]) / mean * RELIEF_HEIGHT / (2.0 * step[0]), (l[3] - l[2]) / mean * RELIEF_HEIGHT / (2.0 * step[1])];
+    let held = (1.0 + (s[0] * s[0] + s[1] * s[1]) / (RELIEF_SLOPE * RELIEF_SLOPE)).sqrt();
+    s.map(|s| s / held)
+}
+
+/// The height, in repeats of the texture, between a dark texel and one brighter by the mean, and the
+/// steepest slope [design].
+pub const RELIEF_HEIGHT: f32 = 0.0012;
+pub const RELIEF_SLOPE: f32 = 0.45;
 
 /// Whether `look` reads the environment map's mask ([`LOOK_ENV_MASK`]).
 pub fn reads_env_mask(look: [f32; 4]) -> bool {
@@ -457,7 +520,56 @@ mod tests {
     }
 
     fn shape(class: Class, mask: Mask) -> Shape {
-        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, glows: false, albedo: bevy::math::Vec4::ZERO }
+        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, glows: false, flat: None, picture: false, albedo: bevy::math::Vec4::ZERO }
+    }
+
+    /// A picture of 256 by 256 that repeats, and its slopes by the shaders' rule.
+    fn slopes(at: impl Fn(f32, f32) -> f32) -> Vec<[f32; 2]> {
+        const N: i32 = 256;
+        let texel = |x: i32, y: i32| at(x.rem_euclid(N) as f32 / N as f32, y.rem_euclid(N) as f32 / N as f32);
+        let step = 1.0 / N as f32;
+        (0..N * N).map(|i| (i % N, i / N)).map(|(x, y)| relief_slope([texel(x - 1, y), texel(x + 1, y), texel(x, y - 1), texel(x, y + 1)], [step; 2])).collect()
+    }
+
+    #[test]
+    fn a_picture_read_as_heights() {
+        use std::f32::consts::TAU;
+        let steepest = |s: &[[f32; 2]]| s.iter().map(|s| s[0].hypot(s[1])).fold(0.0, f32::max);
+        assert_eq!(steepest(&slopes(|_, _| 0.3)), 0.0, "flat in, flat out");
+        // Shade painted over the whole tile, five times darker at its deepest: no pit.
+        let shade = slopes(|u, _| 0.2 + 0.133 * (TAU * u).cos());
+        assert!(steepest(&shade) < 0.02, "{}", steepest(&shade));
+        // A crack two texels wide is a slope down into it and one up again.
+        let crack = slopes(|u, _| if (0.4985..0.5045).contains(&u) { 0.03 } else { 0.2 });
+        let row = &crack[..256];
+        assert!(row[127][0] < -0.1 && row[130][0] > 0.1, "{:?}", &row[125..133]);
+        // Neither a replacer's brightness nor any contrast matters past its share and the steepest.
+        let (dark, bright) = (relief_slope([0.1, 0.2, 0.1, 0.1], [1e-3; 2]), relief_slope([0.4, 0.8, 0.4, 0.4], [1e-3; 2]));
+        assert!((dark[0] - bright[0]).abs() < 0.04 && relief_slope([0.0, 9.0, 0.0, 9.0], [1e-4; 2])[0] < RELIEF_SLOPE);
+        // A tile's slopes add up to nothing along each line: its ends meet at one height.
+        let wavy = slopes(|u, v| 0.3 + 0.004 * (TAU * 3.0 * u).sin() * (TAU * 2.0 * v).cos());
+        for line in wavy.chunks(256) {
+            assert!(line.iter().map(|s| s[0]).sum::<f32>().abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn relief_goes_to_what_is_rough_and_has_no_heights() {
+        let of = |class, flat, picture| read_relief(Shape { flat, picture, ..shape(class, Mask { mean: 0.3, spread: 0.1 }) }.look());
+        assert_eq!(of(Class::Mineral, Some(1.0), false), [0.0, 0.0], "none unless the run asks");
+        set_relief(1.0);
+        let stone = of(Class::Mineral, Some(1.0), false);
+        assert!((stone[0] - 1.0).abs() < 0.07 && stone[1] == 1.0, "{stone:?}");
+        assert!(of(Class::Wood, Some(0.0), false)[0] > 0.7 && of(Class::Wood, Some(0.0), false)[1] == 0.0);
+        for class in [Class::Metal, Class::PaintedMetal, Class::Glass, Class::Cloth, Class::Skin, Class::Hair, Class::Foliage, Class::Paper, Class::Plain, Class::Tile] {
+            assert_eq!(of(class, Some(1.0), false), [0.0, 0.0], "{class:?}");
+        }
+        assert_eq!((of(Class::Mineral, None, false), of(Class::Mineral, Some(1.0), true)), ([0.0; 2], [0.0; 2]), "its own heights; a picture");
+        // It leaves the environment mask's flag and the other numbers alone.
+        let env = Shape { flat: Some(1.0), env_mask: true, ..shape(Class::Mineral, Mask { mean: 0.3, spread: 0.1 }) }.look();
+        assert!(reads_env_mask(env) && !reads_env_mask(without_env_mask(env)) && read_relief(without_env_mask(env)) == read_relief(env));
+        set_relief(0.0);
+        assert_eq!((flatness(0.0), flatness(0.2)), (1.0, 0.0));
     }
 
     #[test]

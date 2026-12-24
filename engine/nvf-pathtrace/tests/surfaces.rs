@@ -214,7 +214,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
         // 10: a class's texture corrected: factors 1.5, 1.2 and 1.1, a mean of 0.25, saturation 0.8, contrast 0.8.
         Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: FIX, base: [0.2, 0.1, 0.05, 1.0], ..plain },
-        // 11: an authored set on a shape that still names a class: the set wins.
+        // 11: relief of strength 1.07 from an even colour and a tilted normal map.
+        Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (8 << 1 | 7 << 5) << 8) as f32], ..plain },
+        // 12: an authored set on a shape that still names a class: the set wins.
         Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
@@ -246,6 +248,10 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     // Tangent +x stays, z up is the scene's y; the left-handed bitangent -y is the scene's +z.
     near(rgb(c.out[1]), [n[0] / l, n[2] / l, n[1] / l], "the normal map");
+    let gain = 1.0 + 0.5 * 16.0 / 15.0;
+    let (x, y, z) = (n[0] * gain, n[1] * gain, n[2]);
+    let m = (x * x + y * y + z * z).sqrt();
+    near(rgb(cases[11].out[1]), [x / m, z / m, y / m], "relief: the map's slopes deepened, none from an even colour");
     let mask = 51.0f32 / 255.0;
     near([c.out[1][3], c.out[2][3], 0.0], [0.4, 0.5 * mask * 0.5, 0.0], "the mask scales the reflectance");
     for (case, mask) in [(8, mask), (9, 204.0 / 255.0)] {
@@ -260,7 +266,7 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let part = 204.0 / 255.0;
     let lift = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(part - 1.0).clamp(0.6, 1.6);
     near(rgb(cases[10].out[0]), std::array::from_fn(|i| (l + (before[i] - l) * part) * lift * FIX[i]), "a texture's correction");
-    near([cases[11].out[1][3], cases[11].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
+    near([cases[12].out[1][3], cases[12].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
     near(rgb(cases[3].out[3]), times([2.0, 2.0 * 128.0 / 255.0, 0.0], tint), "emission");

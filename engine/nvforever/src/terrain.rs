@@ -493,6 +493,12 @@ impl TerrainLayers {
         if self.holds_heights() { PARALLAX_SCALE } else { 0.0 }
     }
 
+    /// How much a path traced run deepens the normal maps (nvf_assets surface_class.rs `relief`): not
+    /// where the ground has heights; 0 in any other run.
+    pub fn traced_relief(&self) -> f32 {
+        if self.holds_heights() { 0.0 } else { nvf_assets::surface_class::relief() }
+    }
+
     /// Whether the material holds a height map the march can read (and a depth to march).
     pub fn holds_heights(&self) -> bool {
         self.marched_base_depth() > 0.0 || self.layer_depths().iter().any(|&d| d > 0.0)
@@ -517,7 +523,7 @@ impl TerrainLayers {
 /// stepped-over ridges; module notes, "Parallax"); at k = 1 every field is what it was
 /// without the row [design, #7342]. `tile.z` is the Terrain parallax contrast row's part
 /// ([`TerrainParallaxContrast::strength`], 0 at its default, so the uniform is then the one
-/// without that row too) [design, #7403].
+/// without that row too) [design, #7403]; `tile.w` [`TerrainLayers::traced_relief`].
 #[derive(Clone, Default, ShaderType)]
 pub struct TerrainLayersUniform {
     pub counts: UVec4,
@@ -766,7 +772,7 @@ impl From<&TerrainLayers> for TerrainLayersUniform {
         let d = l.layer_depths().map(|d| d * k);
         TerrainLayersUniform {
             counts: UVec4::new(l.count.min(most as u32), bits, u32::from(l.burn.is_some()), features),
-            tile: Vec4::new(l.tile.max(0.0), repeat, l.parallax_contrast.strength(), 0.0),
+            tile: Vec4::new(l.tile.max(0.0), repeat, l.parallax_contrast.strength(), l.traced_relief()),
             height: height_blend_params().uniform(),
             parallax,
             depths_low: Vec4::new(d[0], d[1], d[2], d[3]),

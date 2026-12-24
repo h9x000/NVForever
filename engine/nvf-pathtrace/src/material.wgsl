@@ -15,7 +15,7 @@ const PT_FLAG_AUTHORED: u32 = 512u;        // shaded from an authored set: spare
 const PT_FLAG_HOLES_INSIDE: u32 = 4096u;   // the holes test is turned round
 const PT_FLAG_EMISSIVE_ALONE: u32 = 8192u; // emission is not multiplied by the surface's colour
 
-// Of a NIF row: spare_0 an authored set's metal gain; look the class (`pt_look`);
+// Of the landscape's: spare_0 its relief (terrain.wesl). Of a NIF row: spare_0 an authored set's metal gain; look the class (`pt_look`);
 // spare_2: textures as slot + 1 (0: none) x FaceGen's offsets, y the holes, z the environment mask;
 // w the holes' threshold in 0..255.
 // Of a glTF row (extra not 0): four 2x3 matrices of the slots' own coordinates (pt_m_slot_uv).
@@ -245,6 +245,34 @@ fn pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
     return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * pt_look_bytes(look.w).z);
 }
 
+// As surface_pt.wesl's, word for word: the relief a class adds: x its strength, 0 to 2; y how much of it the colour gives, as the normal
+// map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
+fn pt_look_relief(look: vec4<f32>) -> vec2<f32> {
+    let flags = (u32(look.w) >> 8u) & 255u;
+    return vec2<f32>(f32((flags >> 1u) & 15u) * 2.0 / 15.0, f32(flags >> 5u) / 7.0);
+}
+
+// The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to
+// either side (`l`: u-, u+, v-, v+): dark is deep, by its share of the mean, so a picture's brightness
+// does not matter; broad shade makes next to no slope, and no edge is steeper than 0.45.
+fn pt_relief_slope(l: vec4<f32>, step: vec2<f32>) -> vec2<f32> {
+    let s = vec2<f32>(l.y - l.x, l.w - l.z) / (dot(l, vec4<f32>(0.25)) + 0.02) * 0.0012 / (2.0 * step);
+    return s / sqrt(1.0 + dot(s, s) / (0.45 * 0.45));
+}
+
+// The level at which a colour picture is read as heights, for the level `level` it is drawn at: no
+// finer than 1024 texels a repeat, so a sharper replacer gives the same relief and no noise.
+fn pt_relief_level(level: f32, size: vec2<f32>) -> f32 {
+    return max(max(level, 0.0), log2(max(size.x, size.y)) - 10.0);
+}
+
+// `n` with the relief: its own slopes against the smooth normal `smooth_n` deepened, and `slope` added
+// along the unit directions `u` and `v` in which the coordinates grow.
+fn pt_relief_normal(n: vec3<f32>, smooth_n: vec3<f32>, u: vec3<f32>, v: vec3<f32>, slope: vec2<f32>, strength: f32) -> vec3<f32> {
+    let up = dot(n, smooth_n);
+    return normalize(smooth_n * max(up, 0.1) + (n - smooth_n * up) * (1.0 + 0.5 * strength) - u * slope.x - v * slope.y);
+}
+
 // Whether that mask is the environment map's own, not the normal map's alpha.
 fn pt_look_env_mask(look: vec4<f32>) -> bool {
     return ((u32(look.w) >> 8u) & 1u) != 0u;
@@ -385,7 +413,7 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
         s.ns = n;
         if mapped {
             let q = ground.normal;
-            s.ns = q.x * t + q.y * b + q.z * n;
+            s.ns = pt_relief_normal(normalize(q.x * t + q.y * b + q.z * n), n, t, b, vec2<f32>(0.0), m.spare_0);
         }
         s.ns = normalize(s.ns);
         if dot(n, s.ng) < 0.0 {
@@ -441,6 +469,25 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
             }
             s.ns = normalize(q.x * t + q.y * b + q.z * n);
         }
+    }
+    // The class's relief, where the frame is there (nif_material.wesl).
+    let deep = pt_look_relief(m.look);
+    if mapped && m.look.w > 0.0 && deep.x > 0.0 && (m.flags & PT_FLAG_AUTHORED) == 0u {
+        var slope = vec2<f32>(0.0);
+        if deep.y > 0.0 && m.base_tex != PT_NONE {
+            let size = vec2<f32>(textureDimensions(pt_textures[m.base_tex], 0));
+            let level = pt_relief_level(footprint + 0.5 * log2(size.x * size.y), size);
+            let step = exp2(level) / size;
+            let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+            slope = deep.x * deep.y * pt_relief_slope(vec4<f32>(
+                dot(textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], uv - vec2<f32>(step.x, 0.0), level).rgb, luma),
+                dot(textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], uv + vec2<f32>(step.x, 0.0), level).rgb, luma),
+                dot(textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], uv - vec2<f32>(0.0, step.y), level).rgb, luma),
+                dot(textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], uv + vec2<f32>(0.0, step.y), level).rgb, luma),
+            ), step);
+        }
+        // A normal map with y flipped has its bitangent against v.
+        s.ns = pt_relief_normal(s.ns, n, t, -b, slope, deep.x);
     }
     if m.kind != PT_MATERIAL_FOLIAGE && dot(n, s.ng) < 0.0 {
         s.ns = -s.ns;
