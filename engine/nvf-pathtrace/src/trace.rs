@@ -7,6 +7,8 @@ use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureV
 
 /// common.wgsl: what every kernel of the integrator, the denoiser and the composite has.
 pub const COMMON: &str = include_str!("common.wgsl");
+/// `pt_lamp_open`: after the library.
+pub const LAMP_RAY: &str = include_str!("lamp_ray.wgsl");
 const TRACE: &str = include_str!("trace.wgsl");
 const REFERENCE: &str = include_str!("reference.wgsl");
 
@@ -84,7 +86,7 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, TRACE]);
+    parts.extend([COMMON, LAMP_RAY, TRACE]);
     kernel(&parts)
 }
 
