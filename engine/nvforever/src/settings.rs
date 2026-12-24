@@ -2135,6 +2135,8 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
+    // Path tracing (path_tracing/settings.rs): read once at the start, off in every preset.
+    crate::path_tracing::settings::add_row(app, GROUP_GRAPHICS);
     // The ray-traced lighting rows (#3009): read once at the start like Physical lighting, off in
     // every preset, greyed while the device refused their feature in this run (rt_settings.rs).
     crate::rt_settings::add_rows(app, GROUP_GRAPHICS);
@@ -2182,6 +2184,10 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let aid = w.get_resource::<crate::medium_air_demand::AirAid>().is_some_and(|a| a.0);
         #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
         let aid = false;
+        // The page's own rule stands before the shared ones, so path tracing's is asked here.
+        if let Some(why) = crate::path_tracing::settings::greys_shafts(w) {
+            return Some(why);
+        }
         shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
     });
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
@@ -4414,6 +4420,7 @@ dlss-model=Preset K
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
             (crate::surface_buffer::reflect::REACH_KEY, &[]),
+            (crate::path_tracing::settings::KEY, &["--graphics-only"]),
             (crate::rt_settings::BOUNCE_KEY, &["--graphics-only"]),
             (crate::rt_settings::OUTDOORS_KEY, &["--graphics-only"]),
             (crate::rt_settings::LOOK_KEY, &["--graphics-only"]),
@@ -4584,6 +4591,69 @@ dlss-model=Preset K
         let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
         assert_eq!(*again.world().resource::<AirStrengthSetting>(), AirStrengthSetting(0.5), "50 % at the next start");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Path tracing on, a save, and off again give the player's rows back: what it switches off is
+    /// never written into them, so never into the INI (path_tracing/settings.rs).
+    #[test]
+    fn path_tracing_never_reaches_the_ini() {
+        let dir = std::env::temp_dir().join(format!("nvf-path-tracing-rows-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let rows = [
+            ("ambient-occlusion", "Performance"),
+            ("ssgi", "1"),
+            ("light-shafts", "1"),
+            ("cloud-shadows", "1"),
+            ("terrain-shadows", "1"),
+            ("volumetric-light", "1"),
+            ("water-mirror", "1"),
+            ("physical-pbr", "0"),
+            ("subsurface-scattering", "1"),
+            ("authored-reflections", "Scene"),
+            ("screen-space-reflections", "1"),
+            ("rt-bounce-light", "1"),
+            ("rt-bounce-light-outdoors", "1"),
+            ("rt-bounce-look", "Softer"),
+            ("rt-lamp-shadows", "1"),
+        ];
+        let mut text = String::from("[Settings]\n");
+        for (key, value) in rows {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        let mut app = ini_app(&path, &text, UpscalerChoice::Off, GivenSwitches::default());
+        let before = *app.world().resource::<Graphics>();
+        let traced = row(&app, crate::path_tracing::settings::KEY);
+        let kept = |state: &str| {
+            let ini = std::fs::read_to_string(&path).unwrap();
+            for (key, value) in rows {
+                assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, key).as_deref(), Some(value), "{state}: {key}");
+            }
+            fnv_install::ini_get(&ini, nvf_play::settings::SECTION, crate::path_tracing::settings::KEY)
+        };
+        crate::path_tracing::test_as(false, || {
+            assert_eq!(nvf_play::settings::flip(app.world_mut(), traced), Some(true));
+            assert_eq!(kept("on").as_deref(), Some("1"));
+            // The rows it greys, and those it leaves.
+            let status = |key: &str| app.world().resource::<Settings>().disabled_status(app.world(), row(&app, key));
+            for key in ["ambient-occlusion", "ssgi", "light-shafts", "cloud-shadows", "terrain-shadows", "volumetric-light", "water-mirror", "authored-reflections", "screen-space-reflections", "rt-bounce-light", "rt-lamp-shadows"] {
+                assert!(status(key).is_some(), "{key} greyed");
+            }
+            assert_eq!(status("light-shafts"), Some("Not with Path tracing."));
+            assert_eq!(status("physical-pbr"), Some("On with Path tracing."));
+            for key in ["bloom", "glow", "eye-adaptation", "volumetric-clouds", "heat-haze", "water-reflections", "upscaler", "anti-aliasing"] {
+                assert_eq!(status(key), None, "{key} stays");
+            }
+            let sharpen = row(&app, "sharpen");
+            assert!(nvf_play::settings::flip(app.world_mut(), sharpen).is_some(), "another row changed, all rows saved");
+            assert!(nvf_play::settings::flip(app.world_mut(), sharpen).is_some());
+        });
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), traced), Some(false));
+        assert_eq!(kept("off again").as_deref(), Some("0"));
+        assert_eq!(*app.world().resource::<Graphics>(), before);
+        let again = ini_app(&path, &std::fs::read_to_string(&path).unwrap(), UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<Graphics>(), before, "and at the next start");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #4727 part B: the Cloud height row is a list of its four steps, Default first, kept in
@@ -4923,7 +4993,7 @@ dlss-model=Preset K
         assert_eq!(nvf_play::settings::note_over_budget(s.note), None);
         assert!(s.note.chars().count() <= 155, "two lines on the page: {} characters", s.note.chars().count());
         assert!(app.world().resource::<Settings>().applies_at_start(s.key), "read at the start");
-        assert_eq!(nvf_play::settings_layout::needs(s.key).iter().map(|r| r.parent).collect::<Vec<_>>(), [crate::graphics::AUTHORED_MATERIALS_KEY], "greyed without Authored materials");
+        assert_eq!(nvf_play::settings_layout::needs(s.key).iter().map(|r| r.parent).collect::<Vec<_>>(), [crate::graphics::AUTHORED_MATERIALS_KEY, crate::path_tracing::settings::KEY], "greyed without Authored materials, and with Path tracing");
         let list = app.world().resource::<Settings>().choices(i).expect("a list");
         assert_eq!((list.names)(app.world()), ["Off", "Sky and room", "Scene"]);
         assert_eq!((list.chosen)(app.world()), "Sky and room", "a vanilla start");
@@ -5743,7 +5813,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "path-tracing", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

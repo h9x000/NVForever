@@ -379,7 +379,7 @@ pub const SECTIONS: &[Section] = &[
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "no-interior-sun-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "cloud-height", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "cloud-height", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "path-tracing", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
     section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "texture-streaming", "anisotropic", "authored-materials", "authored-reflections", "screen-space-reflections", "screen-space-reflections-reach", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
@@ -1410,6 +1410,10 @@ pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
 /// every name but Pip-Boy (`flashlight-colour`).
 const FLASHLIGHT_COLOUR_NAMES: &[&str] = &["Warm white", "Cool white", "Amber", "Red", "Green", "Blue", "Custom"];
 
+/// Why a row path tracing replaces is greyed while the Path tracing row is on
+/// (docs/design/path-tracing.md "What goes off").
+pub const NOT_WITH_PATH_TRACING: &str = "Not with Path tracing.";
+
 /// Rows greyed unless a list row has one of the named choices: (the row, the list row, the
 /// choices by name, why) [design: the menu overhaul], as [`NEEDS`] for a row that needs a
 /// choice rather than a row switched on. The game's page
@@ -1447,6 +1451,33 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // both: under Physical lighting it sets the bounce's gain.
     ("rt-bounce-light-outdoors", "physical-pbr", &["Off"], "Not with Physical lighting yet."),
     ("rt-lamp-shadows", "physical-pbr", &["Off"], "Not with Physical lighting yet."),
+    // Path tracing lights the opaque picture itself: what stands for a light, a shadow, a bounce
+    // or a reflection there rests while it is on, each row's value kept, and Physical lighting is
+    // on with it whatever its row says (nvforever path_tracing/settings.rs `effective`).
+    ("physical-pbr", "path-tracing", &["Off"], "On with Path tracing."),
+    ("sun-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("shadow-filter", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("shadow-distance", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("fine-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("no-interior-sun-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("cloud-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("terrain-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("light-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("flashlight-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("ambient-occlusion", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("light-shafts", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("volumetric-light", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("volumetric-light-strength", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("subsurface-scattering", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("ssgi", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("rt-bounce-light", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("rt-bounce-light-outdoors", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("rt-bounce-look", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("rt-lamp-shadows", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("water-mirror", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("authored-reflections", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("screen-space-reflections", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
+    ("screen-space-reflections-reach", "path-tracing", &["Off"], NOT_WITH_PATH_TRACING),
     ("dialogue-speaker-side", "dialogue-theme-v1", &["Field Notes", "Retro Console", "Wrist Terminal"], "Available with Field Notes, Retro Console and Wrist Terminal."),
     ("dialogue-device-side-v1", "dialogue-theme-v1", &["Retro Console", "Wrist Terminal"], "Available with Retro Console and Wrist Terminal."),
     ("dialogue-background-opacity-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),

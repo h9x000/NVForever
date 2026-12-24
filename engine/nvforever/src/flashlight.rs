@@ -278,7 +278,8 @@ impl FlashlightLook {
         let rgb = if self.pipboy_colour { pipboy } else { self.rgb };
         Beam {
             kind: self.kind,
-            shadows: self.shadows,
+            // Traced while path tracing acts (path_tracing/settings.rs).
+            shadows: crate::path_tracing::settings::raster(self.shadows),
             colour: rgb.map(|c| f32::from(c) / 255.0),
             range: self.range.max(1.0),
             brightness: self.brightness.max(0.0),

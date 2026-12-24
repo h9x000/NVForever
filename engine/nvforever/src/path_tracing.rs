@@ -42,6 +42,35 @@ const ASKED: u8 = 2;
 const REFUSED: u8 = 3;
 static STATE: AtomicU8 = AtomicU8::new(UNSET);
 
+fn state() -> u8 {
+    #[cfg(test)]
+    if let Some(state) = TEST_STATE.with(std::cell::Cell::get) {
+        return state;
+    }
+    STATE.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_STATE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` as a run that asked for path tracing, refused by the device or not: on this thread
+/// alone, so the other tests see the process's own state (never set in the tests: off). A test's
+/// systems must then run on its thread (`World::run_system`), not through a schedule.
+#[cfg(test)]
+pub(crate) fn test_as<R>(refused: bool, f: impl FnOnce() -> R) -> R {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            TEST_STATE.with(|s| s.set(None));
+        }
+    }
+    let _back = Back;
+    TEST_STATE.with(|s| s.set(Some(if refused { REFUSED } else { ASKED })));
+    f()
+}
+
 /// Fix the run's choice (main.rs, before the renderer is made). Later calls change nothing.
 pub(crate) fn set(asked: bool) {
     let _ = STATE.compare_exchange(UNSET, if asked { ASKED } else { OFF }, Ordering::Relaxed, Ordering::Relaxed);
@@ -50,12 +79,12 @@ pub(crate) fn set(asked: bool) {
 /// Whether the run asked for path tracing at its start, refused since or not: what is fixed before
 /// the device is known (Physical lighting, the surface buffer's targets, the shader defs) goes by it.
 pub(crate) fn asked() -> bool {
-    matches!(STATE.load(Ordering::Relaxed), ASKED | REFUSED)
+    matches!(state(), ASKED | REFUSED)
 }
 
 /// Whether path tracing acts: asked for, and not refused by the device.
 pub(crate) fn on() -> bool {
-    STATE.load(Ordering::Relaxed) == ASKED
+    state() == ASKED
 }
 
 /// The device cannot (scene.rs, once, as the renderer is made): the raster lighting comes back.
@@ -106,6 +135,7 @@ impl Plugin for PathTracingPlugin {
                     .before(bevy::pbr::main_transmissive_pass_3d),
             );
         }
+        settings::build(app);
         scene::build(app);
         materials::build(app);
         lights::build(app);

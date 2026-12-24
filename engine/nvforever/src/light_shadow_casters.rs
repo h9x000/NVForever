@@ -229,7 +229,7 @@ fn caster_candidates(
     let shadowed_flashlight = flashlights
         .iter()
         .any(|(_, _, p, s)| p.is_some_and(|l| l.shadow_maps_enabled) || s.is_some_and(|l| l.shadow_maps_enabled));
-    let want_grid = (settings.choice != 0 || shadowed_flashlight) && grid_on();
+    let want_grid = (settings.drawn() != 0 || shadowed_flashlight) && grid_on();
     if !want_grid {
         // Off: no grid; switched on again it is built anew.
         *grid = None;
@@ -275,7 +275,7 @@ fn caster_candidates(
     // the slots (a few dozen), not by going over every entity with a place.
     let out = &mut *out;
     out.lights.clear();
-    if settings.choice != 0 {
+    if settings.drawn() != 0 {
         // (The far texture's lamps too: left out until 2026-11-25, they fell back to the search
         // of every caster on each draw.)
         for &e in hold.slots.keys().chain(hold.far_slots.keys()).chain(hold.spot_slots.keys()) {

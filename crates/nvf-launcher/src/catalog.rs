@@ -588,7 +588,7 @@ mod tests {
         });
         let w = Catalog::from_menu(&with_rules, env!("CARGO_PKG_VERSION")).unwrap();
         let at = |k: &str| w.rows.iter().find(|r| r.key == k).unwrap().clone();
-        assert_eq!(at("shadow-distance").needs.iter().map(|r| (r.parent.as_str(), r.why.as_str())).collect::<Vec<_>>(), [("sun-shadows", "Needs Sun Shadows.")]);
+        assert_eq!(at("shadow-distance").needs.iter().map(|r| (r.parent.as_str(), r.why.as_str())).collect::<Vec<_>>(), [("sun-shadows", "Needs Sun Shadows."), ("path-tracing", "Not with Path tracing.")]);
         assert_eq!(at("vats-slowdown").needs[0].why, "Nur klassisch.", "the file's words win");
         assert_eq!(at("hardcore").needs, vec![]);
         assert_eq!(at("shadow-distance").default, None, "no default in the file: not known");

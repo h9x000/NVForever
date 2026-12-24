@@ -1,4 +1,30 @@
-//! The row **Path tracing**, the run's choice of it, and what it switches off.
+//! The row **Path tracing**, the run's choice of it, and what it switches off
+//! (docs/design/path-tracing.md "What goes off") [design].
+//!
+//! - **The choice** ([`decide`]) is made once at the start, before the renderer: the command line's
+//!   (`--graphics-only path-tracing`), then the INI's row, as the ray-traced rows (rt_settings.rs);
+//!   the developer aid ([`AID`]) asks for it whatever they say.
+//! - **What is fixed at the start** goes by [`at_start`] in main.rs: Physical lighting on;
+//!   subsurface scattering, the ray-traced rows, the reflections on authored materials and the
+//!   screen-space reflections off.
+//! - **What is live** goes by [`effective`] where a [`Graphics`] field is read, by [`raster`] for
+//!   the shadow switches kept elsewhere (the sun's, the flashlight's, photo mode's lamps) and by
+//!   [`lamp_choice`] for the ALC shadows. All three ask [`super::on`] each time, so a refusal
+//!   ([`refused`]) gives the player's own choices back in the same run.
+//!
+//! **Nothing here is written into [`Graphics`]** or the other rows' states: the INI is saved from
+//! them, so the player's rows are as they were once path tracing is off again.
+
+use crate::graphics::Graphics;
+use crate::rt_settings::{answer, refused_note, refused_status, status_of, Answer, Feature, SWITCHES};
+use bevy::prelude::*;
+use nvf_play::settings::{add_setting, set_applies_at_start, set_disabled_status, set_note_now, GivenSwitches, Setting};
+use std::sync::OnceLock;
+
+/// The row's key (the known-crash rule refuses it too: nvf_settings_layout `known_crash::ROWS`).
+pub(crate) const KEY: &str = nvf_play::settings_layout::known_crash::ROWS[4];
+pub(crate) const LABEL: &str = "Path tracing";
+pub(crate) const NOTE: &str = "On: all light is traced: soft shadows, bounces, reflections. The lighting rows it replaces are off meanwhile. Needs ray tracing and a fast GPU. Takes effect at the next start. Not in the original.";
 
 /// The developer aid: `1` asks for path tracing whatever the row says (a build with the aids).
 pub(crate) const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING";
@@ -6,3 +32,212 @@ pub(crate) const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING";
 pub(crate) fn aid_asks() -> bool {
     crate::dev_aids::var(AID).is_some_and(|v| v.trim() == "1")
 }
+
+/// The run's choice by the row: the command line's value (`g`), then the INI's stored one, by the
+/// settings' own precedence (`rt_settings::decide`). `given`: the switches a `--play` run was given
+/// (`None`: no settings page, the INI is not read).
+pub(crate) fn decide(g: &Graphics, given: Option<&GivenSwitches>) -> bool {
+    decide_of(g.path_tracing, given, || crate::settings::stored_at_start(KEY))
+}
+
+fn decide_of(line: bool, given: Option<&GivenSwitches>, stored: impl FnOnce() -> Option<String>) -> bool {
+    let Some(given) = given else { return line };
+    nvf_play::settings::switch_after_ini(line, stored().and_then(|v| nvf_play::settings::parse_switch(&v)), given, SWITCHES)
+}
+
+/// A choice fixed at the start (main.rs): the row's, or `traced` where the run asked for path
+/// tracing. It goes by [`super::asked`]: the device's refusal comes after these are fixed, so they
+/// stay for the run.
+pub(crate) fn at_start<T>(row: T, traced: T) -> T {
+    at_start_of(super::asked(), row, traced)
+}
+
+fn at_start_of<T>(asked: bool, row: T, traced: T) -> T {
+    if asked { traced } else { row }
+}
+
+/// What the renderer uses for the rows in `g` now: `g` itself but for what path tracing replaces
+/// while it acts. Read it wherever a field of [`effective_of`]'s list decides what is drawn.
+pub(crate) fn effective(g: &Graphics) -> Graphics {
+    effective_of(g, super::on())
+}
+
+/// [`effective`] with path tracing acting or not (`on`). The start-time rows stand in the list for
+/// the log's words; main.rs fixes them ([`at_start`]).
+fn effective_of(g: &Graphics, on: bool) -> Graphics {
+    if !on {
+        // Its own row on while it does not act (until the next start, or refused): not named.
+        return Graphics { path_tracing: false, ..*g };
+    }
+    Graphics {
+        path_tracing: true,
+        // Live.
+        ambient_occlusion: false,
+        ssgi: false,
+        light_shafts: false,
+        cloud_shadows: false,
+        terrain_shadows: false,
+        volumetric_light: false,
+        water_mirror: false,
+        // At the start.
+        physical_pbr: true,
+        subsurface_scattering: false,
+        authored_reflections: false,
+        scene_reflections: false,
+        screen_space_reflections: false,
+        rt_bounce_light: false,
+        rt_bounce_outdoors: false,
+        rt_lamp_shadows: false,
+        ..*g
+    }
+}
+
+/// A switch of raster shadow maps kept outside [`Graphics`], as it acts now: off while path tracing
+/// traces the shadows.
+pub(crate) fn raster(on: bool) -> bool {
+    on && !super::on()
+}
+
+/// The ALC shadows row's choice as it acts now: Off (0) while path tracing acts.
+pub(crate) fn lamp_choice(choice: usize) -> usize {
+    if super::on() { 0 } else { choice }
+}
+
+/// Why the device refused path tracing in this run ([`refused`]).
+static REASON: OnceLock<String> = OnceLock::new();
+
+/// The device cannot trace paths (scene.rs, once, as the renderer is made), with why in a few plain
+/// words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
+/// are lifted ([`super::refuse`]). What the start fixed ([`at_start`]) stays for this run.
+pub(crate) fn refused(reason: String) {
+    if !super::on() {
+        return;
+    }
+    warn!("path tracing: refused: {reason}. The rows' own lighting draws instead; Physical lighting stays on and the reflections on authored materials stay off until the next start");
+    let _ = REASON.set(reason);
+    super::refuse();
+}
+
+/// The row's device answer: what was heard at the start for every ray-traced row (no ray queries,
+/// the known-crash rule: rt_settings.rs `hear_at_start`), else [`refused`]'s.
+fn answer_of(heard: Answer, refused: bool) -> Answer {
+    match heard {
+        Answer::Unknown | Answer::Admitted if refused => Answer::Short,
+        _ => heard,
+    }
+}
+
+fn answer_now() -> Answer {
+    answer_of(answer(Feature::Paths), REASON.get().is_some())
+}
+
+/// The note of the row while it is on and the device refused it: the rows it greys follow its
+/// stored value (nvf_settings_layout `NEEDS_CHOICE`), so it says how to get them back.
+pub(crate) const REFUSED_NOTE: &str = "{why}, so this does nothing. Turn it off to change the rows it greys; it cannot be turned on again.";
+
+/// The row's note now, in place of its own: the known-crash rule's as on the other ray-traced rows,
+/// [`REFUSED_NOTE`] while on and refused (with [`refused`]'s reason where it fits the notes'
+/// budget), else none.
+fn note_of(answer: Answer, reason: Option<&str>, on: bool) -> Option<String> {
+    if answer == Answer::KnownCrash {
+        return refused_note(answer, on);
+    }
+    let words = status_of(answer).filter(|_| on)?;
+    let note = |why: &str| fnv_util::words::trf(REFUSED_NOTE, &[("why", &why)]);
+    reason
+        .filter(|_| answer == Answer::Short)
+        .map(note)
+        .filter(|n| nvf_play::settings::note_over_budget(n).is_none())
+        .or_else(|| Some(note(&fnv_util::words::tr(words))))
+}
+
+fn row_on(w: &World) -> bool {
+    w.get_resource::<Graphics>().is_some_and(|g| g.path_tracing)
+}
+
+/// Whether the row Sun shafts is greyed for path tracing (settings.rs, whose own rule on that row
+/// stands before the shared ones), with the shared rule's words.
+pub(crate) fn greys_shafts(w: &World) -> Option<&'static str> {
+    row_on(w).then_some(nvf_play::settings_layout::NOT_WITH_PATH_TRACING)
+}
+
+/// The Anti-aliasing row's note while path tracing acts: of its choices only multisampling is
+/// replaced, so the row stays live.
+pub(crate) const AA_NOTE: &str = "Path tracing takes one sample a pixel, so the MSAA choices do nothing while it is on. FXAA, SMAA and TAA work.";
+
+/// The row, in the Graphics group (settings.rs), and its words while the device refused it.
+pub(crate) fn add_row(app: &mut App, group: &'static str) {
+    add_setting(
+        app,
+        Setting {
+            key: KEY,
+            group,
+            label: LABEL,
+            note: NOTE,
+            switches: SWITCHES,
+            get: |w| w.resource::<Graphics>().path_tracing,
+            set: |w, on| w.resource_mut::<Graphics>().path_tracing = on,
+            slider: None,
+        },
+    );
+    set_applies_at_start(app, KEY);
+    set_disabled_status(app, KEY, |w| refused_status(answer_now(), row_on(w)));
+    set_note_now(app, KEY, |w| note_of(answer_now(), REASON.get().map(String::as_str), row_on(w)));
+    set_note_now(app, "anti-aliasing", |_| super::on().then(|| fnv_util::words::tr(AA_NOTE).to_string()));
+}
+
+/// The start's line: on, and what the player had on that rests meanwhile (`off`).
+fn line(off: &[String]) -> String {
+    let off = if off.is_empty() { "nothing that was on".to_string() } else { off.join(", ") };
+    format!("path tracing: on (Physical lighting with it); switched off while it acts: {off}")
+}
+
+/// What `g` names in the log (`Graphics::describe`) that [`effective_of`] takes away.
+fn taken_away(g: &Graphics) -> Vec<String> {
+    let kept = effective_of(g, true).describe();
+    let kept: Vec<&str> = kept.split(", ").collect();
+    // "no ..." is a row off, not an effect; a player's own path tracing row is not taken away.
+    g.describe().split(", ").filter(|n| !kept.contains(n) && !n.starts_with("no ") && !n.starts_with("vanilla")).map(str::to_string).collect()
+}
+
+/// Whether the rows' readers must look again: path tracing was `was` and is `on` now. The first
+/// look counts as a change only where it is refused already.
+fn lifted(was: Option<bool>, on: bool) -> bool {
+    !on && was != Some(false)
+}
+
+/// Say the start's line once the rows are read, and at a refusal mark [`Graphics`] changed (its
+/// values untouched), so what follows it by change detection reads [`effective`] again.
+fn follow(
+    graphics: Option<ResMut<Graphics>>,
+    sky: Option<Res<crate::sky::SkyState>>,
+    lamps: Option<Res<crate::light_shadows::LightShadows>>,
+    msaa: Option<Res<crate::graphics::MsaaSetting>>,
+    mut was: Local<Option<bool>>,
+) {
+    let Some(mut graphics) = graphics else { return };
+    let on = super::on();
+    if lifted(*was, on) {
+        graphics.set_changed();
+    } else if on && was.is_none() {
+        let mut off = taken_away(&graphics);
+        let others = [
+            (graphics.water_mirror, "mirrored water"),
+            (graphics.authored_reflections, "reflections on authored materials"),
+            (sky.is_some_and(|s| s.shadows), "sun shadow maps"),
+            (lamps.is_some_and(|l| l.choice != 0), "ALC shadows"),
+            (graphics.screen_aa == crate::graphics::ScreenAa::Off && msaa.is_some_and(|m| m.0 != Msaa::Off), "multisampling"),
+        ];
+        off.extend(others.iter().filter(|(on, _)| *on).map(|(_, n)| (*n).to_string()));
+        info!("{}", line(&off));
+    }
+    *was = Some(on);
+}
+
+/// Only where the run asked for path tracing (`PathTracingPlugin`).
+pub(super) fn build(app: &mut App) {
+    app.add_systems(PreUpdate, follow);
+}
+
+#[cfg(test)]
+mod tests;

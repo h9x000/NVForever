@@ -43,7 +43,7 @@ use nvf_play::settings::{add_choice_list, add_setting, set_disabled_status, set_
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
-/// The rows' keys: the four the known-crash rule refuses, from the list the launcher reads
+/// The rows' keys: four of the five the known-crash rule refuses, from the list the launcher reads
 /// too (nvf_settings_layout `known_crash::ROWS`, #8367).
 pub(crate) const BOUNCE_KEY: &str = nvf_play::settings_layout::known_crash::ROWS[0];
 pub(crate) const OUTDOORS_KEY: &str = nvf_play::settings_layout::known_crash::ROWS[1];
@@ -527,16 +527,23 @@ pub(crate) enum Feature {
     Outdoors = 1,
     /// The RT effects' bindings (rt_shadows/render.rs).
     Effects = 2,
+    /// Path tracing's (path_tracing/settings.rs): the start's answer alone is heard here
+    /// ([`hear_at_start`]); the scene's own refusal is `path_tracing::settings::refused`'s.
+    Paths = 3,
 }
 
-static ANSWERS: [AtomicU8; 3] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
+impl Feature {
+    pub(crate) const ALL: [Feature; 4] = [Feature::Bounce, Feature::Outdoors, Feature::Effects, Feature::Paths];
+}
+
+static ANSWERS: [AtomicU8; 4] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
 
 /// Keep `feature`'s device answer for the run's page (nothing is written).
 pub(crate) fn heard(feature: Feature, answer: Answer) {
     ANSWERS[feature as usize].store(answer as u8, Ordering::Relaxed);
 }
 
-fn answer(feature: Feature) -> Answer {
+pub(crate) fn answer(feature: Feature) -> Answer {
     Answer::of(ANSWERS[feature as usize].load(Ordering::Relaxed))
 }
 
@@ -583,13 +590,13 @@ fn hear_at_start(rule: crate::rtgi_volume::DriverRule, rays: bool) -> Option<Str
     // (#8342), so a row off is greyed from the first start rather than after it is turned on and
     // the game started again.
     if !rays {
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::NoRayTracing);
         }
         return Some("ray-traced lighting: no ray queries on this device; the rows are greyed".to_string());
     }
     if known_crash_at_start(rule, rays) {
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::KnownCrash);
         }
         return Some("ray-traced lighting: off on this graphics driver for a known crash (AMD integrated graphics on Windows, issue #8069); the rows are greyed".to_string());
@@ -777,7 +784,7 @@ fn take_look(w: &mut World, text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::graphics::Preset;
 
@@ -814,7 +821,7 @@ mod tests {
     #[test]
     fn the_known_crash_rows_are_the_launchers() {
         use nvf_play::settings_layout::known_crash;
-        assert_eq!([BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY], known_crash::ROWS);
+        assert_eq!([BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY, crate::path_tracing::settings::KEY], known_crash::ROWS);
         assert_eq!(crate::rtgi_volume::KNOWN_CRASH_KEY, known_crash::KEY);
         // The rule's answer greys a row while it is off.
         assert!(refused_status(Answer::KnownCrash, false).is_some());
@@ -1056,7 +1063,7 @@ mod tests {
 
     /// Tests that set the run's device answers ([`heard`], kept for the process) or read rows they
     /// grey, one at a time.
-    static ANSWERS_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static ANSWERS_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A refused row greys only while it is off; while on it stays live with the reason in its
     /// note, so it can be turned off and then not on again.
@@ -1090,7 +1097,7 @@ mod tests {
         (g.rt_bounce_light, g.rt_bounce_outdoors, g.rt_bounce_look, g.rt_lamp_shadows) = (true, true, Look::Pronounced, true);
         app.insert_resource(g);
         add_rows(&mut app, "Graphics");
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::NoRayTracing);
         }
         let world = app.world_mut();
@@ -1118,7 +1125,7 @@ mod tests {
         world.resource_mut::<Graphics>().rt_bounce_light = true;
         assert_eq!(status(world, LOOK_KEY), Some("No ray tracing on this GPU"));
         assert!(!nvf_play::settings::pick(world, i, "Pronounced"), "not past Faithful again");
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
     }
@@ -1153,7 +1160,7 @@ mod tests {
         let children = [OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY];
 
         // Admitted: the bounce light off leaves the rest as stored (greyed by the shared rule).
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Admitted);
         }
         all_on(world);
@@ -1162,7 +1169,7 @@ mod tests {
         assert_eq!(stored(world), (false, true, Look::Pronounced, true), "admitted: nothing settled");
 
         // Refused by the rule, every row stored on: kept, live, the reason in each note.
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::KnownCrash);
         }
         all_on(world);
@@ -1204,7 +1211,7 @@ mod tests {
         for key in children {
             assert_eq!(status(world, key), Some(why), "{key}: greyed with the reason, not the shared rule's");
         }
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
     }
@@ -1256,16 +1263,16 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Graphics::preset(Preset::Vanilla));
         add_rows(&mut app, "Graphics");
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
         // No ray queries: what every feature's own check says, heard at the start (#8342).
         let line = hear_at_start(rule_of(AMD, IntegratedGpu, true, false, false, false), false).expect("the no-ray-queries line");
         assert!(line.contains("no ray queries") && line.contains("greyed"), "{line}");
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             assert_eq!(answer(f), Answer::NoRayTracing, "{f:?}: no ray queries, heard at the start");
         }
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
         let line = hear_at_start(rule_of(AMD, IntegratedGpu, true, false, false, false), true).expect("the refusal's line");
@@ -1279,12 +1286,12 @@ mod tests {
         }
         // The same start with the player's key set: nothing is heard, so the rows stay as not
         // asked, live and with their own notes, and the line says the key admitted the adapter.
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
         let line = hear_at_start(rule_of(AMD, IntegratedGpu, true, false, false, true), true).expect("the key's line");
         assert!(line.contains(key) && line.contains("not greyed"), "{line}");
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             assert_eq!(answer(f), Answer::Unknown, "{f:?}: nothing heard with the key set");
         }
         let settings = world.resource::<nvf_play::settings::Settings>();
@@ -1356,7 +1363,7 @@ mod tests {
         assert!(LAMP_SHADOWS_NOTE.contains("Actors do not cast them yet"));
         // The greying rules (nvf_settings_layout NEEDS, NEEDS_CHOICE) as the page reads them,
         // with no device answer in this run.
-        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+        for f in Feature::ALL {
             heard(f, Answer::Unknown);
         }
         let status = |app: &App, key: &str| {

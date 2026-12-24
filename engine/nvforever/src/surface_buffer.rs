@@ -250,12 +250,14 @@ impl Plugin for SurfaceBufferPlugin {
             }
         };
         let reflections = reflect::running();
-        if !asked_at_start(reflections, forced, shown.is_some()) {
+        // The path tracer reads it (path_tracing.rs): the buffer on for its whole run.
+        let traced = crate::path_tracing::asked();
+        if !traced && !asked_at_start(reflections, forced, shown.is_some()) {
             // Off: the line and nothing else.
             app.add_systems(Startup, || info!("{}", line(Decision::Off(Why::NoReader), None, 1, "")));
             return;
         }
-        let readers = readers(reflections, shown.is_some());
+        let readers = if traced { "the path tracer".to_string() } else { readers(reflections, shown.is_some()) };
         // The passes' shaders, loaded as `embedded://nvforever/<file>` (registered only where the
         // asset plugin is, as scope_view.rs does for minimal test apps).
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {

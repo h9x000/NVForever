@@ -250,9 +250,9 @@ fn shed_one(world: &mut World) -> Option<Shed> {
     use crate::graphics::{self, ScreenAa};
     use bevy::render::view::Msaa;
     let side = crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
-    let samples_drawn = world.get_resource::<graphics::Graphics>().is_some_and(|g| g.screen_aa == ScreenAa::Off) && !crate::upscaler::temporal_active(world);
+    let samples_drawn = world.get_resource::<graphics::Graphics>().is_some_and(|g| g.screen_aa == ScreenAa::Off) && !crate::upscaler::temporal_active(world) && !crate::path_tracing::on();
     let drawn = world.get_resource::<graphics::MsaaSetting>().map(|m| m.0).filter(|_| samples_drawn);
-    let lamps = world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice);
+    let lamps = world.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.drawn());
     let step = next_shed(side, lamps, drawn)?;
     match step {
         Shed::Shadows => graphics::set_shadow_resolution_choice(world, 0),

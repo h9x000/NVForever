@@ -3587,7 +3587,7 @@ pub fn setup_sky(
     // Spawned indoors with the No sun shadows indoors row on (a load into an interior), the
     // sun starts without maps or cascades rather than waiting for graphics.rs
     // `sun_shadow_quality` to take them off (#5246).
-    let casts = sky.shadows && !interior_sun_unshadowed(&sky);
+    let casts = crate::path_tracing::settings::raster(sky.shadows) && !interior_sun_unshadowed(&sky);
     let mut sun = commands.spawn((
         Name::new("Sun"),
         Sun,
@@ -4118,7 +4118,8 @@ pub fn set_shadows(world: &mut World, on: bool) {
     // A shadow distance of 0% (the menu overhaul) casts none, and indoors with the No sun
     // shadows indoors row on the sun (the cell's directional light) casts none either
     // (#5246, graphics.rs `SunShadows::at`): the row's change waits for the way out.
-    let on = casts_sun_shadows(on, distance.0) && !indoors;
+    // None while path tracing traces them (path_tracing/settings.rs), the row's value kept.
+    let on = casts_sun_shadows(crate::path_tracing::settings::raster(on), distance.0) && !indoors;
     let mut suns = world.query_filtered::<(Entity, &mut DirectionalLight), With<Sun>>();
     let lit: Vec<Entity> = suns
         .iter_mut(world)
