@@ -22,6 +22,9 @@ const MEDIUM_WORDS: usize = 28;
 const SHAFT_WORDS: usize = 24;
 /// `PtFog::flags`: nothing of the frame before is taken.
 const RESET: u32 = 1;
+/// `PtFog::flags`: fewer than [`NEW_FRAMES`] since then, so each cell takes several points.
+const NEW: u32 = 2;
+const NEW_FRAMES: u32 = 6;
 
 pub fn fog_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
@@ -69,7 +72,7 @@ pub struct Medium {
 }
 
 impl Medium {
-    fn words(&self, shafts: usize, reset: bool) -> [u32; MEDIUM_WORDS] {
+    fn words(&self, shafts: usize, flags: u32) -> [u32; MEDIUM_WORDS] {
         let near = self.near.max(1.0);
         let step = (1.0 + self.end / near).ln() / CELLS[2] as f32;
         let thin = if self.height > 0.0 { 1.0 / self.height } else { 0.0 };
@@ -86,7 +89,7 @@ impl Medium {
         for (word, value) in out[16..].iter_mut().zip([self.dust, if self.dust_height > 0.0 { 1.0 / self.dust_height } else { 0.0 }, self.patches, 0.0, r, g, b, 0.0]) {
             *word = value.to_bits();
         }
-        out[24] = if reset { RESET } else { 0 };
+        out[24] = flags;
         out[25] = self.wisps.to_bits();
         out[26] = self.even.to_bits();
         out[27] = self.room.to_bits();
@@ -172,6 +175,8 @@ pub struct Fog {
     light: [TextureView; 2],
     /// Which of `light` the last frame wrote.
     last: usize,
+    /// Frames since the last reset, up to [`NEW_FRAMES`].
+    age: u32,
     shafts: wgpu::Buffer,
 }
 
@@ -183,14 +188,17 @@ impl Fog {
             reach: texture(device, "pt_fog_reach", [CELLS[0], CELLS[1]], REACH_FORMAT),
             light: ["pt_fog_light_a", "pt_fog_light_b"].map(|label| volume(device, label, CELLS)),
             last: 0,
+            age: 0,
             shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
         }
     }
 
     /// The frame's rows; `reset`: nothing of the frame before is taken.
-    pub fn write(&self, queue: &wgpu::Queue, medium: &Medium, shafts: &[Shaft], reset: bool) {
+    pub fn write(&mut self, queue: &wgpu::Queue, medium: &Medium, shafts: &[Shaft], reset: bool) {
+        self.age = if reset { 0 } else { (self.age + 1).min(NEW_FRAMES) };
+        let flags = if reset { RESET } else { 0 } | if self.age < NEW_FRAMES { NEW } else { 0 };
         let shafts = &shafts[..shafts.len().min(MOST_SHAFTS)];
-        queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(shafts.len(), reset)));
+        queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(shafts.len(), flags)));
         if !shafts.is_empty() {
             let words: Vec<u32> = shafts.iter().flat_map(Shaft::words).collect();
             queue.write_buffer(&self.shafts, 0, &bytes(&words));
@@ -271,15 +279,16 @@ mod tests {
         }
         assert!(GRID.contains(&format!("const PT_FOG_CELLS: vec3<u32> = vec3({}u, {}u, {}u);", CELLS[0], CELLS[1], CELLS[2])));
         assert!(GRID.contains(&format!("const PT_FOG_RESET: u32 = {RESET}u;")));
+        assert!(GRID.contains(&format!("const PT_FOG_NEW: u32 = {NEW}u;")));
     }
 
     #[test]
     fn the_grid_ends_where_it_says_and_starts_fine() {
-        let w = ROOM.words(3, true).map(f32::from_bits);
+        let w = ROOM.words(3, RESET).map(f32::from_bits);
         let depth = |slice: f32| w[0] * ((w[1] * slice).exp() - 1.0);
         assert!((depth(CELLS[2] as f32) - ROOM.end).abs() < 0.5);
         assert!(depth(1.0) < 15.0, "{}", depth(1.0));
-        assert_eq!((w[15], ROOM.words(0, true)[24], ROOM.words(0, false)[24]), (3.0, RESET, 0));
+        assert_eq!((w[15], ROOM.words(0, RESET | NEW)[24], ROOM.words(0, 0)[24]), (3.0, RESET | NEW, 0));
     }
 
     /// The design's rule: dust, not haze.

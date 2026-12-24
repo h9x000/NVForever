@@ -241,9 +241,9 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
     return out;
 }
 
-// The points a cell takes while it has fewer frames than this behind it.
+// The points a cell takes in the first frames after a reset. Cells that only come into view take one:
+// moving grass uncovers so many that the air took 1.3 ms, not 0.8 [observed: Goodsprings, 1080p].
 const PT_FOG_NEW_POINTS: u32 = 4u;
-const PT_FOG_NEW: f32 = 6.0;
 // Each cell asks for the room's light every so many frames, its neighbours in other ones.
 const PT_FOG_ROOM_EVERY: f32 = 2.0;
 
@@ -287,9 +287,9 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    // One point of the cell; several where little is known of it yet, or it would show as a blotch.
+    // One point of the cell; several after a reset, or it would show as a blotch.
     pt_random_start(vec2(id.x + id.z * PT_FOG_CELLS.x, id.y));
-    let points = select(1u, PT_FOG_NEW_POINTS, known < PT_FOG_NEW);
+    let points = select(1u, PT_FOG_NEW_POINTS, (pt_fog.flags & PT_FOG_NEW) != 0u);
     let jitter = pt_fog_jitter(id.xy);
     var light = vec3(0.0);
     var quick = false;

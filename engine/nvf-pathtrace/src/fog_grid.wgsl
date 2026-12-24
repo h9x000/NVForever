@@ -14,6 +14,8 @@ struct PtFog {
     // light of sky, room and glowing surfaces it takes
 }
 const PT_FOG_RESET: u32 = 1u;
+// Only a few frames since the last reset.
+const PT_FOG_NEW: u32 = 2u;
 const PT_FOG_CELLS: vec3<u32> = vec3(160u, 88u, 64u);
 
 // `pt_fog`, the frame's row, is bound by the including text.
