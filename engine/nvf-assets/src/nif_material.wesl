@@ -1767,7 +1767,7 @@ fn nif_fragment(
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR && !NVF_PT) out.color = vec4(out.color.rgb + hot_e, out.color.a);
         // NVForever path tracing surfaces: a lit shape's own light shines as an unlit one's does.
-        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR && NVF_PT) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        @if(NVF_PT && !PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
         // Environment map (nif_material.rs NifSurface::env, env_how; docs/spec-notes/nif.md
         // §6 "Window glass and environment maps", "Environment maps on other shapes"): the
         // cube read in the view direction reflected about the normal (`env_lookup`), × the scale × the

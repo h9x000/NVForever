@@ -305,11 +305,11 @@ impl Run<'_> {
         let first = self.last.is_none();
         let frame = self.uniform(camera, jitter, way);
         let mut encoder = device.create_command_encoder(&Default::default());
-        scene.place(&mut encoder, time);
+        scene.place(device, &self.rig.gpu.queue, &mut encoder, time);
         self.surfaces(&mut encoder, scene, &frame);
         let surfaces = Surfaces { targets: self.targets.each_ref(), depth: &self.depth, motion: &self.motion };
         encoder.write_timestamp(&self.queries, 0);
-        self.rig.tracer.record(device, &mut encoder, &frame, &surfaces, [&scene.scene, &scene.arrays], &self.raw);
+        self.rig.tracer.record(device, &mut encoder, &frame, &surfaces, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed }, &self.raw);
         encoder.write_timestamp(&self.queries, 1);
         match light {
             Light::Denoised => self.rig.denoiser.record(device, &mut encoder, &frame, &surfaces, &self.raw, &mut self.history),
@@ -319,7 +319,7 @@ impl Run<'_> {
         encoder.write_timestamp(&self.queries, 2);
         if let Some((medium, shafts, alone)) = &self.medium {
             self.fog.write(&self.rig.gpu.queue, medium, shafts, first || *alone);
-            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, [&scene.scene, &scene.arrays], self.rig.tracer.aim(), &mut self.fog);
+            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed }, self.rig.tracer.aim(), &mut self.fog);
         }
         encoder.write_timestamp(&self.queries, 3);
         let shown = match light {
@@ -384,7 +384,7 @@ impl Run<'_> {
             if i == 0 {
                 encoder.clear_buffer(&self.brute, 0, None);
             }
-            scene.place(&mut encoder, 0.0);
+            scene.place(device, &self.rig.gpu.queue, &mut encoder, 0.0);
             self.surfaces(&mut encoder, scene, &frame);
             let view = wgpu::BindingResource::TextureView;
             let [a, b, c, d] = &self.targets;
@@ -455,6 +455,16 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The means of its blocks of 8 by 8 pixels: a 64th of the noise, and all that is wrong over an area.
+    pub fn coarse(&self) -> Picture {
+        let size = self.size.map(|s| s / 8);
+        let block = |x: u32, y: u32| (0..64).fold([0.0; 4], |sum, k| {
+            let t = self.texels[((8 * y + k / 8) * self.size[0] + 8 * x + k % 8) as usize];
+            std::array::from_fn(|i| sum[i] + t[i] / 64.0)
+        });
+        Picture { size, texels: (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y))).map(|(x, y)| block(x, y)).collect() }
+    }
+
     pub fn unsound(&self) -> usize {
         self.texels.iter().filter(|t| t.iter().any(|c| !c.is_finite() || *c < 0.0)).count()
     }

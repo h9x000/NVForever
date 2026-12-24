@@ -2,7 +2,7 @@
 //! (`trace.wgsl`), and the reference that accumulates it (`reference.wgsl`). The frame's row
 //! ([`Frame`]) and the pieces the kernels here and in [`crate::denoise`] are made of.
 
-use crate::aim::{self, AIM, Aim};
+use crate::aim::{self, AIM, Aim, Listed, SOURCE};
 use crate::layout::{FRAME_WORDS, kernel};
 use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
@@ -87,7 +87,7 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, LAMP_RAY, TRACE]);
+    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, TRACE]);
     kernel(&parts)
 }
 
@@ -245,6 +245,13 @@ impl Raw {
     }
 }
 
+/// What is traced: the scene's bind groups (1 and 2), and the glowing surfaces listed of it.
+#[derive(Clone, Copy)]
+pub struct Traced<'a> {
+    pub groups: [&'a wgpu::BindGroup; 2],
+    pub listed: &'a Listed,
+}
+
 /// The tracing kernel, and what aims its rays.
 pub struct Tracer {
     kernel: Kernel,
@@ -257,20 +264,21 @@ impl Tracer {
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
         let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]);
         let aimed = aim::layout(device);
-        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?, aim: Aim::new(device, scene, cache)? })
+        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?, aim: Aim::new(device, scene, arrays, library, cache)? })
     }
 
-    /// Group 3 as [`Self::record`] left it.
+    /// Group 3's maker: its tables are the frame's once [`Self::record`] has run.
     pub fn aim(&self) -> &Aim {
         &self.aim
     }
 
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: [&wgpu::BindGroup; 2], out: &Raw) {
-        self.aim.record(device, encoder, frame, scene[0]);
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: Traced, out: &Raw) {
+        self.aim.record(device, encoder, frame, scene.groups, scene.listed);
+        let aimed = self.aim.group(device, scene.listed);
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         let own = group(device, "pt_trace", &self.kernel.layout, own);
-        self.kernel.run(encoder, &[&own, scene[0], scene[1], self.aim.group()], out.size);
+        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size);
     }
 }
 
@@ -329,6 +337,9 @@ struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
 fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
+fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
+fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
+fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
 fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }

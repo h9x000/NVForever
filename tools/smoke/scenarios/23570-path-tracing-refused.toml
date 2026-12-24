@@ -16,7 +16,7 @@ order = [[
 ]]
 expect = [
   { text = "ray-traced lighting: no ray queries on this device; the rows are greyed", count = 1, label = "the rows say so too" },
-  { text = "surface buffer: off: path tracing was refused", count = 1, label = "the surfaces are no longer written" },
+  { text = "surface buffer: off: path tracing was refused", after = 'path tracing: refused', label = "the surfaces are no longer written" },
 ]
 forbid = [
   { re = 'path tracing: on \((?!Physical lighting)', label = "the device admitted all the same" },

@@ -23,10 +23,11 @@ use bevy::render::{
 use fnv_world::lighting::CellLighting;
 use nvf_assets::room_rays::{ray_shapes, RayBeam};
 use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
+use nvf_pathtrace::trace::Traced;
 use std::collections::HashMap;
 
 use super::frame::{surfaces, Frame, Work};
-use super::scene::{SceneBindings, SceneOrigin};
+use super::scene::{SceneBindings, SceneEmitters, SceneOrigin};
 use super::settings::tuned;
 use super::trace::Kernels;
 use super::PtPass;
@@ -258,7 +259,7 @@ impl AirWork {
 fn record(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures)>,
     frame: Option<Res<Frame>>,
-    bindings: Option<Res<SceneBindings>>,
+    (bindings, emitters): (Option<Res<SceneBindings>>, Option<Res<SceneEmitters>>),
     (kernels, work, seen, origin): (Res<Kernels>, Res<Work>, Res<Seen>, Res<SceneOrigin>),
     mut air: ResMut<AirWork>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -270,7 +271,7 @@ fn record(
         *air = AirWork::default();
         return;
     };
-    let (Some(bindings), Some(fogger), Some(tracer), Some(no_motion)) = (bindings, kernels.fogger(), kernels.tracer(), work.no_motion()) else { return };
+    let (Some(bindings), Some(emitters), Some(fogger), Some(tracer), Some(no_motion)) = (bindings, emitters, kernels.fogger(), kernels.tracer(), work.no_motion()) else { return };
     let Some(surfaces) = surfaces(buffer, prepass, &no_motion) else { return };
     let device = device.wgpu_device();
     let AirWork { fog, of } = &mut *air;
@@ -282,7 +283,7 @@ fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_fog");
-    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, [&bindings.scene, &bindings.arrays], tracer.aim(), fog);
+    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 }, tracer.aim(), fog);
     span.end(ctx.command_encoder());
     *of = Some((frame.number, seen.place));
 }

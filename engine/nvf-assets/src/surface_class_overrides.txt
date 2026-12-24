@@ -1,0 +1,88 @@
+# Textures whose path does not say what they are made of, and what they are: a path below textures\
+# (a * at the end stands for any ending) and a class of surface_class.rs. Read by path only, so a
+# texture pack's file of the same name is of the same class. Without this file's lines the words and
+# the collision material decide, as for every other texture.
+
+# Vault and utility rooms: steel, on models whose collision often says stone.
+dungeons\vault\v* PaintedMetal
+dungeons\vaultruined\v* PaintedMetal
+dungeons\utility\utility* PaintedMetal
+furniture\vault\vfurniture01.dds PaintedMetal
+
+# Office furniture of sheet steel.
+furniture\cabinet01.dds PaintedMetal
+furniture\cabinet02.dds PaintedMetal
+furniture\desk01.dds PaintedMetal
+furniture\navalchair02.dds PaintedMetal
+clutter\lockercabinet01.dds PaintedMetal
+clutter\computerrack01.dds PaintedMetal
+terminals\terminal01.dds PaintedMetal
+terminals\terminaldesk01.dds PaintedMetal
+clutter\crate\cratelarge01.dds PaintedMetal
+dlcanch\clutter\crate\dlc02cratelarge01.dds PaintedMetal
+clutter\junk\rangedirty.dds PaintedMetal
+architecture\urban\hotelelevator01.dds PaintedMetal
+architecture\washingtonmonument\elevator01.dds PaintedMetal
+architecture\sunsets\ssboard.dds PaintedMetal
+traps\pctrap.dds PaintedMetal
+
+# Bare metal.
+clutter\junk\kitchenutensils01.dds Metal
+clutter\junk\nukacolacap.dds PaintedMetal
+clutter\surgicalequipment01.dds Metal
+nvdlc01\clutter\lights\nvdlc01wallsconce.dds Metal
+nvdlc01\clutter\smchip\nvdlc01_smchip.dds Brass
+
+# Glazed: tiles, china, mirrors.
+dungeons\facility\facrmfloor01.dds Tile
+dungeons\nv_ss\ssfloor01_d.dds Tile
+dungeons\nv_casino\nv_ultralux\nv_ultralux_bathrm01.dds Tile
+clutter\cafeteria\coffeemug01.dds Tile
+clutter\cafeteria\plate01.dds Tile
+architecture\helios_one\solar_reflector.dds Glass
+nvdlc03\landscape\crystal\* Glass
+
+# Plaster, wallpaper and mixed sheets on models of wood.
+dungeons\office\offrmwall0* Mineral
+dungeons\office\offrmtrim01.dds Mineral
+dungeons\office\offrmtrimglass0* Mineral
+dungeons\office\offrmwallinside01.dds Wood
+dungeons\facility\facrmtrim01.dds Wood
+dungeons\hotel lowend\htlrmtrim01.dds Mineral
+dungeons\nv_ushome\nv_usohomeint02.dds Mineral
+dungeons\wasteland homes\wastehome01.dds Mineral
+dungeons\wasteland homes\wastehome03.dds Mineral
+dungeons\nv_casino\nv_casino* Mineral
+dungeons\nv_casino\nv_tops_casino_01_d.dds Mineral
+dungeons\nv_casino\nv_ultralux\nv_ultralux_wall.dds Mineral
+dungeons\nv_casino\nv_ultralux\nv_ultralux_floor.dds Cloth
+dungeons\nvgamorrah\nvgamorrahkit* Mineral
+dungeons\nvlucky38\nvlucky38casino02_d.dds Mineral
+nvdlc01\dungeons\casino\lobby\nvdlc01caslobbyquad.dds Mineral
+architecture\mccarran\mccarranwall02.dds Mineral
+
+# Wood and rope.
+architecture\wasteland\ropebridge.dds Wood
+architecture\mormonfort\mormonfortsign.dds Wood
+architecture\thefort\nv_crucifix-rope.dds Cloth
+nvdlc01\architecture\townsquare\nvdlc01_tskitwindow01.dds Window
+nvdlc04\clutter\gasstationsign\nvdlc04_gasstationbase.dds Wood
+furniture\benchmetro01.dds Wood
+clutter\museum\frames01.dds VarnishedWood
+
+# Card and paper.
+architecture\urban\foodpackaging.dds Paper
+clutter\junk\milkcarton01.dds Paper
+clutter\junk\abraxo.dds Paper
+clutter\junk\cigarette* Paper
+clutter\questitems\tlpaintings.dds Paper
+clutter\junk\suitcase01.dds Leather
+
+# Plants, flesh, blood.
+clutter\junk\nv\brocflower* Foliage
+clutter\junk\nv\whitehorsenettle* Foliage
+clutter\junk\nv\xanderroot* Foliage
+clutter\food\iguanabits.dds Organic
+clutter\questitems\vault87bloodstatic* Organic
+effects\nv\blowflyswarm_d.dds Organic
+architecture\thefort\nv_headpikeskin.dds Organic

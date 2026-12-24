@@ -4,7 +4,7 @@
 
 use crate::aim::{self, AIM, Aim};
 use crate::layout::{bytes, kernel};
-use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, group, texture};
+use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, Traced, group, texture};
 use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, TextureView};
 
 /// fog_grid.wgsl: how the grid lies in the view, for its kernels and the composite.
@@ -213,7 +213,8 @@ impl Fogger {
 
     /// The frame's light in the air, after [`Fog::write`] and the tracer, whose `aim` it takes. `depth`: the surfaces'. A frame left out must
     /// be followed by one that is written with `reset`.
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: [&wgpu::BindGroup; 2], aim: &Aim, fog: &mut Fog) {
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: Traced, aim: &Aim, fog: &mut Fog) {
+        let aimed = aim.group(device, scene.listed);
         let view = BindingResource::TextureView;
         let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
@@ -221,7 +222,7 @@ impl Fogger {
             let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(kernel.label), timestamp_writes: None });
             pass.set_pipeline(&kernel.pipeline);
-            for (i, group) in [&own, scene[0], scene[1], aim.group()].into_iter().enumerate() {
+            for (i, group) in [&own, scene.groups[0], scene.groups[1], &aimed].into_iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);
             }
             let [x, y, z] = groups;
