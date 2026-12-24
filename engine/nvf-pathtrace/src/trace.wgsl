@@ -90,9 +90,10 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
     var out = PtDirect(vec3(0.0), vec3(0.0), 0.0);
     let shares = pt_shares(v.bsdf.alpha) && specular_chance > 0.0;
 
-    // Resampled importance sampling (J. Talbot et al. 2005): candidates evenly over the list (all of a
-    // short list), one kept by the light it would bring unshadowed, one ray for it.
-    let count = pt_info.lamp_count;
+    // Resampled importance sampling (J. Talbot et al. 2005): candidates evenly over the lamps in reach
+    // (all, where they are few), one kept by the light it would bring unshadowed, one ray for it.
+    var lamps = pt_lamps_near(v.position);
+    let count = lamps.count;
     if count > 0u {
         let pick = pt_random2();
         let u = pt_random2();
@@ -105,8 +106,8 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
         var kept_diffuse = 0.0;
         var kept_specular = vec3(0.0);
         for (var i = 0u; i < tries; i++) {
-            let index = min(select(u32((f32(i) + pick.x) * every), i, tries == count), count - 1u);
-            let lamp = pt_lamps[index];
+            let nth = min(select(u32((f32(i) + pick.x) * every), i, tries == count), count - 1u);
+            let lamp = pt_lamps[pt_lamp_nth(&lamps, nth)];
             let to = lamp.position - v.position;
             if dot(to, to) >= lamp.range * lamp.range {
                 continue;
@@ -163,8 +164,9 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
 // The lamps and the sun's disc a specular ray meets before `reach`, less the direct rays' part.
 fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hit_at: f32) -> vec3<f32> {
     var sum = vec3(0.0);
-    for (var i = 0u; i < pt_info.lamp_count; i++) {
-        let lamp = pt_lamps[i];
+    var lamps = pt_lamps_near(v.position);
+    for (var i = 0u; i < lamps.count; i++) {
+        let lamp = pt_lamps[pt_lamp_nth(&lamps, i)];
         let to = lamp.position - v.position;
         let d2 = dot(to, to);
         let r2 = lamp.radius * lamp.radius;

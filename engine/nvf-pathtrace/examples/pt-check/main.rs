@@ -185,6 +185,17 @@ fn agreement(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// Many lamps through the lamp grid, against the plain integrator's one of them all.
+fn grid(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &hall());
+    let plain = run.brute(&mut scene, HALL, 1, 6000);
+    for (what, way) in [("every lamp in reach", Way { bounces: 1, ..TRUTH }), ("3 candidates", Way { bounces: 1, candidates: 3, ..TRUTH })] {
+        let mean = mean_of(&mut run, &mut scene, HALL, way, 3000);
+        checks.near(&format!("hall, {what}"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.01);
+    }
+}
+
 /// A hall of 80 lamps, pillars and things lying about.
 fn hall() -> Plan {
     let pattern = |m: Material, cell: f32| Material { spare: [cell, 0.0, 0.0, 0.0, 0.0, 0.0], ..m };
@@ -363,6 +374,9 @@ fn main() {
     }
     if wants("agreement") {
         agreement(&rig, &mut checks);
+    }
+    if wants("grid") {
+        grid(&rig, &mut checks);
     }
     if wants("denoised") {
         denoised(&rig, &mut checks);
