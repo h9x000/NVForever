@@ -221,6 +221,24 @@ path tracing at its start; no row of the settings page. A game control bound to 
 Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
 read once, as a material or a model is made (`albedo`, `relief`), have no row.
 
+## Materials and weather from others
+
+What is lit is what `nif_material.wesl` has worked out by the time it writes the surfaces (`NVF_PT`), so a change
+made to the material before that point reaches the traced light without knowing of it [design]:
+
+- **Texture sets with PBR values of their own** keep them; the rules by kind (`surface_class.rs`) are for the
+  game's own textures. Legacy PBR support (#8784, not in main) sets a shape's roughness when it is spawned, which
+  the tracer takes; its other half is in the block of the raster's highlight, left out under `NVF_PT`.
+- **Weather mods** act through the sun, sky, clouds and fog of the weather in force, which the tracer reads each
+  frame. `SKY_GAIN` and `DAY_GREY` (`lights.rs`) tone the sky's colour, so an author's colours come out more neutral.
+- **Surface weather of Code Mods** (docs/codemods/surface-weather.md) wets the material before the surfaces are
+  written: what the eye sees is wet, what a ray meets is dry.
+- **Advanced weather** (#8786, a draft) wets props, actors and the gear in hand the same way. Its film on the
+  ground is drawn by a pass of its own after the light, which has not been read or tried with the traced light
+  [hypothesis: it needs the film's roughness and normal in the surfaces to mirror the traced scene].
+
+None of these has been run together with path tracing yet, but for the weathers of the game itself.
+
 ## Limits
 
 - Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
