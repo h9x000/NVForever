@@ -38,6 +38,7 @@ pub(crate) mod mirror;
 pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
+pub(crate) mod steps;
 pub(crate) mod trace;
 pub(crate) mod water_guides;
 pub(crate) mod window;

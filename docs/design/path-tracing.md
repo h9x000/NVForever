@@ -68,7 +68,10 @@ Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the su
   and McCarran terminal, 2026-12-24]. Once filled, the picture is
   within 1 % of the brightness the same sampling has with ten bounces, still and in motion (`pt-check denoised`), and
   0.7 to 3.7 % darker than plain paths of ten bounces (`pt-check cached`) [observed].
-  The reference does without it.
+  The reference does without it. A path goes on past a cell younger than 16 frames, which weighs its newer samples
+  more. A cell whose last samples leave its mean moves to where they are, by itself; where a lamp near the eye, the
+  sun, the sky or the glow changes for 8 frames (`steps.rs`), or `steps::tell()` was called, all cells start over and
+  their old light serves only where a path ends anyway [design].
 
 ## The air
 
@@ -234,8 +237,11 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 - Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
-- The light cache starts empty after loading: in a closed box the picture is 6 % too dark after 64 frames and
-  right after 600 [observed: pt-check]. It lags a light that changes in the same way [design].
+- The light cache follows a change it is told of within 2 % in 30 frames. One it must find out by itself takes
+  longer, the more so the fewer pixels feed it: where every fifth lamp of a closed box goes out untold, its bounced
+  light makes the picture 50 % too bright after 30 frames at 1920 x 1080, 134 % at 640 x 360, and 4 % and 32 % after
+  200 [observed: pt-check young, the first at that size]. Flickering lamps and blinking signs are left to
+  that.
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.

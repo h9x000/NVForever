@@ -324,6 +324,9 @@ pub(crate) struct LightTable {
     lamp_words: Vec<u32>,
     generation: u64,
     glow_gain: f32,
+    watch: super::steps::Steps,
+    /// Goes up when the light changed at once.
+    pub(super) steps: u32,
     spent: std::time::Duration,
 }
 
@@ -413,6 +416,8 @@ fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extrac
     quick(&seen.lamps, &mut now.lamps);
     *seen = now;
     table.glow_gain = seen.glow_gain;
+    let eye = lights.camera.single().map_or(Vec3::ZERO, |(at, ..)| at.translation());
+    table.steps += u32::from(table.watch.step(&seen.info, &seen.lamps, seen.glow_gain, eye.to_array()));
     table.spent = started.elapsed();
 }
 
