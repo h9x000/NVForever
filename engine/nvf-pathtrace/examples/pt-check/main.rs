@@ -11,7 +11,7 @@ mod gpu;
 mod rig;
 mod scene;
 
-use nvf_pathtrace::layout::{INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
 use rig::{Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
@@ -151,6 +151,65 @@ fn yard() -> Plan {
     }
 }
 
+/// A dark room lit by what glows: tubes a hand from the wall, a one-sided window, a screen, a sign far
+/// brighter than the rest, and one weak lamp or none.
+fn neon(lamps: Vec<nvf_pathtrace::layout::Lamp>) -> Plan {
+    let glow = |c: V3| Material { emissive: c, ..paint([0.1; 3], 0.9) };
+    let mut objects = room([300.0, 260.0, 300.0], paint([0.6, 0.58, 0.55], 0.85), paint([0.5, 0.2, 0.2], 0.9), paint([0.2, 0.3, 0.5], 0.9));
+    for (k, c) in [[30.0, 3.0, 6.0], [4.0, 22.0, 30.0], [30.0, 18.0, 3.0]].into_iter().enumerate() {
+        let y = 120.0 + 30.0 * k as f32;
+        objects.push(object(Shape::default().cuboid([-120.0, y, -297.0], [90.0, y + 3.0, -294.0]), glow(c)));
+    }
+    objects.push(object(Shape::default().quad([298.0, 90.0, -80.0], [0.0, 0.0, 120.0], [0.0, 90.0, 0.0]), Material { flags: FLAG_CULL_BACK, ..glow([1.5, 1.8, 2.4]) }));
+    objects.push(object(Shape::default().quad([-298.0, 60.0, 60.0], [0.0, 50.0, 0.0], [0.0, 0.0, 70.0]), Material { flags: FLAG_UNLIT, ..glow([0.6, 2.0, 0.8]) }));
+    objects.push(object(Shape::default().sphere([120.0, 40.0, -120.0], 40.0), metal([0.9, 0.8, 0.6], 0.25)));
+    objects.push(object(Shape::default().cuboid([-110.0, 0.0, -150.0], [-20.0, 90.0, -70.0]), Material { reflectance: 0.6, ..paint([0.5; 3], 0.4) }));
+    objects.push(object(Shape::default().quad([-40.0, 0.5, 60.0], [100.0, 0.0, 0.0], [0.0, 0.0, -90.0]), paint([0.3; 3], 0.15)));
+    Plan { objects, lamps, info: Info::default(), sky: [[0.0; 3]; 6] }
+}
+
+const NEON: Camera = Camera { eye: [40.0, 130.0, 280.0], to: [0.0, 100.0, -300.0], fov: 1.2 };
+
+/// The glowing surfaces asked for light directly against the paths' own rays alone, one bounce longer,
+/// which is the same light.
+fn glowing(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &neon(vec![]));
+    scene.list = false;
+    let alone = mean_of(&mut run, &mut scene, NEON, Way { bounces: 4, ..TRUTH }, 12000);
+    let alone = run.without_glow(&alone);
+    alone.write("neon-alone.ppm");
+    let one = |run: &mut Run, scene: &mut Scene, bounces| {
+        run.restart();
+        run.frame(scene, NEON, [0.0; 2], Way { bounces, ..GAME }, Light::Raw);
+        let picture = run.picture(&run.main);
+        run.without_glow(&picture)
+    };
+    let before = one(&mut run, &mut scene, 3).error(&alone);
+    scene.list = true;
+    for (what, way) in [("32 points", TRUTH), ("2 points", Way { candidates: 2, ..TRUTH })] {
+        let mean = mean_of(&mut run, &mut scene, NEON, way, 6000);
+        let mean = run.without_glow(&mean);
+        mean.write(&format!("neon-{}.ppm", way.candidates));
+        checks.near(&format!("neon, {what}, against the paths alone"), mean.mean(|_, _| true), alone.mean(|_, _| true), 0.01);
+        // By blocks: thin tubes are the paths' worst case, and a pixel of theirs stays noisy.
+        let error = mean.coarse().error(&alone.coarse());
+        checks.say(error < 0.001, format!("neon, {what}: relative squared error of blocks of 8 x 8 pixels {error:.5} against the paths alone (0.001 allowed)"));
+    }
+    // What the game's clamp on bounced light costs, which bites where light is found by chance.
+    let clamped = |run: &mut Run, scene: &mut Scene, bounces| {
+        let mean = mean_of(run, scene, NEON, Way { bounces, ..GAME }, 6000);
+        (run.without_glow(&mean).mean(|_, _| true) / alone.mean(|_, _| true) - 1.0) * 100.0
+    };
+    let direct = clamped(&mut run, &mut scene, 3);
+    scene.list = false;
+    let by_chance = clamped(&mut run, &mut scene, 4);
+    scene.list = true;
+    checks.say(direct.abs() < by_chance.abs(), format!("neon, as the game runs it: {direct:+.2} % off, with the paths alone {by_chance:+.2} %"));
+    let after = one(&mut run, &mut scene, 3).error(&alone);
+    checks.say(after < before, format!("neon, one frame's relative squared error: {after:.3}, with the paths alone {before:.3}"));
+}
+
 const BOX: Camera = Camera { eye: [0.0, 200.0, 195.0], to: [0.0, 150.0, -200.0], fov: 1.45 };
 const YARD: Camera = Camera { eye: [40.0, 150.0, 420.0], to: [20.0, 70.0, 0.0], fov: 0.9 };
 
@@ -182,6 +241,25 @@ fn agreement(rig: &Rig, checks: &mut Checks) {
         let mean = mean_of(&mut run, &mut scene, camera, GAME, 3000);
         let mean = shown(&run.without_glow(&mean));
         checks.near(&format!("{name}, as the game runs it (clamped, smooth surfaces roughened after a bounce)"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.03);
+    }
+}
+
+/// Lamps and glowing surfaces chosen from together, against the plain integrator.
+fn mixed(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [320, 240]);
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &neon(vec![lamp([-150.0, 200.0, 100.0], [0.4, 0.35, 0.3], 500.0, 5.0)]));
+    let plain = run.brute(&mut scene, NEON, 3, 4000);
+    for (what, way) in [("all of both", TRUTH), ("2 of each", Way { candidates: 2, ..TRUTH })] {
+        let mean = mean_of(&mut run, &mut scene, NEON, way, 6000);
+        let mut mean = run.without_glow(&mean);
+        for (t, b) in mean.texels.iter_mut().zip(&plain.texels) {
+            if b[3] == 0.0 {
+                *t = [0.0; 4];
+            }
+        }
+        checks.near(&format!("neon and a lamp, {what}"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.01);
+        let error = mean.coarse().error(&plain.coarse());
+        checks.say(error < 0.001, format!("neon and a lamp, {what}: relative squared error of blocks of 8 x 8 pixels {error:.5} against the plain integrator (0.001 allowed)"));
     }
 }
 
@@ -243,6 +321,8 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
         ("box-moving-block", cornell([1.5, 0.0, 0.0]), BOX, still, still, 0.006),
         ("yard-still", yard(), YARD, still, still, 0.004),
         ("yard-walk", yard(), YARD, [2.0, 0.0, -2.0], [2.0, 0.0, -2.0], 0.008),
+        ("neon-still", neon(vec![]), NEON, still, still, 0.01),
+        ("neon-walk", neon(vec![]), NEON, [1.5, 0.0, -1.5], [1.5, 0.0, -1.5], 0.02),
         ("hall-still", hall(), HALL, still, still, 0.01),
         ("hall-walk", hall(), HALL, [3.0, 0.0, -1.0], [3.0, 0.0, -1.0], 0.02),
         ("hall-turn", hall(), HALL, still, [12.0, 0.0, 8.0], 0.02),
@@ -327,9 +407,9 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 }
 
 fn times(rig: &Rig) {
-    for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("yard", yard(), YARD)] {
+    for (name, plan, camera) in [("hall of 80 lamps", hall(), HALL), ("neon", neon(vec![]), NEON), ("yard", yard(), YARD)] {
         let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
-        for size in [[1920, 1080], [2560, 1440]] {
+        for size in [[1920, 1080], [3840, 2160]] {
             let mut run = Run::new(rig, size);
             let mut all: Vec<[f64; 3]> = Vec::new();
             for i in 0..40 {
@@ -377,6 +457,10 @@ fn main() {
     }
     if wants("grid") {
         grid(&rig, &mut checks);
+    }
+    if wants("glowing") {
+        glowing(&rig, &mut checks);
+        mixed(&rig, &mut checks);
     }
     if wants("denoised") {
         denoised(&rig, &mut checks);

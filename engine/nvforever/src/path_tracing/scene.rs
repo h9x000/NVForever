@@ -38,6 +38,11 @@ pub(crate) struct SceneBindings {
     pub(crate) arrays: wgpu::BindGroup,
 }
 
+/// Render world: the shapes in that structure that glow with no lamp to stand for them, which the tracer
+/// asks for light directly. There with the first [`SceneBindings`].
+#[derive(Resource, Clone)]
+pub(crate) struct SceneEmitters(pub(crate) nvf_pathtrace::aim::Listed);
+
 /// Render world: the point scene space is relative to this frame (`PtInfo::origin`), a multiple of
 /// [`ORIGIN_STEP`] near the eye, settled at extraction ([`SceneSystems::Extract`]).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -117,6 +122,8 @@ fn prepare(
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);
+        let eye = shapes.eye;
+        commands.insert_resource(SceneEmitters(scene.emitters(&given, eye).clone()));
         bindings
     });
     match made {

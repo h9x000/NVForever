@@ -27,6 +27,9 @@ pub const FLAG_DOUBLE_SIDED: u32 = 16;
 pub const FLAG_FLIP_NORMAL_Y: u32 = 32;
 pub const FLAG_CULL_BACK: u32 = 64;
 pub const FLAG_HAS_LAMP: u32 = 128;
+/// Its emission is not black: with no placed lamp to stand for it, its triangles are asked for light
+/// directly ([`crate::aim::Emitters`]). For the CPU side alone.
+pub const FLAG_GLOWS: u32 = 1 << 16;
 
 pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;

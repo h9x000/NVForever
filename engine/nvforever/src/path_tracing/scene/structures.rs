@@ -23,7 +23,8 @@ use bevy::prelude::*;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
-use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, GEOMETRY_WORDS, INSTANCE_WORDS};
+use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
+use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLOWS, FLAG_HAS_LAMP, GEOMETRY_WORDS, INSTANCE_WORDS};
 use nvf_pathtrace::scene::{Deformer, Job, JobKind, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
@@ -185,6 +186,8 @@ pub(super) struct Scene {
     frame: u32,
     instances: Table,
     geometries: Table,
+    /// The shapes in the top level structure whose glow no lamp stands for.
+    emitters: Emitters,
     rows: Rows,
     vertex_slabs: Slabs,
     index_slabs: Slabs,
@@ -280,6 +283,7 @@ impl Scene {
                 frame: 0,
                 instances: Table::new(device, "pt_instances", INSTANCE_WORDS, FIRST as usize),
                 geometries: Table::new(device, "pt_geometries", GEOMETRY_WORDS, FIRST as usize),
+                emitters: Emitters::new(device),
                 rows: Rows::default(),
                 vertex_slabs: Slabs::default(),
                 index_slabs: Slabs::default(),
@@ -689,6 +693,10 @@ impl Scene {
                 },
                 _ => (None, Affine3A::IDENTITY),
             };
+            let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS;
+            let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
+            let emitter = made.filter(|m| shape.is_some() && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             let instance = made.and_then(|m| Some((m.geometry, m.standing()?))).zip(shape).map(|((geometry, blas), shape)| {
                 let material = held.material.and_then(|id| self.materials.get(&id)).map_or((0, 0), |h| (h.row, h.flags));
                 self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1, tag: shape.entity.index_u32() }.words());
@@ -775,6 +783,11 @@ impl Scene {
         });
         self.bound = Some((bound, arrays));
         Some(SceneBindings { scene_layout: self.layouts.scene.clone(), arrays_layout: self.layouts.arrays.clone(), scene, arrays: group })
+    }
+
+    /// The glowing shapes, for the tracer: as [`Scene::prepare`] placed them.
+    pub(super) fn emitters(&mut self, given: &Given<'_>, eye: Vec3) -> &Listed {
+        self.emitters.flush(given.device, given.queue, (eye - self.origin).to_array())
     }
 
     /// The jobs' rows, before their encoder is submitted.
