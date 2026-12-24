@@ -271,7 +271,7 @@ fn pt_m_ground(m: PtMaterial, uv: vec2<f32>, footprint: f32, colour: vec4<f32>, 
 // As surface_pt.wesl `nvf_pt_gloss`. Material sets of their own (F0 0.04 and up) and metals are left as they are.
 fn pt_m_gloss(roughness: f32, reflectance: f32, metallic: f32) -> vec2<f32> {
     let m = smoothstep(0.02, 0.32, reflectance) * f32(metallic < 0.01 && reflectance < 0.45);
-    return vec2(mix(roughness, min(roughness, 0.38), 0.75 * m), mix(reflectance, 0.5, m));
+    return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
 }
 
 // A glowing surface as a ray sees it: `gain` times as bright, and of a purer colour, as a neon tube

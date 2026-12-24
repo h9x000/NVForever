@@ -48,6 +48,8 @@ pub struct Frame {
     pub view: u32,
     /// How many times as much light a surface sends on to the next as its colour says; 0 is 1.
     pub bounce_gain: f32,
+    /// How many times brighter a glowing surface is to a ray; 0 is 1.
+    pub glow_gain: f32,
 }
 
 impl Frame {
@@ -62,7 +64,7 @@ impl Frame {
         out[64..].copy_from_slice(&[
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
-            self.bounce_gain.to_bits(), 0, 0, 0,
+            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), 0, 0,
         ]);
         out
     }
@@ -334,9 +336,10 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
             accumulated: 15,
             view: 16,
             bounce_gain: 17.0,
+            glow_gain: 18.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {

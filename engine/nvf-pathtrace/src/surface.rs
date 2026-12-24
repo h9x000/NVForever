@@ -20,10 +20,6 @@ pub const FLAG_DULL: u32 = 1024;
 pub const FLAG_HOLES_INSIDE: u32 = 4096;
 pub const FLAG_EMISSIVE_ALONE: u32 = 8192;
 
-/// `PtInfo::flags` above layout.rs's: the sun or interior directional shines through everything (the
-/// player's No sun shadows indoors row).
-pub const INFO_SUN_UNSHADOWED: u32 = 2;
-
 /// Words of a landscape row's block in `pt_extra`: the layer count, the repeat, and each layer's two
 /// textures; and of a glTF row's: three slots of 8, then the normal map's scale.
 pub const TERRAIN_WORDS: usize = 14;
@@ -101,7 +97,6 @@ mod tests {
         }
         assert_eq!(constant(MATERIAL, "PT_EXTRA_EMISSIVE") as usize, EXTRA_EMISSIVE);
         assert_eq!(constant(MATERIAL, "PT_EXTRA_GLOW") as usize, EXTRA_GLOW);
-        assert_ne!(INFO_SUN_UNSHADOWED, layout::INFO_SKY);
     }
 
     #[test]

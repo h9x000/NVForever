@@ -105,7 +105,7 @@ import bevy_pbr::{
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
-@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) import nvf_assets::surface_pt::nvf_pt_metal_base;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
@@ -440,6 +440,8 @@ const HOT_MAX: f32 = 0.95;
 // (window light rays, white × 1 under a warm emittance colour) and the dark parts of a
 // glow map keep the tonemapper; the lantern glass (× 10) and neon (× 25) burn.
 fn hot_light(lit: vec3<f32>, e: vec3<f32>) -> vec3<f32> {
+    // NVForever path tracing surfaces: the picture's light sources, held by its film curve alone.
+    @if(NVF_PT && !PREPASS_PIPELINE) return lit + nvf_pt_glowing(e);
     let hot_share = smoothstep(0.8, 1.5, max(e.r, max(e.g, e.b)));
     // No hot share (the brightest emitted channel at 0.8 or less, nearly every lit pixel):
     // the mix below gives `lit + e`, so the three walks of the inverse table are skipped

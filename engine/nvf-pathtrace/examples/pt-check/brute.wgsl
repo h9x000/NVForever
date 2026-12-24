@@ -69,7 +69,10 @@ fn brute_lit(s: BruteSurface, o: vec3<f32>) -> vec3<f32> {
         let i = brute_about(to / far, mix(edge, 1.0, brute_random()));
         let side = sign(dot(s.g, i));
         let near = dot(i, to) - sqrt(max(lamp.radius * lamp.radius - far * far + dot(i, to) * dot(i, to), 0.0));
-        if pt_visible(s.p + s.g * side * 0.05, i, 0.0, near, PT_MASK_LAMP) {
+        // Everything shades the lamp but what holds it: a fixture within 48 units of it, anything within 12.
+        let from_p = s.p + s.g * side * 0.05;
+        let clear = (near <= 48.0 || pt_visible(from_p, i, 0.0, near - 48.0, PT_MASK_ALL)) && (near <= 12.0 || pt_visible(from_p, i, max(near - 48.0, 0.0), near - 12.0, PT_MASK_LAMP));
+        if clear {
             let radiance = pt_lamp_light(lamp, s.p) / (PT_PI * sine * sine);
             sum += f32(pt_info.lamp_count) * radiance * 6.283185307 * (1.0 - edge) * brute_value(s, o, i);
         }

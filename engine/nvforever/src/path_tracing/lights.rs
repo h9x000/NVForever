@@ -30,7 +30,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
-use nvf_pathtrace::surface::INFO_SUN_UNSHADOWED;
 use std::f32::consts::PI;
 
 /// The most lamps the tables hold: the nearest and brightest at the eye.
@@ -41,14 +40,24 @@ const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
 /// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-const SKY_GAIN: f32 = 2.5;
+const SKY_GAIN: f32 = 3.5;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
-const NIGHT_SKY_GAIN: f32 = 0.7;
+const NIGHT_SKY_GAIN: f32 = 1.2;
+
+/// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
+/// in the dark, and the game's night is violet.
+const NIGHT_GREY: f32 = 0.5;
+
+/// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
+/// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
+const NIGHT_GLOW: f32 = 5.0;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.
-const LAMP_GAIN: f32 = 1.5;
+const LAMP_GAIN: f32 = 2.0;
+/// And outdoors, where no wall sends its light back.
+const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 
 /// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
 /// surface takes up; over two bounces they would dye a room.
@@ -56,7 +65,7 @@ const LAMP_WHITE: f32 = 0.3;
 
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
-const AMBIENT_SHARE: f32 = 0.35;
+const AMBIENT_SHARE: f32 = 0.2;
 
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
@@ -119,6 +128,8 @@ struct Seen {
     /// Lamps that shone before [`MOST_LAMPS`].
     shining: usize,
     info: Info,
+    /// `PtFrame::glow_gain`.
+    glow_gain: f32,
 }
 
 type LampParts<'a> = (
@@ -153,7 +164,8 @@ impl Lights<'_, '_> {
         let (world, camera) = (RenderLayers::layer(0), layers.cloned().unwrap_or_default());
         let shines = |shown: &InheritedVisibility, layers: Option<&RenderLayers>| shown.get() && layers.unwrap_or(&world).intersects(&camera);
 
-        let lamp_gain = super::settings::tuned("lamp", LAMP_GAIN);
+        let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
+        let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
         let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
@@ -186,7 +198,7 @@ impl Lights<'_, '_> {
         }
 
         let mut info = Info::default();
-        let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
+        let mut glow_gain = 1.0;
         // One directional light: the brightest, where a frame has the old place's and the new's.
         let sun = self
             .suns
@@ -207,19 +219,21 @@ impl Lights<'_, '_> {
                 if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
                     info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
                 }
-                if crate::sky::interior_sun_unshadowed(sky) {
-                    info.flags |= INFO_SUN_UNSHADOWED;
-                }
             } else {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
                 info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
+                let grey = super::settings::tuned("night-grey", NIGHT_GREY) * night;
+                info.ambient[0] = grey;
+                let l = luma(info.sun_light);
+                info.sun_light = info.sun_light.map(|v| v + (l - v) * grey);
+                glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
         }
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
-        Some(Seen { lamps, shining, info })
+        Some(Seen { lamps, shining, info, glow_gain })
     }
 }
 
@@ -232,6 +246,7 @@ pub(crate) struct LightTable {
     info_words: Vec<u32>,
     lamp_words: Vec<u32>,
     generation: u64,
+    glow_gain: f32,
     spent: std::time::Duration,
 }
 
@@ -254,6 +269,11 @@ impl LightTable {
 
     pub(crate) fn sky(&self) -> Option<(TextureView, Sampler)> {
         self.made.as_ref().map(|m| m.sky.clone().unwrap_or_else(|| m.no_sky.clone()))
+    }
+
+    /// How many times brighter a glowing surface is to a ray now.
+    pub(super) fn glow_gain(&self) -> f32 {
+        self.glow_gain
     }
 
     /// Goes up when one of the three is another one: group 1 is made again.
@@ -299,6 +319,7 @@ fn make(device: &RenderDevice, queue: &RenderQueue) -> Made {
 fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
     let started = std::time::Instant::now();
     *seen = lights.seen().unwrap_or_default();
+    table.glow_gain = seen.glow_gain;
     table.spent = started.elapsed();
 }
 
@@ -419,7 +440,7 @@ mod tests {
 
     #[test]
     fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
-        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() } };
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0 };
         let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
         assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
         assert_eq!(f32::from_bits(lamps[0]), 904.0);

@@ -250,6 +250,7 @@ impl Run<'_> {
             accumulated: self.accumulated,
             view: 0,
             bounce_gain: 0.0,
+            glow_gain: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));

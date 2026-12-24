@@ -11,8 +11,8 @@ fn pt_lamp_falloff(distance_square: f32, range: f32) -> f32 {
     return (w * w) * (0.22 / (u + 0.09));
 }
 
-// The falloff of a real lamp: by the distance's square, but for the last tenth of the range's way to it,
-// and with the same cut at the range. It crosses the raster's at 0.3 of the range [design]: brighter
+// The falloff of a real lamp: by the distance's square past a tenth of the range, held nearer than
+// that, with the same cut at the range. It crosses the raster's at 0.3 of the range [design]: brighter
 // pools under the lamps, darker corners.
 fn pt_lamp_natural(distance_square: f32, range: f32) -> f32 {
     let u = distance_square / max(range * range, 1e-6);
@@ -55,5 +55,6 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_ambient(dir);
     }
-    return textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
+    let sky = textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
+    return mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722))), saturate(pt_info.ambient.x));
 }

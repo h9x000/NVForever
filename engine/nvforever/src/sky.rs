@@ -2493,10 +2493,16 @@ impl SkyState {
         out
     }
 
+    /// Whether the image space grades the picture: the Colour grade row, never while path tracing
+    /// acts, whose light has its own colours (path_tracing/look.rs).
+    pub fn graded(&self) -> bool {
+        crate::path_tracing::settings::raster(self.grade)
+    }
+
     /// The image-space grade now: the base image space with the weather's adapters for
     /// the time of day, blended across a weather fade; none indoors yet [interim].
     pub fn cinematic(&self) -> Cinematic {
-        if !self.grade {
+        if !self.graded() {
             return Cinematic::default();
         }
         if self.interior.is_some() {

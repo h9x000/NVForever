@@ -6,7 +6,6 @@
 
 // Bits of `pt_frame.flags` past the contract's (trace.rs has the same).
 const PT_FRAME_WHITE_NOISE: u32 = 4u;    // independent random numbers: what Ray Reconstruction asks for
-const PT_SUN_THROUGH: u32 = 2u;          // of pt_info.flags: nothing stands in the sun's way
 const PT_FRAME_NO_MOTION: u32 = 8u;      // no motion vectors: the camera's own motion is taken
 const PT_FRAME_UNTRACED: u32 = 16u;      // the kernels are not made yet: the composite lights flatly
 

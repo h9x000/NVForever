@@ -407,7 +407,7 @@ fn follow_target_lum(
         eye.physical = physical;
         let _ = curves.insert(&eye.handle, curve_for(target, extra, physical));
     }
-    let eye_speed = match (sky.as_deref().map(|s| s.grade), hdr) {
+    let eye_speed = match (sky.as_deref().map(crate::sky::SkyState::graded), hdr) {
         // With Colour grade off (`SkyState::grade == false`), `sky.cinematic()` returns
         // `Cinematic::default()` whose `HDR_EYE_ADAPT_SPEED` is 0; keep the base speed
         // rather than treating disabled grading as an IMGS requesting instant adaptation

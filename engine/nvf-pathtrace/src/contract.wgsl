@@ -41,7 +41,8 @@ struct PtInfo {
     sun_cos: f32,                    // cosine of its disc's half angle
     sun_light: vec3<f32>,            // irradiance on a surface facing it
     flags: u32,                      // PT_INFO_*
-    ambient: vec3<f32>,              // radiance a path that ends or escapes indoors takes
+    ambient: vec3<f32>,              // radiance a path that ends or escapes indoors takes; outdoors x: how
+                                     // far the sky's colour goes to grey
     sky_scale: f32,                  // on the sky cube's texels
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
@@ -99,7 +100,7 @@ struct PtFrame {
     prev_eye: vec3<f32>, flags: u32,      // PT_FRAME_*
     size: vec2<u32>, bounces: u32, candidates: u32,
     clamp_indirect: f32, pixel_cone: f32, accumulated: u32, view: u32,   // view: the debug view
-    bounce_gain: f32, spare_0: u32, spare_1: u32, spare_2: u32,   // on the colour of what a ray meets; 0: 1
+    bounce_gain: f32, glow_gain: f32, spare_0: u32, spare_1: u32,   // on the colour and on the glow of what a ray meets; 0: 1
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

@@ -81,6 +81,23 @@ fn pt_to_lamp(lamp: PtLamp, at: vec3<f32>, u: vec2<f32>) -> PtToLamp {
     return out;
 }
 
+// How near its lamp a fixture is the lamp's own housing, and how near anything is what the lamp is set
+// into, in game units [design]: the game hangs its lights a little below their models, or in them.
+const PT_HOUSING: f32 = 48.0;
+const PT_SOCKET: f32 = 12.0;
+
+// Whether a lamp's light gets from `reach` along the ray to its start. Every object stands in its way,
+// a lamp post or another lamp's housing too; only what holds this lamp does not.
+fn pt_lamp_open(start: vec3<f32>, dir: vec3<f32>, tmin: f32, reach: f32, skip: u32) -> bool {
+    let housing = reach - PT_HOUSING;
+    if housing > tmin && !pt_visible(start, dir, tmin, housing, PT_MASK_ALL & ~skip) {
+        return false;
+    }
+    let from_t = max(housing, tmin);
+    let socket = reach - PT_SOCKET;
+    return socket <= from_t || pt_visible(start, dir, from_t, socket, PT_MASK_LAMP & ~skip);
+}
+
 // The direct ray's part of a light of `density`, against a specular ray of `other`.
 fn pt_direct_part(density: f32, other: f32, shared_light: bool) -> f32 {
     return select(1.0, density / (density + other), shared_light && density > 0.0);
@@ -132,8 +149,7 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
             }
         }
         if kept_target > 0.0 {
-            let mask = PT_MASK_LAMP & ~v.skip;
-            if kept.reach <= v.lift || pt_visible(pt_start(v, kept.dir), kept.dir, 0.5 * v.lift, kept.reach, mask) {
+            if pt_lamp_open(pt_start(v, kept.dir), kept.dir, 0.5 * v.lift, kept.reach, v.skip) {
                 let light = kept.light * (total / kept_target * every);
                 out.diffuse += light * kept_diffuse;
                 out.specular += light * kept_specular;
@@ -148,10 +164,9 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
         let diffuse = pt_diffuse(v.bsdf, dir);
         let lobe = pt_specular(v.bsdf, dir);
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
-        let through = (pt_info.flags & PT_SUN_THROUGH) != 0u;
-        let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares && !through);
+        let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            if through || pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
+            if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
                 let light = pt_info.sun_light * 2.0 / (1.0 + pt_info.sun_cos);
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
@@ -179,13 +194,13 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
         let theirs = (1.0 + sqrt(1.0 - sin2)) / (2.0 * PT_PI * sin2);
         let at = along - sqrt(r2 - off2);
         // Its own housing may be what the ray hit.
-        if at > hit_at && !pt_visible(start, dir, 0.5 * v.lift, at, PT_MASK_LAMP & ~v.skip) {
+        if at > hit_at && !pt_lamp_open(start, dir, 0.5 * v.lift, at, v.skip) {
             continue;
         }
         sum += pt_lamp_light(lamp, v.position) / (PT_PI * sin2) * (density / (density + theirs));
     }
     let rise = 1.0 - pt_info.sun_cos;
-    if hit_at >= PT_FAR && rise > 0.0 && (pt_info.flags & PT_SUN_THROUGH) == 0u && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
+    if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
         sum += pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
@@ -346,7 +361,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         s.ng = select(s.ng, -s.ng, dot(s.ng, next.dir) > 0.0);
         s.ns = select(s.ns, -s.ns, dot(s.ns, s.ng) < 0.0);
         if !(s.has_lamp && !next.specular) {
-            found += s.emissive;
+            found += s.emissive * select(1.0, pt_frame.glow_gain, pt_frame.glow_gain > 0.0);
         }
         if bounce == 0u { seen += carried * found; } else { bounced += carried * found; }
         if s.unlit {

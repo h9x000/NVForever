@@ -55,13 +55,27 @@ fn nvf_pt_face(frag_coord: vec4<f32>, world_normal: vec3<f32>) -> vec3<f32> {
     return nvf_pt_facing(select(world_normal, n, l2 > 1e-12 && l2 < 1e30), -p);
 }
 
+// A glowing surface in the picture [design]: a window, a tube or a lamp's glass is the light of the
+// room, so it is drawn far past white, the brightest in its own colour, for the film curve and the
+// bloom to hold. Dim glows (a screen, a dial) stay as they are.
+fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
+    let most = max(e.r, max(e.g, e.b));
+    if !(most > 0.0) {
+        return e;
+    }
+    let shines = smoothstep(0.25, 0.9, most);
+    let pure = mix(vec3(1.0), e / most, 0.8 * shines);
+    let lit = e * pure * mix(1.0, 3.0, shines);
+    return lit * min(1.0, 16.0 / max(max(lit.r, max(lit.g, lit.b)), 1e-4));
+}
+
 // The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
 // nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
 // floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
 // Material sets of their own (F0 0.04 and up) and metals are left as they are.
 fn nvf_pt_gloss(roughness: f32, reflectance: f32, metallic: f32) -> vec2<f32> {
     let m = smoothstep(0.02, 0.32, reflectance) * f32(metallic < 0.01 && reflectance < 0.45);
-    return vec2(mix(roughness, min(roughness, 0.38), 0.75 * m), mix(reflectance, 0.5, m));
+    return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
 }
 
 // The four targets for the surface `in`, as the lighting call would have taken it. `face`: the
