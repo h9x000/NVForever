@@ -28,6 +28,28 @@ Water, glass, particles, blended decals, clouds, fog, the upscaler, exposure, bl
 follow as without it. The light is linear, in Physical lighting's units, so Physical lighting is on with
 it whatever its row says.
 
+## The look
+
+Path tracing aims at a photograph, not at the original's picture [design: owner 2026-12-24]. The numbers
+are constants with a comment each; all are chosen by eye on a dozen places unless it says otherwise.
+
+- **Lamps** (`lights.rs`): the light falls off by the distance's square (`light.wgsl` `pt_lamp_natural`),
+  twice the raster's brightness indoors and four times outdoors, a third less coloured. Every lamp casts
+  shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
+  units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
+  under or inside their models.
+- **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
+  (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to three times,
+  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
+- **Sky and sun**: the sky lights 3.5 times as much as its cube, 1.2 at night; the night's light is half
+  grey, the day's sky a third.
+- **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
+  or violet; a fifth of the ambient and a third of the fog stay. Bounces send on 1.5 times what the texture's colour
+  says, since the textures have shade painted in.
+- **The camera** (`look.rs`): AgX, an exposure for day, sunset, night and indoors, bloom, a little more
+  saturation. It stands in for the preset Default alone; one the player picked is used as it is, and
+  Toggle Visual Preset still shows the plain picture.
+
 ## The run's choice
 
 `path_tracing::settings::decide`, before the renderer is made: `--graphics-only path-tracing`, then the
@@ -70,7 +92,9 @@ picture until the next start.
 | `shadow-resolution` | kept | | still sizes the maps of lamps in views of their own |
 | `volumetric-clouds`, `cloud-height`, `night-sky-detail` | kept | | the sky |
 | `aerial-perspective`, `desert-haze`, `heat-haze` | kept | | fog, and the finished picture |
-| `tonemap-preset`, `bloom`, `grade`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
+| `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
+| `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
+| `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
 | `water-reflections`, `water-effects` | kept | | water is drawn after the composite and reflects its picture |
 | `distant-lod`, `full-detail`, `distant-objects`, `distant-lights`, `grass`, the distances, `smooth-terrain`, `decal-limit`, `occlusion-culling` | kept | | what is drawn |
 | `texture-size`, `texture-streaming`, `anisotropic`, `authored-materials`, `terrain-*`, `mesh-terrain-blend` | kept | | the surfaces |
@@ -112,6 +136,14 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
+  `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
+  `traced-instance`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
+- `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
+  `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
+  `indoor-grey`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+- `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.
