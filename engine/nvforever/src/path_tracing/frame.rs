@@ -1,7 +1,39 @@
 //! What a frame of the tracer is: the view in scene space, its history's validity, and the textures
 //! the passes hand to one another.
 
+use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::{core_3d::NvfSurfaceBuffer, prepass::ViewPrepassTextures};
+use bevy::diagnostic::FrameCount;
+use bevy::math::{Affine3A, DAffine3, DMat4, Vec4Swizzles};
 use bevy::prelude::*;
+use bevy::render::{
+    camera::TemporalJitter,
+    renderer::{RenderDevice, RenderQueue},
+    sync_world::RenderEntity,
+    view::ExtractedView,
+    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+};
+use nvf_pathtrace::denoise::History;
+use nvf_pathtrace::layout::{bytes, FRAME_REFERENCE, FRAME_RESET, FRAME_WORDS};
+use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WHITE_NOISE, VIEWS};
+
+use super::scene::{SceneBindings, SceneOrigin};
+use super::trace::Kernels;
+use crate::upscaler::prep::{UpscaleCamera, UpscaleSettings};
+
+/// The developer aid: `1` gathers the plain mean of every frame since the camera last moved.
+const REFERENCE_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE";
+/// The developer aid: one of nvf_pathtrace's [`VIEWS`] in the picture's place.
+const VIEW_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_VIEW";
+
+/// What a frame is traced with [design]: three bounces after the first surface, the best of 16
+/// lamps a vertex, bounced light held to 8 times what the display shows white.
+const BOUNCES: u32 = 3;
+const CANDIDATES: u32 = 16;
+const CLAMP_INDIRECT: f32 = 8.0;
+/// The reference's: every lamp of any cell.
+const REFERENCE_BOUNCES: u32 = 8;
+const REFERENCE_CANDIDATES: u32 = 4096;
 
 /// Render world: this frame's uniform (`PtFrame`) and what every pass checks first. Absent in a
 /// frame that is not traced.
@@ -15,22 +47,411 @@ pub(crate) struct Frame {
     pub(crate) reset: bool,
     pub(crate) reference: bool,
     pub(crate) uniform: wgpu::Buffer,
+    /// The engine's frame number.
+    pub(super) number: u32,
+    /// The kernels and the scene are there: else the composite lights the surfaces flatly.
+    pub(super) traced: bool,
+    /// `PtFrame::view`.
+    pub(super) shown: u32,
 }
 
 /// The formats of [`Signals`].
-pub(crate) const SIGNAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const SIGNAL_FORMAT: wgpu::TextureFormat = trace::SIGNAL_FORMAT;
 
 /// Render world: the tracer's results and the denoiser's, each of [`Frame::size`], single-sampled.
 /// rgb is light with the surface's own colour divided out: `diffuse` is multiplied by
-/// base x (1 - metallic), `specular` by the split-sum weight of F0 and roughness (denoise.rs has
-/// the one function for it); a is the first bounce's hit distance in units (0: none).
+/// base x (1 - metallic), `specular` by the split-sum weight of F0 and roughness (common.wgsl
+/// `pt_specular_weight`); a is the first bounce's hit distance in units (0: none, 60000: the sky).
 #[derive(Resource, Clone)]
 pub(crate) struct Signals {
     pub(crate) size: UVec2,
     pub(crate) diffuse: wgpu::TextureView,
     pub(crate) specular: wgpu::TextureView,
+    /// The traced ones again while the denoiser rests.
     pub(crate) denoised_diffuse: wgpu::TextureView,
     pub(crate) denoised_specular: wgpu::TextureView,
 }
 
-pub(super) fn build(_app: &mut App) {}
+/// Render world: the world camera as its history sees it, with the upscalers' rules for a cut.
+#[derive(Resource, Default)]
+struct Eye(Option<(Entity, UpscaleCamera)>);
+
+/// The developer aids, read once.
+#[derive(Resource, Default)]
+struct Aids {
+    reference: bool,
+    view: u32,
+}
+
+/// Render world: what the passes keep from frame to frame.
+#[derive(Resource, Default)]
+pub(super) struct Work {
+    past: Option<Past>,
+    uniform: Option<wgpu::Buffer>,
+    /// Bound where the camera draws no motion vectors.
+    no_motion: Option<wgpu::TextureView>,
+    pub(super) raw: Option<Raw>,
+    pub(super) history: Option<History>,
+    pub(super) sums: Option<Sums>,
+    /// Frames in [`Work::sums`] with this one.
+    accumulated: u32,
+    /// The frame whose light is in `raw`, in the denoiser's result, in the reference's.
+    pub(super) raw_of: Option<u32>,
+    pub(super) denoised_of: Option<u32>,
+    pub(super) sums_of: Option<u32>,
+}
+
+/// A frame as the next one looks back at it.
+#[derive(Clone, Copy)]
+struct Past {
+    view: Entity,
+    camera: UpscaleCamera,
+    size: UVec2,
+    origin: Vec3,
+    shot: Shot,
+}
+
+/// Where a frame was drawn from: world space, the projection without and with the jitter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Shot {
+    world_from_view: Affine3A,
+    clip_from_view: Mat4,
+    jittered: Mat4,
+}
+
+impl Shot {
+    fn eye(&self, origin: Vec3) -> Vec3 {
+        (self.world_from_view.translation.as_dvec3() - origin.as_dvec3()).as_vec3()
+    }
+
+    /// Scene space (relative to `origin`) from this shot's jittered clip space, and its clip space
+    /// without the jitter from scene space. In f64: at 1e5 units an f32 would shake them.
+    fn matrices(&self, origin: Vec3) -> (Mat4, Mat4) {
+        let mut scene_from_view = DAffine3::from_mat4(Mat4::from(self.world_from_view).as_dmat4());
+        scene_from_view.translation -= origin.as_dvec3();
+        let scene_from_view = DMat4::from(scene_from_view);
+        ((scene_from_view * self.jittered.as_dmat4().inverse()).as_mat4(), (self.clip_from_view.as_dmat4() * scene_from_view.inverse()).as_mat4())
+    }
+
+    /// The angle one of `height` pixels spans.
+    fn pixel_cone(&self, height: u32) -> f32 {
+        2.0 / (self.clip_from_view.y_axis.y * height.max(1) as f32)
+    }
+
+    /// The same picture but for the jitter.
+    fn still(&self, other: &Shot) -> bool {
+        self.world_from_view == other.world_from_view && self.clip_from_view == other.clip_from_view
+    }
+}
+
+/// The number of the view a developer asks for by name; none: 0.
+fn view_named(name: &str) -> Option<u32> {
+    VIEWS.iter().position(|v| *v == name.trim()).map(|i| i as u32 + 1)
+}
+
+impl Aids {
+    fn read() -> Aids {
+        let reference = crate::dev_aids::var(REFERENCE_AID).is_some_and(|v| v.trim() == "1");
+        let view = crate::dev_aids::var(VIEW_AID).map_or(0, |name| {
+            view_named(&name).unwrap_or_else(|| {
+                warn!("path tracing: {VIEW_AID}={name}: not one of {}", VIEWS.join(", "));
+                0
+            })
+        });
+        if reference {
+            info!("path tracing: developer aid {REFERENCE_AID}=1, the mean of all frames while the camera stands still");
+        }
+        Aids { reference, view }
+    }
+}
+
+pub(super) fn build(app: &mut App) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+    render_app
+        .init_resource::<Eye>()
+        .init_resource::<Work>()
+        .insert_resource(Aids::read())
+        .add_systems(ExtractSchedule, extract)
+        .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups));
+}
+
+/// The world camera, by the filter every world system finds it by: never the Pip-Boy's, a menu's, a
+/// scope's or the reflection's.
+#[allow(clippy::type_complexity)]
+fn extract(
+    mut eye: ResMut<Eye>,
+    cameras: Extract<Query<(RenderEntity, &Camera, &Projection, &GlobalTransform), crate::fly::WorldCamera>>,
+    frame: Extract<Res<FrameCount>>,
+    time: Extract<Res<Time<Real>>>,
+    loading: Extract<Option<Res<nvf_play::loading::Loading>>>,
+    play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
+    swaps: Extract<Option<Res<nvf_play::seamless::SwapCount>>>,
+) {
+    eye.0 = cameras.single().ok().filter(|(_, camera, ..)| camera.is_active).and_then(|(entity, _, projection, transform)| {
+        let Projection::Perspective(lens) = projection else { return None };
+        let camera = UpscaleCamera {
+            // One and the same: a new upscaler shows as a new size.
+            settings: UpscaleSettings::default(),
+            translation: transform.translation(),
+            rotation: transform.rotation(),
+            near: lens.near,
+            fov: lens.fov,
+            frame: frame.0,
+            delta_ms: (time.delta_secs() * 1000.0).max(1.0),
+            loading_generation: loading.as_ref().map_or(0, |loading| loading.shown),
+            swap_generation: swaps.as_ref().map_or(0, |swaps| swaps.0),
+            play_state: play_state.as_ref().map(|state| *state.get()),
+            screen_mark: false,
+        };
+        Some((entity, camera))
+    });
+}
+
+/// No history to look back at: another view, a new size, or a cut by the upscalers' rules.
+fn cut(past: Option<&Past>, view: Entity, camera: &UpscaleCamera, size: UVec2) -> bool {
+    past.is_none_or(|past| past.view != view || past.size != size || camera.cut_from(&past.camera))
+}
+
+/// The `PtFrame` of a shot. `past`: the shot its history is of, the same one where it has none.
+fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2) -> trace::Frame {
+    let (world_from_clip, clip_from_world) = now.matrices(origin);
+    let (prev_world_from_clip, prev_clip_from_world) = past.matrices(origin);
+    trace::Frame {
+        world_from_clip: world_from_clip.to_cols_array(),
+        clip_from_world: clip_from_world.to_cols_array(),
+        prev_clip_from_world: prev_clip_from_world.to_cols_array(),
+        prev_world_from_clip: prev_world_from_clip.to_cols_array(),
+        eye: now.eye(origin).to_array(),
+        prev_eye: past.eye(origin).to_array(),
+        frame: 0,
+        flags: 0,
+        size: size.to_array(),
+        bounces: BOUNCES,
+        candidates: CANDIDATES,
+        clamp_indirect: CLAMP_INDIRECT,
+        pixel_cone: now.pixel_cone(size.y),
+        accumulated: 0,
+        view: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn prepare(
+    mut commands: Commands,
+    mut work: ResMut<Work>,
+    (eye, aids): (Res<Eye>, Res<Aids>),
+    origin: Option<Res<SceneOrigin>>,
+    kernels: Option<Res<Kernels>>,
+    bindings: Option<Res<SceneBindings>>,
+    views: Query<(&ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>, Option<&ViewPrepassTextures>, &Msaa)>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+) {
+    let work = &mut *work;
+    let device = device.wgpu_device();
+    let seen = eye.0.filter(|_| super::on()).and_then(|(view, camera)| {
+        let (extracted, jitter, size, prepass, msaa) = views.get(view).ok()?;
+        let drawn = extracted.main_pass_viewport(size);
+        let size = drawn.zw();
+        let fits = *msaa == Msaa::Off && drawn.xy() == UVec2::ZERO && size.min_element() > 0;
+        fits.then_some((view, camera, extracted, jitter, size, prepass.is_some_and(|p| p.motion_vectors.is_some())))
+    });
+    let Some((view, camera, extracted, jitter, size, motion)) = seen else {
+        commands.remove_resource::<Frame>();
+        commands.remove_resource::<Signals>();
+        // The next frame's number says the history is not its own; the textures go now.
+        *work = Work { uniform: work.uniform.take(), no_motion: work.no_motion.take(), ..default() };
+        return;
+    };
+    let origin = origin.map_or(Vec3::ZERO, |o| o.0);
+    let clip_from_view = extracted.clip_from_view;
+    let mut jittered = clip_from_view;
+    if let Some(jitter) = jitter {
+        jitter.jitter_projection(&mut jittered, size.as_vec2());
+    }
+    let shot = Shot { world_from_view: extracted.world_from_view.affine(), clip_from_view, jittered };
+    let reset = cut(work.past.as_ref(), view, &camera, size);
+    let past = work.past.filter(|_| !reset);
+    let traced = bindings.is_some() && kernels.as_ref().is_some_and(|k| k.tracer().is_some());
+    let reconstructing = super::reconstructing() && !aids.reference;
+
+    let asked = size.to_array();
+    if work.raw.as_ref().is_none_or(|raw| raw.size != asked) {
+        work.raw = Some(Raw::new(device, asked));
+        work.raw_of = None;
+    }
+    if aids.reference || reconstructing {
+        // 128 bytes a pixel, not kept for nothing.
+        work.history = None;
+    } else if work.history.as_ref().is_none_or(|h| h.size() != asked) {
+        work.history = Some(History::new(device, asked));
+        work.denoised_of = None;
+    }
+    if aids.reference && work.sums.as_ref().is_none_or(|s| s.size() != asked) {
+        work.sums = Some(Sums::new(device, asked));
+        work.sums_of = None;
+    }
+    let before = camera.frame.wrapping_sub(1);
+    let goes_on = work.sums_of == Some(before) && past.is_some_and(|p| p.shot.still(&shot) && p.origin == origin);
+    work.accumulated = if goes_on { work.accumulated + 1 } else { 0 };
+
+    let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size);
+    // The denoiser's own history is its last frame's, or none.
+    let forgets = reset || work.denoised_of != Some(before);
+    frame.frame = camera.frame;
+    frame.flags = [(forgets, FRAME_RESET), (aids.reference, FRAME_REFERENCE), (reconstructing, FRAME_WHITE_NOISE), (!motion, FRAME_NO_MOTION), (!traced, FRAME_UNTRACED)]
+        .iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |flags, (_, flag)| flags | flag);
+    if aids.reference {
+        frame.bounces = REFERENCE_BOUNCES;
+        frame.candidates = REFERENCE_CANDIDATES;
+    }
+    frame.accumulated = work.accumulated;
+    frame.view = aids.view;
+    let uniform = work.uniform.get_or_insert_with(|| {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_frame"), size: 4 * FRAME_WORDS as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+    });
+    queue.write_buffer(uniform, 0, &bytes(&frame.words()));
+    work.no_motion.get_or_insert_with(|| {
+        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pt_no_motion"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        texture.create_view(&Default::default())
+    });
+    commands.insert_resource(Frame { view, size, reset, reference: aids.reference, uniform: uniform.clone(), number: camera.frame, traced, shown: aids.view });
+    if let Some(raw) = &work.raw {
+        let [diffuse, specular] = match (&work.history, &work.sums) {
+            (Some(history), _) => history.result(),
+            (None, Some(sums)) => [&sums.diffuse, &sums.specular],
+            (None, None) => [&raw.diffuse, &raw.specular],
+        };
+        commands.insert_resource(Signals { size, diffuse: raw.diffuse.clone(), specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
+    }
+    work.past = Some(Past { view, camera, size, origin, shot });
+}
+
+/// The raster's surfaces as the kernels bind them; none while a target is missing. A free function
+/// of the motion's stand-in, so that a pass can hold the rest of [`Work`] beside it.
+pub(super) fn surfaces<'a>(buffer: &'a NvfSurfaceBuffer, prepass: &'a ViewPrepassTextures, no_motion: &'a wgpu::TextureView) -> Option<Surfaces<'a>> {
+    let target = |index| buffer.reader_view(index).map(|v| &**v);
+    Some(Surfaces {
+        targets: [target(0)?, target(1)?, target(2)?, target(3)?],
+        depth: prepass.depth_only_view()?,
+        motion: prepass.motion_vectors_view().map_or(no_motion, |v| v),
+    })
+}
+
+impl Work {
+    pub(super) fn no_motion(&self) -> Option<wgpu::TextureView> {
+        self.no_motion.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::camera::CameraProjection;
+    use bevy::math::Vec3Swizzles;
+
+    fn shot(at: Vec3, jitter: Vec2) -> Shot {
+        let clip_from_view = PerspectiveProjection { fov: 1.2, aspect_ratio: 16.0 / 9.0, near: 5.0, ..default() }.get_clip_from_view();
+        let mut jittered = clip_from_view;
+        TemporalJitter { offset: jitter }.jitter_projection(&mut jittered, Vec2::new(1280.0, 720.0));
+        Shot { world_from_view: Transform::from_translation(at).looking_to(Vec3::new(1.0, 0.4, -0.2), Vec3::Z).compute_affine(), clip_from_view, jittered }
+    }
+
+    fn camera(frame: u32) -> UpscaleCamera {
+        UpscaleCamera {
+            settings: UpscaleSettings::default(),
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            near: 5.0,
+            fov: 1.0,
+            frame,
+            delta_ms: 16.0,
+            loading_generation: 0,
+            swap_generation: 0,
+            play_state: None,
+            screen_mark: false,
+        }
+    }
+
+    /// A point far out in the world, found again from its depth, and where the last frame saw it:
+    /// also when the scene's origin moved between the two.
+    #[test]
+    fn a_far_point_comes_back_from_its_depth_and_from_the_last_frame() {
+        let far = Vec3::new(120_000.0, -90_000.0, 8_000.0);
+        let (now, past) = (shot(far + Vec3::new(3.0, 1.0, 0.5), Vec2::new(0.3, -0.2)), shot(far, Vec2::new(-0.4, 0.1)));
+        let origin = Vec3::new(118_784.0, -90_112.0, 8_192.0);
+        let f = uniform(&now, &past, origin, UVec2::new(1280, 720));
+        let matrix = |m: [f32; 16]| Mat4::from_cols_array(&m);
+        let point = Vec3::from(f.eye) + Vec3::new(500.0, 230.0, -60.0);
+        for (whole, without, shot) in [(f.world_from_clip, f.clip_from_world, now), (f.prev_world_from_clip, f.prev_clip_from_world, past)] {
+            let clip = matrix(without).project_point3(point);
+            // The jitter moves the picture alone, by the same step at every depth.
+            let step = (shot.jittered.z_axis.xy() - shot.clip_from_view.z_axis.xy()) * -1.0;
+            let back = matrix(whole).project_point3((clip.xy() + step).extend(clip.z));
+            assert!(back.distance(point) < 0.05, "{back} {point}");
+        }
+        assert!((Vec3::from(f.eye) - Vec3::from(f.prev_eye)).distance(Vec3::new(3.0, 1.0, 0.5)) < 0.02);
+        // Another origin: the same picture.
+        let other = uniform(&now, &past, origin + Vec3::splat(4096.0), UVec2::new(1280, 720));
+        let a = matrix(f.prev_clip_from_world).project_point3(point);
+        let b = matrix(other.prev_clip_from_world).project_point3(point - Vec3::splat(4096.0));
+        assert!(a.distance(b) < 1e-5, "{a} {b}");
+    }
+
+    #[test]
+    fn a_pixels_cone_is_the_views_angle_over_its_rows() {
+        let cone = shot(Vec3::ZERO, Vec2::ZERO).pixel_cone(720);
+        assert!((cone - 2.0 * 0.6f32.tan() / 720.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn a_cut_a_new_size_and_another_view_start_the_history_over() {
+        let mut world = World::new();
+        let (view, other) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let size = UVec2::new(1280, 720);
+        let past = Past { view, camera: camera(7), size, origin: Vec3::ZERO, shot: shot(Vec3::ZERO, Vec2::ZERO) };
+        assert!(cut(None, view, &camera(8), size));
+        assert!(!cut(Some(&past), view, &camera(8), size));
+        assert!(cut(Some(&past), view, &camera(9), size), "a frame between was not traced");
+        assert!(cut(Some(&past), other, &camera(8), size));
+        assert!(cut(Some(&past), view, &camera(8), size / 2));
+        assert!(cut(Some(&past), view, &UpscaleCamera { translation: Vec3::X * 500.0, ..camera(8) }, size));
+        assert!(cut(Some(&past), view, &UpscaleCamera { swap_generation: 1, ..camera(8) }, size));
+    }
+
+    #[test]
+    fn the_jitter_alone_does_not_start_the_reference_over() {
+        let still = shot(Vec3::ONE, Vec2::ZERO);
+        assert!(still.still(&shot(Vec3::ONE, Vec2::splat(0.4))));
+        assert!(!still.still(&shot(Vec3::ONE * 1.01, Vec2::ZERO)));
+    }
+
+    #[test]
+    fn the_developers_views_have_names() {
+        assert_eq!(view_named("raw-diffuse"), Some(1));
+        assert_eq!(view_named(" traced-instance "), Some(10));
+        assert_eq!(view_named("lit"), None);
+    }
+
+    /// With path tracing not asked for, the plugin adds nothing of these parts.
+    #[test]
+    fn not_asked_for_nothing_is_added() {
+        assert!(!crate::path_tracing::asked());
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, bevy::app::SubApp::new());
+        app.add_plugins(crate::path_tracing::PathTracingPlugin);
+        let world = app.sub_app(RenderApp).world();
+        assert!(world.get_resource::<Work>().is_none() && world.get_resource::<Eye>().is_none() && world.get_resource::<Kernels>().is_none());
+    }
+}

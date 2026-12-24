@@ -17,7 +17,6 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 pub struct Gpu {
     pub device: wgpu::Device,
-    #[allow(dead_code)] // The first kernel's check submits on it.
     pub queue: wgpu::Queue,
     pub name: String,
 }

@@ -1,1 +1,354 @@
-//! The integrator: direct and bounced light of each pixel's surface, found with ray queries.
+//! The integrator: direct and bounced light of each pixel's surface, found with ray queries
+//! (`trace.wgsl`), and the reference that accumulates it (`reference.wgsl`). The frame's row
+//! ([`Frame`]) and the pieces the kernels here and in [`crate::denoise`] are made of.
+
+use crate::layout::{FRAME_WORDS, kernel};
+use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
+
+/// common.wgsl: what every kernel of the integrator, the denoiser and the composite has.
+pub const COMMON: &str = include_str!("common.wgsl");
+const TRACE: &str = include_str!("trace.wgsl");
+const REFERENCE: &str = include_str!("reference.wgsl");
+
+/// Bits of `PtFrame::flags` past the contract's (common.wgsl).
+pub const FRAME_WHITE_NOISE: u32 = 4;
+pub const FRAME_NO_MOTION: u32 = 8;
+pub const FRAME_UNTRACED: u32 = 16;
+
+/// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
+pub const VIEWS: [&str; 10] =
+    ["raw-diffuse", "raw-specular", "diffuse", "specular", "normal", "surface", "base", "traced-normal", "traced-base", "traced-instance"];
+
+/// Whether a view shows the traced signals themselves, not the denoiser's.
+pub fn view_is_raw(view: u32) -> bool {
+    matches!(view, 1 | 2) || view >= 8
+}
+
+/// The format of the traced and the denoised light.
+pub const SIGNAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// `PtFrame`. Matrices are column-major.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub world_from_clip: [f32; 16],
+    pub clip_from_world: [f32; 16],
+    pub prev_clip_from_world: [f32; 16],
+    pub prev_world_from_clip: [f32; 16],
+    pub eye: [f32; 3],
+    pub frame: u32,
+    pub prev_eye: [f32; 3],
+    pub flags: u32,
+    pub size: [u32; 2],
+    pub bounces: u32,
+    pub candidates: u32,
+    pub clamp_indirect: f32,
+    /// The angle a pixel spans, in radians.
+    pub pixel_cone: f32,
+    pub accumulated: u32,
+    pub view: u32,
+}
+
+impl Frame {
+    pub fn words(&self) -> [u32; FRAME_WORDS] {
+        let mut out = [0; FRAME_WORDS];
+        let matrices = [self.world_from_clip, self.clip_from_world, self.prev_clip_from_world, self.prev_world_from_clip];
+        for (word, value) in out.iter_mut().zip(matrices.iter().flatten()) {
+            *word = value.to_bits();
+        }
+        let [ex, ey, ez] = self.eye.map(f32::to_bits);
+        let [px, py, pz] = self.prev_eye.map(f32::to_bits);
+        out[64..].copy_from_slice(&[
+            ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
+            self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
+        ]);
+        out
+    }
+}
+
+/// The raster's surfaces of a frame (contract.wgsl "THE SURFACES"), as the kernels bind them.
+#[derive(Clone, Copy)]
+pub struct Surfaces<'a> {
+    pub targets: [&'a wgpu::TextureView; 4],
+    /// The depth aspect alone, single-sampled.
+    pub depth: &'a wgpu::TextureView,
+    /// Any float texture where the frame says [`FRAME_NO_MOTION`].
+    pub motion: &'a wgpu::TextureView,
+}
+
+/// The whole text of the tracing kernel. `library`: scene.wgsl, material.wgsl and light.wgsl, or
+/// what stands in for them.
+pub fn trace_text(library: &[&str]) -> String {
+    let mut parts = library.to_vec();
+    parts.extend([COMMON, TRACE]);
+    kernel(&parts)
+}
+
+pub fn reference_text() -> String {
+    kernel(&[COMMON, REFERENCE])
+}
+
+/// A bind group layout's entries, in binding order.
+pub(crate) struct Entries {
+    stages: ShaderStages,
+    list: Vec<wgpu::BindGroupLayoutEntry>,
+}
+
+impl Entries {
+    /// Binding 0, the frame's uniform.
+    pub(crate) fn new(stages: ShaderStages) -> Entries {
+        Entries { stages, list: Vec::new() }.uniform()
+    }
+
+    fn with(mut self, ty: BindingType) -> Entries {
+        self.list.push(wgpu::BindGroupLayoutEntry { binding: self.list.len() as u32, visibility: self.stages, ty, count: None });
+        self
+    }
+
+    pub(crate) fn uniform(self) -> Entries {
+        self.with(BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })
+    }
+
+    pub(crate) fn textures(self, count: usize, sample_type: TextureSampleType) -> Entries {
+        (0..count).fold(self, |e, _| e.with(BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false }))
+    }
+
+    pub(crate) fn floats(self, count: usize) -> Entries {
+        self.textures(count, TextureSampleType::Float { filterable: false })
+    }
+
+    pub(crate) fn outputs(self, formats: &[TextureFormat]) -> Entries {
+        formats.iter().fold(self, |e, format| {
+            e.with(BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: *format, view_dimension: TextureViewDimension::D2 })
+        })
+    }
+
+    fn buffer(self) -> Entries {
+        self.with(BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None })
+    }
+
+    pub(crate) fn layout(&self, device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &self.list })
+    }
+}
+
+/// What a binding holds, in binding order.
+pub(crate) fn group(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, resources: Vec<wgpu::BindingResource<'_>>) -> wgpu::BindGroup {
+    let entries: Vec<_> = resources.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+}
+
+/// One compute kernel and the layout of its own group.
+pub(crate) struct Kernel {
+    pub(crate) label: &'static str,
+    pub(crate) layout: wgpu::BindGroupLayout,
+    pub(crate) pipeline: wgpu::ComputePipeline,
+}
+
+impl Kernel {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        entry: &str,
+        text: String,
+        entries: &Entries,
+        scene: &[&wgpu::BindGroupLayout],
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Kernel, String> {
+        crate::scoped(device, label, || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(text.into()) });
+            let layout = entries.layout(device, label);
+            let groups: Vec<_> = std::iter::once(&layout).chain(scene.iter().copied()).map(Some).collect();
+            let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&whole),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache,
+            });
+            Kernel { label, layout, pipeline }
+        })
+    }
+
+    /// One dispatch over `size` pixels.
+    pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder, groups: &[&wgpu::BindGroup], size: [u32; 2]) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(self.label), timestamp_writes: None });
+        pass.set_pipeline(&self.pipeline);
+        for (i, group) in groups.iter().enumerate() {
+            pass.set_bind_group(i as u32, *group, &[]);
+        }
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+    }
+}
+
+/// A texture the kernels write and read, `size` pixels.
+pub(crate) fn texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: TextureFormat) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// The traced light of a frame: diffuse, then specular ([`SIGNAL_FORMAT`]).
+#[derive(Clone)]
+pub struct Raw {
+    pub size: [u32; 2],
+    pub diffuse: wgpu::TextureView,
+    pub specular: wgpu::TextureView,
+}
+
+impl Raw {
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Raw {
+        Raw { size, diffuse: texture(device, "pt_raw_diffuse", size, SIGNAL_FORMAT), specular: texture(device, "pt_raw_specular", size, SIGNAL_FORMAT) }
+    }
+}
+
+/// The tracing kernel.
+pub struct Tracer {
+    kernel: Kernel,
+}
+
+impl Tracer {
+    /// `scene` and `arrays`: the layouts of [`crate::SceneLayouts`], or ones made alike. Takes
+    /// seconds where the driver has not seen the kernel: on a thread of its own.
+    pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]);
+        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays], cache)? })
+    }
+
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: [&wgpu::BindGroup; 2], out: &Raw) {
+        let mut own = vec![frame.as_entire_binding()];
+        own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
+        let own = group(device, "pt_trace", &self.kernel.layout, own);
+        self.kernel.run(encoder, &[&own, scene[0], scene[1]], out.size);
+    }
+}
+
+/// The reference's kernel.
+pub struct Accumulator {
+    kernel: Kernel,
+}
+
+/// The reference's running means, and as the composite reads them.
+pub struct Sums {
+    size: [u32; 2],
+    sums: wgpu::Buffer,
+    pub diffuse: wgpu::TextureView,
+    pub specular: wgpu::TextureView,
+}
+
+impl Sums {
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Sums {
+        let bytes = 32 * u64::from(size[0].max(1)) * u64::from(size[1].max(1));
+        Sums {
+            size,
+            sums: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_reference_sums"), size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
+            diffuse: texture(device, "pt_reference_diffuse", size, SIGNAL_FORMAT),
+            specular: texture(device, "pt_reference_specular", size, SIGNAL_FORMAT),
+        }
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+}
+
+impl Accumulator {
+    pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Result<Accumulator, String> {
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(2).buffer().outputs(&[SIGNAL_FORMAT; 2]);
+        Ok(Accumulator { kernel: Kernel::new(device, "pt_reference", "pt_accumulate", reference_text(), &entries, &[], cache)? })
+    }
+
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, raw: &Raw, sums: &Sums) {
+        let view = wgpu::BindingResource::TextureView;
+        let own = vec![frame.as_entire_binding(), view(&raw.diffuse), view(&raw.specular), sums.sums.as_entire_binding(), view(&sums.diffuse), view(&sums.specular)];
+        let own = group(device, "pt_reference", &self.kernel.layout, own);
+        self.kernel.run(encoder, &[&own], sums.size);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// The scene's library as contract.wgsl declares it, with nothing in it: what holds the kernels'
+    /// calls to the contract while the library's parts are made elsewhere.
+    pub(crate) const EMPTY_LIBRARY: &str = "
+struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }
+struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, reflectance: f32, transmission: f32, emissive: vec3<f32>, unlit: bool, has_lamp: bool }
+fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
+fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
+fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
+fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
+fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
+";
+
+    /// Parsed and validated with the capabilities the kernels' features give.
+    pub(crate) fn validated(name: &str, text: &str) -> naga::Module {
+        let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
+        module
+    }
+
+    #[test]
+    fn the_kernels_are_valid() {
+        validated("trace", &trace_text(&[EMPTY_LIBRARY]));
+        validated("reference", &reference_text());
+    }
+
+    #[test]
+    fn the_frames_words_are_where_the_shader_reads_them() {
+        let module = validated("reference", &reference_text());
+        let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("PtFrame")).expect("PtFrame");
+        let naga::TypeInner::Struct { members, .. } = &ty.inner else { panic!("PtFrame is no struct") };
+        let at = |name: &str| members.iter().find(|m| m.name.as_deref() == Some(name)).map(|m| m.offset as usize / 4).expect("a member");
+        let ramp = |from: f32| std::array::from_fn(|i| from + i as f32);
+        let frame = Frame {
+            world_from_clip: ramp(100.0),
+            clip_from_world: ramp(200.0),
+            prev_clip_from_world: ramp(300.0),
+            prev_world_from_clip: ramp(400.0),
+            eye: [1.0, 2.0, 3.0],
+            frame: 4,
+            prev_eye: [5.0, 6.0, 7.0],
+            flags: 8,
+            size: [9, 10],
+            bounces: 11,
+            candidates: 12,
+            clamp_indirect: 13.0,
+            pixel_cone: 14.0,
+            accumulated: 15,
+            view: 16,
+        };
+        let words = frame.words();
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0)] {
+            assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
+        }
+        for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {
+            assert_eq!(words[at(name)], value, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_flags_and_views_are_the_shaders() {
+        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED)] {
+            assert!(COMMON.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+        for (i, view) in VIEWS.iter().enumerate() {
+            let name = view.replace('-', "_").to_uppercase();
+            assert!(COMMON.contains(&format!("const PT_VIEW_{name}: u32 = {}u;", i + 1)), "{name}");
+        }
+        assert!(view_is_raw(1) && !view_is_raw(3) && !view_is_raw(7) && view_is_raw(8));
+    }
+}
