@@ -3623,6 +3623,9 @@ pub fn spawn_model(
         {
             commands.entity(e).insert(crate::room_beam_census::RaySource::new(r, p.emittance, &path, s.block, rt * shape));
         }
+        if let Some(xemi) = p.emittance.filter(|_| s.external_emittance && !scenery && !billboard && posed.is_none() && crate::path_tracing::on()) {
+            commands.entity(e).insert(crate::path_tracing::fog::Window::new(xemi, &path, s.block, rt * shape));
+        }
         if let Some((tracked, original)) = blend {
             if tracked.reasons == 0 {
                 commands.entity(e).insert(crate::mesh_terrain_blend::BlendShape::new(original));

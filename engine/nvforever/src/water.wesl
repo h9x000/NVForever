@@ -965,7 +965,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     let turned = f32((nvf_mirror_rays - 1) * (1 - 2 * i)) * nvf_mirror_spread;
                     let nvf_mirror_ray = normalize(vec3(R.x, abs(R.y + turned) + 1.0e-3, R.z));
                     // Ripples too fine for the waves' textures blur what is seen by a degree or so.
-                    let seen = pt_mirror_seen(pos, pbr.N, nvf_mirror_ray, max(nvf_mirror_spread, 0.02), dist);
+                    let seen = pt_mirror_seen(pos, pbr.N, nvf_mirror_ray, true, max(nvf_mirror_spread, 0.02), dist);
                     var light = seen.light;
                     if seen.distance > 0.0 {
                         var pbr_seen = pbr;

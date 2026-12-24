@@ -2,7 +2,7 @@
 //! (`mirror.wgsl`): the library as one module there, its groups past the main pass's, and what stands
 //! in for the scene where a view has none.
 
-use crate::layout::{kernel, FRAME_WORDS, GEOMETRY_WORDS, INFO_WORDS, INSTANCE_WORDS, LAMP_WORDS, MATERIAL_WORDS};
+use crate::layout::{kernel, CLOUD_WORDS, FRAME_WORDS, GEOMETRY_WORDS, INFO_WORDS, INSTANCE_WORDS, LAMP_WORDS, MATERIAL_WORDS};
 use crate::{array_entries, scene_entries, SceneLayouts};
 use wgpu::util::DeviceExt;
 
@@ -81,6 +81,8 @@ impl Mirror {
         let mut entries = vec![entry(0, tlas.as_binding())];
         entries.extend(tables.iter().zip(1..).map(|(table, binding)| entry(binding, table.as_entire_binding())));
         entries.extend([entry(7, wgpu::BindingResource::TextureView(&cube)), entry(8, wgpu::BindingResource::Sampler(&sampler))]);
+        let cloud = zeros(CLOUD_WORDS, wgpu::BufferUsages::UNIFORM);
+        entries.extend([entry(9, cloud.as_entire_binding()), entry(10, wgpu::BindingResource::TextureView(&texture)), entry(11, wgpu::BindingResource::Sampler(&sampler))]);
         let scene = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pt_no_scene"), layout: &layouts.scene, entries: &entries });
         let (words, textures, samplers) = ([tables[1].as_entire_buffer_binding()], [&texture], [&sampler]);
         let arrays = device.create_bind_group(&wgpu::BindGroupDescriptor {

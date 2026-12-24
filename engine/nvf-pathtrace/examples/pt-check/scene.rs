@@ -1,7 +1,8 @@
 //! Scenes made in code, on the real bind groups (`nvf_pathtrace::SceneLayouts`).
 
 use nvf_pathtrace::SceneLayouts;
-use nvf_pathtrace::layout::{self, Geometry, Info, Instance, Lamp, Material, bytes};
+use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
+use nvf_pathtrace::layout::{self, Cloud, Geometry, Info, Instance, Lamp, Material, bytes};
 
 pub type V3 = [f32; 3];
 
@@ -111,6 +112,11 @@ pub struct Scene {
     tlas: wgpu::Tlas,
     blases: Vec<wgpu::Blas>,
     objects: Vec<(u8, V3)>,
+    /// The triangles of each object that glows, 0 of one that does not; whether they are listed.
+    glowing: Vec<u32>,
+    pub list: bool,
+    emitters: Emitters,
+    pub listed: Listed,
 }
 
 impl Scene {
@@ -131,7 +137,7 @@ impl Scene {
             geometries.extend(
                 Geometry { vertex_slab: 0, index_slab: 0, first_vertex, first_index, stride: 6, normal_at: 3, uv0_at: layout::NONE, uv1_at: layout::NONE, tangent_at: layout::NONE, color_at: layout::NONE, deformed_slab: layout::NONE, deformed_first: 0 }.words(),
             );
-            instances.extend(Instance { geometry: i as u32, material: i as u32, flags: 0, tag: 0 }.words());
+            instances.extend(Instance { geometry: i as u32, material: i as u32, flags: o.material.flags, tag: 0 }.words());
             materials.extend(o.material.words());
         }
         let input = wgpu::BufferUsages::BLAS_INPUT;
@@ -186,6 +192,10 @@ impl Scene {
         entries.extend(tables.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() }));
         entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&sky) });
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&sampler) });
+        let cloud = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("cloud"), contents: &bytes(&Cloud::default().words()), usage: wgpu::BufferUsages::UNIFORM });
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: cloud.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&white) });
+        entries.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&sampler) });
         let scene = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("check_scene"), layout: &layouts.scene, entries: &entries });
         let arrays = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("check_arrays"),
@@ -199,15 +209,23 @@ impl Scene {
         });
         let moves: Vec<u32> = plan.objects.iter().flat_map(|o| [o.speed[0], o.speed[1], o.speed[2], 0.0].map(f32::to_bits)).collect();
         let moves = storage("check_moves", &moves, none);
-        Scene { scene, arrays, moves, tlas, blases, objects: plan.objects.iter().map(|o| (o.mask, o.speed)).collect() }
+        let glows = |m: &Material| m.flags & layout::FLAG_HAS_LAMP == 0 && m.emissive.iter().any(|e| *e > 0.0);
+        let glowing = plan.objects.iter().map(|o| if glows(&o.material) { o.shape.indices.len() as u32 / 3 } else { 0 }).collect();
+        let mut emitters = Emitters::new(device);
+        let listed = emitters.flush(device, queue, [0.0; 3]).clone();
+        Scene { scene, arrays, moves, tlas, blases, glowing, list: true, emitters, listed, objects: plan.objects.iter().map(|o| (o.mask, o.speed)).collect() }
     }
 
     /// The instances where they are at frame `time`, built.
-    pub fn place(&mut self, encoder: &mut wgpu::CommandEncoder, time: f32) {
+    pub fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, time: f32) {
         for (i, (mask, speed)) in self.objects.iter().enumerate() {
             let [x, y, z] = scale(*speed, time);
-            self.tlas[i] = Some(wgpu::TlasInstance::new(&self.blases[i], [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z], i as u32, *mask));
+            let to_scene = [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z];
+            self.tlas[i] = Some(wgpu::TlasInstance::new(&self.blases[i], to_scene, i as u32, *mask));
+            let triangles = self.glowing[i];
+            self.emitters.set(i as u32, (self.list && triangles > 0).then_some(Emitter { triangles, to_scene }));
         }
+        self.listed = self.emitters.flush(device, queue, [0.0; 3]).clone();
         encoder.build_acceleration_structures([], [&self.tlas]);
     }
 }

@@ -1,0 +1,22 @@
+[[scenario]]
+name = "path-tracing-off"
+source = "docs/design/path-tracing.md: with the row Path tracing off (as in every preset) nothing of it exists: the room of path-tracing-interior with Physical lighting and Ambient occlusion on their own says no word of it, and both draw by their own rows"
+note = "any GPU"
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvf-pathtrace/src/**", "engine/nvf-pathtrace/Cargo.toml", "engine/nvforever/src/path_tracing.rs", "engine/nvforever/src/path_tracing/**",
+  "engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/**", "engine/nvf-assets/src/surface_pt.wesl",
+]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "960x540", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
+run_seconds = 14
+expect = [
+  { re = 'graphics: (?=.*ambient occlusion)(?=.*physical)', label = "the two rows on (the saloon, no path tracing)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "Ambient occlusion acts: nothing rests" },
+]
+forbid = [
+  { re = '(?i)path[ _]tracing|path-tracing(?!-off)', label = "a line about path tracing with its row off (the scenario's own folder is path-tracing-off)" },
+  { re = '\sERROR\s', label = "an ERROR line (the saloon, no path tracing)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (the saloon, no path tracing)" },
+  { text = "Shader validation error", label = "a shader that does not compile (the saloon, no path tracing)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the saloon, no path tracing)" },
+]

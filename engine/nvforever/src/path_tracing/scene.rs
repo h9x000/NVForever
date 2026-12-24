@@ -11,11 +11,14 @@
 //!   drawn, ahead of every ray.
 
 use bevy::core_pipeline::Core3d;
+use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::mesh::allocator::{MeshAllocator, MeshAllocatorSettings};
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue};
+use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::{init_gpu_resource, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 mod gather;
@@ -25,6 +28,7 @@ mod structures;
 mod tables;
 mod view;
 
+use super::clouds::CloudTable;
 use super::lights::LightTable;
 use super::materials::MaterialTable;
 
@@ -37,6 +41,11 @@ pub(crate) struct SceneBindings {
     pub(crate) scene: wgpu::BindGroup,
     pub(crate) arrays: wgpu::BindGroup,
 }
+
+/// Render world: the shapes in that structure that glow with no lamp to stand for them, which the tracer
+/// asks for light directly. There with the first [`SceneBindings`].
+#[derive(Resource, Clone)]
+pub(crate) struct SceneEmitters(pub(crate) nvf_pathtrace::aim::Listed);
 
 /// Render world: the point scene space is relative to this frame (`PtInfo::origin`), a multiple of
 /// [`ORIGIN_STEP`] near the eye, settled at extraction ([`SceneSystems::Extract`]).
@@ -64,9 +73,26 @@ pub(super) fn build(app: &mut App) {
             .configure_sets(Render, SceneSystems::Prepare.in_set(RenderSystems::PrepareBindGroups))
             .add_systems(ExtractSchedule, (gather::gather, gather::moves).chain().in_set(SceneSystems::Extract).run_if(resource_exists::<structures::Scene>))
             .add_systems(Render, prepare.in_set(SceneSystems::Prepare).run_if(resource_exists::<structures::Scene>))
+            .add_systems(ExtractSchedule, stats::census.after(SceneSystems::Extract).run_if(resource_exists::<stats::Stats>))
             .add_systems(Core3d, record.in_set(super::PtPass::Build).run_if(resource_exists::<structures::Scene>));
     }
+    app.add_systems(Last, widen.run_if(super::on));
     view::build(app);
+}
+
+/// Main world, ahead of the extraction: a mesh of 16-bit indices takes 32-bit ones, the only ones the
+/// kernels read. Not told as a change of the asset, which would send it to the device twice.
+fn widen(mut events: MessageReader<AssetEvent<Mesh>>, mut meshes: ResMut<Assets<Mesh>>) {
+    for event in events.read() {
+        let (AssetEvent::Added { id } | AssetEvent::Modified { id }) = event else { continue };
+        // Looked at first: a mesh already taken to the device has nothing here to change.
+        if !matches!(meshes.get(*id).and_then(|m| m.try_indices().ok()), Some(Indices::U16(_))) {
+            continue;
+        }
+        if let Some(Ok(indices)) = meshes.get_mut_untracked(*id).map(Mesh::try_indices_mut) {
+            *indices = Indices::U32(indices.iter().map(|i| i as u32).collect());
+        }
+    }
 }
 
 /// Why this device does not trace paths, or what admitted it all the same.
@@ -81,7 +107,7 @@ fn answer(features: wgpu::Features, limits: &wgpu::Limits, info: &wgpu::AdapterI
 
 fn admit(mut commands: Commands, adapter: Res<RenderAdapter>, device: Res<RenderDevice>, queue: Res<RenderQueue>, mut settings: ResMut<MeshAllocatorSettings>) {
     let info = adapter.get_info();
-    let made = answer(device.features(), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
+    let made = answer(crate::rt_settings::ray_features(device.wgpu_device()), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
     match made {
         Ok((scene, anyway)) => {
             if let Some(line) = anyway {
@@ -107,16 +133,18 @@ fn refuse(why: &str) {
 fn prepare(
     mut commands: Commands,
     (mut scene, mut shapes): (ResMut<structures::Scene>, ResMut<gather::Shapes>),
-    stats: Option<ResMut<stats::Stats>>,
-    origin: Res<SceneOrigin>,
+    (stats, origin): (Option<ResMut<stats::Stats>>, Res<SceneOrigin>),
     (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
-    (materials, lights): (Res<MaterialTable>, Res<LightTable>),
+    (materials, lights, clouds): (Res<MaterialTable>, Res<LightTable>, Res<CloudTable>),
+    (buffers, images, time): (Res<RenderAssets<GpuShaderBuffer>>, Res<RenderAssets<GpuImage>>, Res<Time>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
-    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights };
+    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, clouds: &clouds, buffers: &buffers, images: &images, seconds: time.elapsed_secs_wrapped() };
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);
+        let eye = shapes.eye;
+        commands.insert_resource(SceneEmitters(scene.emitters(&given, eye).clone()));
         bindings
     });
     match made {
@@ -130,7 +158,7 @@ fn prepare(
         }
     }
     if let Some(mut stats) = stats {
-        stats.frame(&shapes, &scene.counts);
+        stats.frame(&shapes, &scene.counts, || scene.sizes());
     }
 }
 
@@ -148,9 +176,27 @@ fn record(mut scene: ResMut<structures::Scene>, stats: Option<ResMut<stats::Stat
     }
 }
 
+/// Whether the scene has a NIF material's shapes, for the material table's tests.
+#[cfg(test)]
+pub(super) fn stops_a_ray(m: &nvf_assets::NifMaterial) -> bool {
+    judge::verdict(m).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_of_16_bit_indices_takes_32_bit_ones() {
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default()).init_asset::<Mesh>().add_systems(Last, widen);
+        let mut mesh = Mesh::from(Triangle2d::default());
+        mesh.insert_indices(Indices::U16(vec![0, 1, 2]));
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        app.update();
+        app.update();
+        assert!(matches!(app.world().resource::<Assets<Mesh>>().get(&mesh).unwrap().indices(), Some(Indices::U32(i)) if *i == [0, 1, 2]));
+    }
 
     /// With path tracing not asked for, the plugin adds nothing at all ([`super::super::on`]).
     #[test]

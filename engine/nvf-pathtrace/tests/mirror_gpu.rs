@@ -27,7 +27,7 @@ struct Out { diffuse: vec3<f32>, on: f32, seen: vec3<f32>, distance: f32 }
     let ask = asks[id.x];
     let up = vec3(0.0, 1.0, 0.0);
     let lit = pt_mirror_lit(ask.place, up, up, up, vec3(1.0), 1.0, 0.0, 100.0);
-    let seen = pt_mirror_seen(ask.place, up, normalize(ask.dir), 0.0, 100.0);
+    let seen = pt_mirror_seen(ask.place, up, normalize(ask.dir), false, 0.0, 100.0);
     out[id.x] = Out(lit.diffuse, f32(pt_mirror_on()), seen.light, seen.distance);
 }";
 
@@ -40,7 +40,7 @@ fn run(gpu: &Gpu, plan: &Plan, bounces: u32, asks: &[([f32; 3], [f32; 3])]) -> V
     let layouts = SceneLayouts::new(device);
     let mut scene = Scene::new(device, queue, &layouts, plan);
     let mut encoder = device.create_command_encoder(&Default::default());
-    scene.place(&mut encoder, 0.0);
+    scene.place(device, queue, &mut encoder, 0.0);
     queue.submit([encoder.finish()]);
     let words: Vec<u32> = asks.iter().flat_map(|(p, d)| [p[0], p[1], p[2], 0.0, d[0], d[1], d[2], 0.0]).map(f32::to_bits).collect();
     let make = |usage, words: &[u32]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes(words), usage });

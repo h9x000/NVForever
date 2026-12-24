@@ -233,3 +233,12 @@ fn the_readers_go_by_effective() {
         assert!(!text.contains(&["settings", ".choice"].concat()), "{name}: LightShadows::drawn");
     }
 }
+
+#[test]
+fn the_aids_numbers_are_pairs_and_the_rest_is_dropped() {
+    let one = |n: &str, v: f32| (n.to_string(), v);
+    assert_eq!(pairs("glow=3, sky = 2.5"), [one("glow", 3.0), one("sky", 2.5)]);
+    assert_eq!(pairs("glow=x,sky,lamp=-1,bounce=inf,=,ambient=0"), [one("ambient", 0.0)]);
+    assert!(pairs("").is_empty());
+    assert_eq!(tuned("no such name", 1.5), 1.5);
+}

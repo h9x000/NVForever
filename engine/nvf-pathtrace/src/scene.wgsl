@@ -6,7 +6,8 @@
 //   pt_closest(origin, dir, tmin, tmax, mask) -> PtHit     the nearest surface, t < 0: none
 //   pt_visible(origin, dir, tmin, tmax, mask) -> bool      whether nothing stands between
 //   Both hold alpha-tested triangles against `pt_alpha_solid`. pt_closest passes the back faces of
-//   PT_FLAG_CULL_BACK, as the picture does; pt_visible stops at both sides, as the sun's shadow maps do.
+//   PT_FLAG_CULL_BACK, as the picture does; pt_visible stops at both sides, as the sun's shadow maps do,
+//   and passes water.
 //
 // VERTICES, for material.wgsl. `g` is a row of `pt_geometries` (`pt_instances[hit.instance].geometry`).
 //   pt_triangle(g, primitive) -> vec3<u32>                 the triangle's corners, as vertices of the mesh
@@ -153,7 +154,7 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
 
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool {
     var query: ray_query;
-    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, tmin, tmax, origin, dir));
+    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask & ~PT_MASK_WATER, tmin, tmax, origin, dir));
     while rayQueryProceed(&query) {
         let seen = rayQueryGetCandidateIntersection(&query);
         if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {

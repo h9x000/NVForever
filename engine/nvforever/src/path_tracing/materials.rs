@@ -190,6 +190,10 @@ impl MaterialTable {
         if self.lamped.contains(&id) {
             row.flags |= FLAG_HAS_LAMP;
         }
+        // What may glow is listed for direct rays (`nvf_pathtrace::aim`).
+        if row.flags & layout::FLAG_UNLIT != 0 || row.emissive.iter().any(|e| *e > 0.0) {
+            row.flags |= layout::FLAG_GLOWS;
+        }
         let changed = held.is_none_or(|h| h.row != row);
         let at = old.unwrap_or_else(|| {
             self.free.pop().unwrap_or_else(|| {
@@ -389,6 +393,8 @@ pub(super) fn build(app: &mut App) {
                     extract_rows::<crate::tree::LeafMaterial>,
                     extract_rows::<crate::tree::BarkMaterial>,
                     extract_rows::<crate::tree::BillboardMaterial>,
+                    extract_rows::<crate::grass::GrassInstancedMaterial>,
+                    extract_rows::<crate::water::WaterMaterial>,
                     extract_rows::<crate::codemod_gltf_pbr::CodemodPbrMaterial>,
                     extract_rows::<StandardMaterial>,
                 ),
@@ -433,6 +439,21 @@ mod tests {
         t.put(material(3), draft(&[], vec![]));
         assert_eq!(t.row_of(material(3)).map(|r| r.0), Some(1));
         assert_eq!(t.words(0..1), layout::Material::default().words(), "row 0 stays the grey one");
+    }
+
+    #[test]
+    fn what_may_glow_is_marked() {
+        let mut t = MaterialTable::default();
+        let mut lit = draft(&[], vec![]);
+        lit.row.emissive[1] = 0.5;
+        let mut unlit = draft(&[], vec![]);
+        unlit.row.flags = layout::FLAG_UNLIT;
+        t.put(material(1), draft(&[], vec![]));
+        t.put(material(2), lit);
+        t.put(material(3), unlit);
+        assert_eq!(t.row_of(material(1)), Some((1, 0)));
+        assert_eq!(t.row_of(material(2)), Some((2, layout::FLAG_GLOWS)));
+        assert_eq!(t.row_of(material(3)), Some((3, layout::FLAG_UNLIT | layout::FLAG_GLOWS)));
     }
 
     #[test]

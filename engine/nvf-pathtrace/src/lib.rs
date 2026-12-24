@@ -10,7 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aim;
 pub mod denoise;
+pub mod fog;
 pub mod guides;
 pub mod layout;
 pub mod mirror;
@@ -52,8 +54,8 @@ pub fn supported(features: wgpu::Features, limits: &wgpu::Limits) -> Result<(), 
     if limits.max_binding_array_sampler_elements_per_shader_stage < SAMPLERS {
         return Err("the device binds too few samplers in an array".into());
     }
-    if limits.max_bind_groups < 3 {
-        return Err("the device binds fewer than 3 groups".into());
+    if limits.max_bind_groups < 4 {
+        return Err("the device binds fewer than 4 groups".into());
     }
     Ok(())
 }
@@ -86,6 +88,8 @@ pub(crate) fn scene_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut out = vec![read_entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None)];
     out.extend((1..7).map(|binding| read_entry(binding, READ, None)));
     out.extend([read_entry(7, texture(wgpu::TextureViewDimension::Cube), None), read_entry(8, SAMPLER, None)]);
+    let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+    out.extend([read_entry(9, uniform, None), read_entry(10, texture(wgpu::TextureViewDimension::D2), None), read_entry(11, SAMPLER, None)]);
     out
 }
 

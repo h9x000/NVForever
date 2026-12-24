@@ -34,7 +34,7 @@ const CLAMP_INDIRECT: f32 = 8.0;
 
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
-const BOUNCE_GAIN: f32 = 1.5;
+const BOUNCE_GAIN: f32 = 2.0;
 /// The reference's: every lamp of any cell.
 const REFERENCE_BOUNCES: u32 = 8;
 const REFERENCE_CANDIDATES: u32 = 4096;

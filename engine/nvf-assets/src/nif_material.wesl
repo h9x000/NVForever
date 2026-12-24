@@ -105,9 +105,9 @@ import bevy_pbr::{
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
-@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
-@if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) import nvf_assets::surface_pt::nvf_pt_metal_base;
+@if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
 // Path tracing: what is seen through is lit and mirrored by traced rays (nvf_assets traced_mirror.rs;
 // nvf-pathtrace mirror.wgsl).
 @if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass};
@@ -138,6 +138,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
+@if(NVF_PT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::{STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK};
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
@@ -1197,7 +1198,7 @@ fn nif_fragment(
     // F0 (> 0.02 so shadowed regions keep sky Fresnel), Kaplanyan & Hill (2016) Specular AA,
     // wrinkle cavity/fold AO, procedural micro-grain (leather pebble / cloth twill / brushed
     // metal), metallic hardware / env-mask separation, and cloth sheen strength in `thickness`.
-    @if(NVF_OUTFIT && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE) {
+    @if(NVF_OUTFIT && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_PT) {
         let outfit_dndx = dpdx(pbr_input.N);
         let outfit_dndy = dpdy(pbr_input.N);
         let outfit_n_var = dot(outfit_dndx, outfit_dndx) + dot(outfit_dndy, outfit_dndy);
@@ -1318,7 +1319,7 @@ fn nif_fragment(
     // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
     // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
     // eyes, hair, and display-value lighting are untouched.
-    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY && !NVF_PT) {
         let desert_dndx = dpdx(pbr_input.N);
         let desert_dndy = dpdy(pbr_input.N);
         let desert_n_var = dot(desert_dndx, desert_dndx) + dot(desert_dndy, desert_dndy);
@@ -1349,6 +1350,30 @@ fn nif_fragment(
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
             pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
             pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+        }
+    }
+    // NVForever path tracing surfaces [design]: the surface's class (surface_class.rs, handed over in
+    // the lanes only the Pip-Boy's screen has another use for) in place of the two rules above, by the
+    // rule a ray's hit has (material.wgsl `pt_look`), roughened by the normal map's variation within
+    // the pixel as they do. An authored set keeps its own numbers.
+    @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) var nvf_pt_gain = 1.0;
+    @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) {
+        let nvf_pt_dndx = dpdx(pbr_input.N);
+        let nvf_pt_dndy = dpdy(pbr_input.N);
+        var nvf_pt_mask = 1.0;
+        @if(VERTEX_UVS_A) let nvf_pt_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+        @if(VERTEX_UVS_A) { nvf_pt_mask = normal_map_texel(in.instance_index, nvf_pt_uv).a; }
+        @if(VERTEX_UVS_A && !NIF_SURFACE_BLEND) if nvf_pt_look_env_mask(surface.pipboy_b) {
+            nvf_pt_mask = env_mask_texel(in.instance_index, nvf_pt_uv);
+        }
+        if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 {
+            let nvf_pt_l = nvf_pt_look(surface.pipboy_b, nvf_pt_mask);
+            let nvf_pt_a = nvf_pt_l.x * nvf_pt_l.x;
+            let nvf_pt_var = clamp(0.25 * (dot(nvf_pt_dndx, nvf_pt_dndx) + dot(nvf_pt_dndy, nvf_pt_dndy)), 0.0, 0.18);
+            pbr_input.material.perceptual_roughness = clamp(sqrt(sqrt(nvf_pt_a * nvf_pt_a + nvf_pt_var)), nvf_pt_l.x, 0.98);
+            pbr_input.material.reflectance = vec3(nvf_pt_l.y);
+            pbr_input.material.metallic = nvf_pt_l.z;
+            nvf_pt_gain = nvf_pt_l.w;
         }
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
@@ -1638,6 +1663,10 @@ fn nif_fragment(
         pbr_input.material.metallic = nvf_pt_metallic;
         pbr_input.material.base_color = vec4(nvf_pt_metal_base(nvf_pt_base, surface.terrain.y, nvf_pt_metallic), pbr_input.material.base_color.a);
     }
+    // NVForever path tracing surfaces: the same lift for a class of metal, by its own gain.
+    @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) if nvf_pt_gain > 1.0 {
+        pbr_input.material.base_color = vec4(nvf_pt_metal_base(pbr_input.material.base_color.rgb, nvf_pt_gain, pbr_input.material.metallic), pbr_input.material.base_color.a);
+    }
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) if terrain_unlit { pbr_input.material.emissive = vec4(vec3(0.0), e.a); }
 
     // Kept out of the lighting sum: multiply_factor adds it in display values.
@@ -1747,7 +1776,9 @@ fn nif_fragment(
         // debug switch below.
         @if(!NIF_SURFACE_BLEND) let lit_rgb = out.color.rgb;
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
-        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(out.color.rgb + hot_e, out.color.a);
+        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR && !NVF_PT) out.color = vec4(out.color.rgb + hot_e, out.color.a);
+        // NVForever path tracing surfaces: a lit shape's own light shines as an unlit one's does.
+        @if(NVF_PT && !PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
         // Environment map (nif_material.rs NifSurface::env, env_how; docs/spec-notes/nif.md
         // §6 "Window glass and environment maps", "Environment maps on other shapes"): the
         // cube read in the view direction reflected about the normal (`env_lookup`), × the scale × the
@@ -1831,10 +1862,14 @@ fn nif_fragment(
         // NVForever path tracing surfaces [design]: a shape's painted environment map stands for
         // the room it mirrors, which the tracer finds. In its place the surface reflects as much
         // head on as the weight above gave the cube (0.18, 0.08 without a mask; window glass a
-        // reflectance of 1, F0 0.16) and is smoother by the same mask; Fresnel is the tracer's.
+        // reflectance of 1, F0 0.16) and is smoother by the same mask; Fresnel is the tracer's. A
+        // surface with a class has all of that from it (surface_class.rs `Shape::mirrors`).
         // Glass that mirrors by traced rays (NVF_TRACED_MIRROR) takes the same.
         @if(NVF_PT || NVF_TRACED_MIRROR) {
-        @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
+        @if(NVF_PT) let nvf_pt_painted = surface.pipboy_b.w <= 0.0 || surface.emissive_rule.w > 0.5;
+        // A blended shape takes nothing from its class above.
+        @if(!NVF_PT) let nvf_pt_painted = true;
+        @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 && nvf_pt_painted {
             var nvf_pt_mask = 1.0;
             @if(VERTEX_UVS_A) if surface.env.y > 0.5 && surface.env.y < 1.5 {
                 nvf_pt_mask = env_mask_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
@@ -1895,6 +1930,10 @@ fn nif_fragment(
             @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !TONEMAP_IN_SHADER) let unlit_blend = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
             @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !TONEMAP_IN_SHADER) if surface.emissive_rule.y > 0.0 || unlit_blend == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD || unlit_blend == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND || unlit_blend == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED {
                 out.color = vec4(unlit_e, out.color.a);
+                // NVForever path tracing surfaces: a cut-out sign's tubes are light sources too.
+                @if(NVF_PT) if unlit_blend == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE || unlit_blend == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK {
+                    out.color = vec4(nvf_pt_glowing(unlit_e), out.color.a);
+                }
             } else {
                 out.color = vec4(hot_light(vec3(0.0), unlit_e), out.color.a);
             }

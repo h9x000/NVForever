@@ -122,8 +122,9 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtM
         let specular = pt_specular(b, dir).value;
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
             if pt_visible(pt_mirror_start(p, b.ng, dir, lift), dir, 0.5 * lift, PT_MIRROR_FAR, PT_MASK_ALL) {
-                out.diffuse += pt_info.sun_light * diffuse;
-                out.specular += pt_info.sun_light * specular;
+                let light = pt_sun_light(p);
+                out.diffuse += light * diffuse;
+                out.specular += light * specular;
             }
         }
     }
@@ -163,12 +164,13 @@ fn pt_mirror_lit(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, ba
 }
 
 // What a mirror at a place of the world shows along `dir`: the nearest surface, lit by the lamps and the
-// sun with their shadows and by an estimate of the rest, or the sky. `spread`: how far a pixel's
+// sun with their shadows and by an estimate of the rest, or the sky. `from_water`:
+// the ray passes water. `spread`: how far a pixel's
 // normals turn the ray (radians): what it meets is seen as coarsely.
-fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, spread: f32, distance: f32) -> PtMirrorSeen {
+fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, from_water: bool, spread: f32, distance: f32) -> PtMirrorSeen {
     let p = world - pt_info.origin;
     let lift = pt_mirror_lift(p, distance);
-    let hit = pt_closest(pt_mirror_start(p, ng, dir, lift), dir, 0.5 * lift, PT_MIRROR_FAR, PT_MASK_ALL);
+    let hit = pt_closest(pt_mirror_start(p, ng, dir, lift), dir, 0.5 * lift, PT_MIRROR_FAR, select(PT_MASK_ALL, PT_MASK_ALL & ~PT_MASK_WATER, from_water));
     if hit.t < 0.0 {
         return PtMirrorSeen(pt_scrub(pt_miss(dir)), -1.0);
     }
@@ -212,7 +214,7 @@ fn pt_mirror_glass(world: vec3<f32>, n: vec3<f32>, face: vec3<f32>, eye: vec3<f3
     var seen = pt_mirror_ambient(dir) * PT_MIRROR_OPEN;
     let polish = pt_mirror_polish(roughness);
     if polish * weight > 0.002 {
-        seen = mix(seen, pt_mirror_seen(world, ng, dir, 0.0, distance).light, polish);
+        seen = mix(seen, pt_mirror_seen(world, ng, dir, false, 0.0, distance).light, polish);
     }
     let alpha = 1.0 - (1.0 - base.a) * (1.0 - weight);
     let color = (base.rgb * lit.diffuse + glow) * base.a * (1.0 - weight) + seen * weight + lit.specular * there;
