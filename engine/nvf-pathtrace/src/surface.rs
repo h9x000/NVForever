@@ -16,7 +16,6 @@ pub const EXTRA_GLOW: usize = 1;
 /// `PtMaterial::flags` above layout.rs's.
 pub const FLAG_EMISSIVE_PLAIN: u32 = 256;
 pub const FLAG_AUTHORED: u32 = 512;
-pub const FLAG_DULL: u32 = 1024;
 pub const FLAG_HOLES_INSIDE: u32 = 4096;
 pub const FLAG_EMISSIVE_ALONE: u32 = 8192;
 
@@ -24,6 +23,22 @@ pub const FLAG_EMISSIVE_ALONE: u32 = 8192;
 /// textures; and of a glTF row's: three slots of 8, then the normal map's scale.
 pub const TERRAIN_WORDS: usize = 14;
 pub const GLTF_WORDS: usize = 25;
+
+/// material.wgsl `pt_look`, which is surface_pt.wesl's `nvf_pt_look` too: roughness, reflectance,
+/// metalness and the gain of a metal's colour, of a class's packed look where its mask reads `mask`.
+pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
+    let step = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let [surface, metal, read, last] = look.map(|v| {
+        let w = v as u32;
+        [w & 255, (w >> 8) & 255, w >> 16].map(|b| b as f32 / 255.0)
+    });
+    let h = 0.5 + (step(-1.5, 1.5, (mask - read[0]) * read[1] * 100.0) - 0.5) * read[2];
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    [mix(surface[0], surface[1], h), surface[2], mix(metal[0], metal[1], step(metal[2], 1.0, h)), 1.0 + 11.0 * last[2]]
+}
 
 /// light.wgsl `pt_lamp_falloff`.
 pub fn lamp_falloff(distance_square: f32, range: f32) -> f32 {
@@ -84,7 +99,6 @@ mod tests {
         let mine = [
             ("PT_FLAG_EMISSIVE_PLAIN", FLAG_EMISSIVE_PLAIN),
             ("PT_FLAG_AUTHORED", FLAG_AUTHORED),
-            ("PT_FLAG_DULL", FLAG_DULL),
             ("PT_FLAG_HOLES_INSIDE", FLAG_HOLES_INSIDE),
             ("PT_FLAG_EMISSIVE_ALONE", FLAG_EMISSIVE_ALONE),
         ];
