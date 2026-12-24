@@ -230,8 +230,9 @@ What is lit is what `nif_material.wesl` has worked out by the time it writes the
 made to the material before that point reaches the traced light without knowing of it [design]:
 
 - **Texture sets with PBR values of their own** keep them; the rules by kind (`surface_class.rs`) are for the
-  game's own textures. Legacy PBR support (#8784, not in main) sets a shape's roughness when it is spawned, which
-  the tracer takes; its other half is in the block of the raster's highlight, left out under `NVF_PT`.
+  game's own textures. How they are to combine with Legacy PBR support
+  (#8784, not in main) is open: a shape with a kind takes the kind's roughness over the one that support gives it
+  when it is spawned, and its highlight block is one of those left out under `NVF_PT`.
 - **Weather mods** act through the sun, sky, clouds and fog of the weather in force, which the tracer reads each
   frame. `SKY_GAIN` and `DAY_GREY` (`lights.rs`) tone the sky's colour, so an author's colours come out more neutral.
 - **Surface weather of Code Mods** (docs/codemods/surface-weather.md) wets the material before the surfaces are
