@@ -112,6 +112,15 @@ impl Guides {
         self.filled.load(Ordering::Relaxed)
     }
 
+    /// Whether they are of `view` drawn at `size`.
+    pub(super) fn is_of(&self, view: Entity, size: UVec2) -> bool {
+        self.view == view && self.size == size
+    }
+
+    pub(super) fn all(&self) -> &Textures {
+        &self.textures
+    }
+
     /// Diffuse albedo, specular albedo, normal and roughness, specular hit distance.
     pub(crate) fn textures(&self) -> [&wgpu::Texture; 4] {
         [&self.textures.diffuse_albedo, &self.textures.specular_albedo, &self.textures.normal_roughness, &self.textures.specular_hit_distance]

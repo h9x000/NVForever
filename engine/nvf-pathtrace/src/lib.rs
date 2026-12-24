@@ -19,6 +19,7 @@ pub mod mirror;
 pub mod scene;
 pub mod surface;
 pub mod trace;
+pub mod water_guides;
 
 use std::future::Future;
 

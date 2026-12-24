@@ -39,6 +39,7 @@ pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod trace;
+pub(crate) mod water_guides;
 
 const UNSET: u8 = 0;
 const OFF: u8 = 1;
