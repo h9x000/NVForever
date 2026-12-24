@@ -73,6 +73,10 @@ pub(super) fn give(name: &str, value: Option<f32>) {
         given.extend(value.map(|v| (name.to_string(), v)));
     }
     VERSION.fetch_add(1, Ordering::Relaxed);
+    // The picture's and the air's numbers leave the light on the surfaces as it is.
+    if !name.starts_with(super::look::PREFIX) && !name.starts_with("air-") {
+        super::steps::tell();
+    }
 }
 
 pub(super) fn pairs(text: &str) -> Vec<(String, f32)> {
