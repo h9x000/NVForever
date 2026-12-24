@@ -14,6 +14,7 @@
 //! - The top level structure is built again only in a frame where something in it changed.
 
 use super::gather::{Form, Shape, Shapes};
+use super::judge::{self, Waiting};
 use super::tables::{Ranges, Rows, Slabs, Source, Table};
 use super::{LightTable, MaterialTable, SceneBindings};
 use bevy::math::{Affine3A, Vec3A};
@@ -23,8 +24,10 @@ use bevy::prelude::*;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, GEOMETRY_WORDS, INSTANCE_WORDS};
-use nvf_pathtrace::scene::{Deformer, Job, JobKind, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE};
+use nvf_pathtrace::scene::{Deformer, Grower, Job, JobKind, Patch, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE, WHOLE_WORDS};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
 use wgpu::{AccelerationStructureFlags, AccelerationStructureGeometryFlags, AccelerationStructureUpdateMode, BlasTriangleGeometrySizeDescriptor};
@@ -37,6 +40,14 @@ const BUDGET_LOADING: u32 = 2_500_000;
 const BATCH: u32 = 500_000;
 /// Frames a structure no shape uses is kept, for one that comes back.
 const IDLE: u32 = 240;
+/// Vertices of grass grown in a frame of play.
+const GRASS_VERTICES: u32 = 250_000;
+/// Vertices of all the grass in the scene: the patches farthest from the eye are left out past it.
+const GRASS_MOST: u32 = 1_000_000;
+/// Bytes of a record of grass.rs (`RECORD_BYTES`), one a vertex of the model.
+const GRASS_RECORD: u64 = 48;
+/// Rows of the moved vertices' slab a whole vertex takes.
+const WHOLE_ROWS: u32 = WHOLE_WORDS / DEFORMED_WORDS;
 /// The moved vertices' slab: element 0 of the vertex slabs.
 const DEFORMED: u32 = 0;
 /// The least vertices that slab holds.
@@ -54,6 +65,32 @@ struct Key {
 enum Built {
     Mesh(Key),
     Skin(u32),
+    Grass(u32),
+}
+
+/// What the scene keeps of a mesh's vertices itself, in the moved vertices' slab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moves {
+    Nothing,
+    /// Position and normal; the rest stays with the mesh.
+    Place,
+    /// Whole vertices: a row is not enough to align them, so a range has one row to spare.
+    Whole,
+}
+
+impl Moves {
+    fn rows(self, vertices: u32) -> u32 {
+        match self {
+            Moves::Nothing => 0,
+            Moves::Place => vertices,
+            Moves::Whole => vertices * WHOLE_ROWS + 1,
+        }
+    }
+}
+
+/// The first whole vertex in `rows`, in whole vertices.
+fn first_whole(rows: &Range<u32>) -> u32 {
+    rows.start.div_ceil(WHOLE_ROWS)
 }
 
 /// A structure and all that belongs to it.
@@ -63,8 +100,9 @@ struct Made {
     size: BlasTriangleGeometrySizeDescriptor,
     /// Its row of `pt_geometries`.
     geometry: u32,
-    /// Its moved vertices, in vertices of that slab.
+    /// Its moved vertices, in rows of that slab, and what of them is there.
     moved: Option<Range<u32>>,
+    moves: Moves,
     built: bool,
     /// The structure that stands in until this one is built.
     before: Option<wgpu::Blas>,
@@ -94,11 +132,19 @@ struct Skinned {
     origin: Vec3,
 }
 
+struct Grass {
+    opaque: bool,
+    made: Option<Made>,
+    /// When it was last grown.
+    frame: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stands {
     Nothing,
     Mesh(Key),
     Skin,
+    Grass,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,8 +165,19 @@ struct Held {
 struct Work {
     grown: Option<(wgpu::Buffer, u64)>,
     jobs: Vec<(Job, u32)>,
+    /// Patches to grow, each with its model's place in `models`.
+    patches: Vec<(Patch, usize)>,
+    models: Vec<Model>,
     builds: Vec<Built>,
     top: bool,
+}
+
+/// What a model's patches are grown from.
+struct Model {
+    material: UntypedAssetId,
+    vertices: wgpu::Buffer,
+    plants: wgpu::Buffer,
+    burn: wgpu::TextureView,
 }
 
 /// For the log.
@@ -129,6 +186,9 @@ pub(super) struct Counts {
     pub(super) shapes: usize,
     pub(super) structures: usize,
     pub(super) skinned: usize,
+    pub(super) grass: usize,
+    pub(super) grass_vertices: u32,
+    pub(super) grown_vertices: u32,
     pub(super) waiting: usize,
     pub(super) barred: usize,
     pub(super) built: usize,
@@ -164,6 +224,10 @@ pub(super) struct Given<'a> {
     pub(super) allocator: &'a MeshAllocator,
     pub(super) materials: &'a MaterialTable,
     pub(super) lights: &'a LightTable,
+    pub(super) buffers: &'a RenderAssets<GpuShaderBuffer>,
+    pub(super) images: &'a RenderAssets<GpuImage>,
+    /// The picture's own time (Bevy's `Globals::time`).
+    pub(super) seconds: f32,
 }
 
 /// Render world: the scene on the device. Made where the device is admitted, and so absent wherever
@@ -172,9 +236,11 @@ pub(super) struct Given<'a> {
 pub(super) struct Scene {
     layouts: SceneLayouts,
     deformer: Deformer,
+    grower: Grower,
     slots: Vec<Slot>,
     bottoms: HashMap<Key, Bottom>,
     skinned: HashMap<u32, Skinned>,
+    grass: HashMap<u32, Grass>,
     materials: HashMap<UntypedAssetId, Held>,
     /// Keys whose mesh is not on the device yet, or changed there.
     todo: HashSet<Key>,
@@ -193,6 +259,7 @@ pub(super) struct Scene {
     deformed_holds: u32,
     jobs: wgpu::Buffer,
     joints: wgpu::Buffer,
+    patches: wgpu::Buffer,
     tlas: wgpu::Tlas,
     holds: u32,
     tlas_made: u32,
@@ -252,6 +319,7 @@ fn within_budget<T: Copy>(mut due: Vec<(f32, u32, T)>, most: u32) -> Vec<T> {
 impl Scene {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Scene, String> {
         let deformer = Deformer::new(device)?;
+        let grower = Grower::new(device)?;
         nvf_pathtrace::scoped(device, "the scene", || {
             use wgpu::BufferUsages as U;
             let blank = device.create_texture(&wgpu::TextureDescriptor {
@@ -269,9 +337,11 @@ impl Scene {
             Scene {
                 layouts: SceneLayouts::new(device),
                 deformer,
+                grower,
                 slots: Vec::new(),
                 bottoms: HashMap::default(),
                 skinned: HashMap::default(),
+                grass: HashMap::default(),
                 materials: HashMap::default(),
                 todo: HashSet::default(),
                 due: HashSet::default(),
@@ -288,6 +358,7 @@ impl Scene {
                 deformed_holds: DEFORMED_LEAST,
                 jobs: buffer(device, "pt_skin_jobs", 64 * JOB_STRIDE, U::UNIFORM | U::COPY_DST),
                 joints: buffer(device, "pt_skin_joints", 48 * 1024, U::STORAGE | U::COPY_DST),
+                patches: buffer(device, "pt_grass_patches", 64 * JOB_STRIDE, U::UNIFORM | U::COPY_DST),
                 tlas: top(device, FIRST),
                 holds: FIRST,
                 tlas_made: 0,
@@ -340,6 +411,7 @@ impl Scene {
         }
         self.source(given);
         self.skin(shapes, given);
+        self.grass(shapes, given);
         self.choose(shapes);
         self.grow(given.device);
 
@@ -356,6 +428,8 @@ impl Scene {
         self.counts.shapes = self.slots.iter().filter(|s| s.stands != Stands::Nothing).count();
         self.counts.structures = self.bottoms.values().filter(|b| b.made.as_ref().is_some_and(|m| m.built)).count();
         self.counts.skinned = self.skinned.len();
+        self.counts.grass = self.grass.values().filter(|g| g.made.as_ref().is_some_and(|m| m.built)).count();
+        self.counts.grass_vertices = self.grass.values().filter_map(|g| g.made.as_ref()).map(|m| m.source.vertices).sum();
         self.counts.waiting = self.due.len() + self.todo.len();
         self.counts.barred = self.bottoms.values().filter(|b| b.barred).count();
         self.counts.top = self.work.top;
@@ -388,6 +462,11 @@ impl Scene {
                     self.drop_made(made);
                 }
             }
+            Stands::Grass => {
+                if let Some(made) = self.grass.remove(&slot).and_then(|g| g.made) {
+                    self.drop_made(made);
+                }
+            }
         }
         if let Some(id) = was.material {
             if let Some(held) = self.materials.get_mut(&id) {
@@ -410,6 +489,9 @@ impl Scene {
         let stands = if shape.form == Form::Skinned {
             self.skinned.insert(slot, Skinned { mesh: shape.mesh, opaque, made: None, origin: Vec3::ZERO });
             Stands::Skin
+        } else if matches!(shape.form, Form::Grass { .. }) {
+            self.grass.insert(slot, Grass { opaque, made: None, frame: None });
+            Stands::Grass
         } else {
             let key = Key { mesh: shape.mesh, opaque, leaves: shape.form == Form::Leaves };
             let b = self.bottoms.entry(key).or_default();
@@ -479,11 +561,14 @@ impl Scene {
     }
 
     /// A structure for `source` in place of `old`: the same one where it still fits.
-    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: bool, often: bool, old: Option<Made>) -> Option<Made> {
+    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: Moves, often: bool, old: Option<Made>) -> Option<Made> {
         if source.indices / 3 > self.most_primitives {
             return None;
         }
-        let vertex_slab = given.allocator.buffer_for_slab(source.vertex_slab).and_then(|b| self.vertex_slabs.number(source.vertex_slab, b, MOST_SLABS as usize - 1))?;
+        let vertex_slab = match moves {
+            Moves::Whole => DEFORMED,
+            _ => given.allocator.buffer_for_slab(source.vertex_slab).and_then(|b| self.vertex_slabs.number(source.vertex_slab, b, MOST_SLABS as usize - 1))? + 1,
+        };
         let index_slab = given.allocator.buffer_for_slab(source.index_slab).and_then(|b| self.index_slabs.number(source.index_slab, b, MOST_SLABS as usize))?;
         let flags = if opaque { AccelerationStructureGeometryFlags::OPAQUE } else { AccelerationStructureGeometryFlags::empty() };
         let size = BlasTriangleGeometrySizeDescriptor {
@@ -493,14 +578,21 @@ impl Scene {
             index_count: Some(source.indices),
             flags,
         };
+        let rows = moves.rows(source.vertices);
         let (geometry, moved, kept, before) = match old {
             Some(old) => {
-                let moved = old.moved.filter(|r| r.end - r.start == source.vertices).or_else(|| moves.then(|| self.ranges.take(source.vertices)));
+                let fits = old.moved.as_ref().is_some_and(|r| r.end - r.start == rows);
+                let moved = if fits {
+                    old.moved
+                } else {
+                    old.moved.into_iter().for_each(|r| self.ranges.give(r));
+                    (rows > 0).then(|| self.ranges.take(rows))
+                };
                 let same = old.size == size;
                 let standing = if old.built { Some(old.blas.clone()) } else { old.before };
                 (old.geometry, moved, same.then_some(old.blas), standing)
             }
-            None => (self.rows.take(), moves.then(|| self.ranges.take(source.vertices)), None, None),
+            None => (self.rows.take(), (rows > 0).then(|| self.ranges.take(rows)), None, None),
         };
         let blas = kept.unwrap_or_else(|| {
             given.device.create_blas(
@@ -512,9 +604,12 @@ impl Scene {
                 wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
             )
         });
-        let at = moved.as_ref().map(|r| (DEFORMED, r.start * DEFORMED_WORDS));
-        self.geometries.set(geometry, &source.row(vertex_slab + 1, index_slab, at).words());
-        Some(Made { source, blas, size, geometry, moved, built: false, before })
+        let row = match (&moved, moves) {
+            (Some(r), Moves::Whole) => source.whole_row(DEFORMED, index_slab, first_whole(r)),
+            (at, _) => source.row(vertex_slab, index_slab, at.as_ref().map(|r| (DEFORMED, r.start * DEFORMED_WORDS))),
+        };
+        self.geometries.set(geometry, &row.words());
+        Some(Made { source, blas, size, geometry, moved, moves, built: false, before })
     }
 
     /// Meshes that are on the device now, or changed there: their rows, and their structures queued.
@@ -528,7 +623,7 @@ impl Scene {
                 Ok(Some(source)) => {
                     let old = b.made.take();
                     let leaves = key.leaves && source.offsets.uv1 != nvf_pathtrace::layout::NONE;
-                    let made = self.make(given, source, key.opaque, leaves, false, old);
+                    let made = self.make(given, source, key.opaque, if leaves { Moves::Place } else { Moves::Nothing }, false, old);
                     if let Some(b) = self.bottoms.get_mut(&key) {
                         b.barred = made.is_none();
                         if made.is_some() {
@@ -572,7 +667,7 @@ impl Scene {
             // A mesh changed in place keeps its source: only its rows of vertices are other ones.
             if s.made.as_ref().is_none_or(|m| m.source != source) {
                 let old = s.made.take();
-                s.made = self.make(given, source, s.opaque, true, true, old);
+                s.made = self.make(given, source, s.opaque, Moves::Place, true, old);
             }
             if let Some(range) = s.made.as_ref().and_then(|m| m.moved.clone()) {
                 s.origin = given.origin;
@@ -599,6 +694,93 @@ impl Scene {
         self.work.jobs.push((job, slab));
         self.work.builds.push(what);
         self.counts.moved_vertices += source.vertices;
+    }
+
+    /// The grass near the eye: which patches are in the scene, and which of them are grown again this
+    /// frame, with the blades where the picture has them now.
+    fn grass(&mut self, shapes: &Shapes, given: &Given<'_>) {
+        if self.grass.is_empty() {
+            return;
+        }
+        struct Near {
+            slot: u32,
+            distance: f32,
+            source: Source,
+            first: u32,
+            plants: u32,
+            of: u32,
+        }
+        let mut near: Vec<Near> = Vec::with_capacity(self.grass.len());
+        for slot in self.grass.keys() {
+            let Some(shape) = &shapes.slots[*slot as usize] else { continue };
+            let Form::Grass { first, plants } = shape.form else { continue };
+            let Some(model) = shapes.grass.get(&shape.material).and_then(|k| given.buffers.get(k.model)) else { continue };
+            let of = (model.buffer.size() / GRASS_RECORD) as u32;
+            let Some(source) = Source::grass(&shape.mesh, given.meshes.get(shape.mesh), given.allocator, plants, of) else { continue };
+            near.push(Near { slot: *slot, distance: shape.middle.distance(shapes.eye), source, first, plants: source.vertices / of.max(1), of });
+        }
+        near.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        let mut all = 0u32;
+        let within = near.partition_point(|n| {
+            all = all.saturating_add(n.source.vertices);
+            all <= GRASS_MOST
+        });
+        for n in near.drain(within..) {
+            if let Some(made) = self.grass.get_mut(&n.slot).and_then(|g| g.made.take()) {
+                self.drop_made(made);
+                self.dirty.push(n.slot);
+            }
+        }
+        let waiting = near.iter().enumerate().filter_map(|(at, n)| {
+            let g = self.grass.get(&n.slot)?;
+            let fresh = g.made.as_ref().is_some_and(|m| m.source == n.source);
+            let age = g.frame.filter(|_| fresh).map(|f| self.frame.wrapping_sub(f));
+            Some(Waiting { at, age, distance: n.distance, vertices: n.source.vertices })
+        });
+        for at in judge::due_order(waiting.collect(), if shapes.loading { BUDGET_LOADING } else { GRASS_VERTICES }, judge::grass_every) {
+            let n = &near[at];
+            let Some(shape) = &shapes.slots[n.slot as usize] else { continue };
+            let Some(kind) = shapes.grass.get(&shape.material) else { continue };
+            let model = match self.work.models.iter().position(|m| m.material == shape.material) {
+                Some(i) => i,
+                None => {
+                    let (Some(vertices), Some(plants), Some(burn)) = (given.buffers.get(kind.model), given.buffers.get(kind.plants), given.images.get(kind.burn)) else { continue };
+                    if plants.buffer.size() < GRASS_RECORD * u64::from(n.first + n.plants) {
+                        continue;
+                    }
+                    self.work.models.push(Model { material: shape.material, vertices: (*vertices.buffer).clone(), plants: (*plants.buffer).clone(), burn: (*burn.texture_view).clone() });
+                    self.work.models.len() - 1
+                }
+            };
+            let Some(mut g) = self.grass.remove(&n.slot) else { continue };
+            if g.made.as_ref().is_none_or(|m| m.source != n.source) {
+                let old = g.made.take();
+                g.made = self.make(given, n.source, g.opaque, Moves::Whole, true, old);
+                self.dirty.push(n.slot);
+            }
+            if let Some(range) = g.made.as_ref().and_then(|m| m.moved.as_ref()) {
+                let (p, rows) = (&kind.params, rows_of(&shape.place));
+                let patch = Patch {
+                    world: std::array::from_fn(|i| std::array::from_fn(|j| rows[4 * i + j])),
+                    wind: p.wind.to_array(),
+                    motion: p.motion.to_array(),
+                    eye: shapes.eye.to_array(),
+                    seconds: given.seconds,
+                    reach: p.shape.x,
+                    canopy: nvf_assets::authored::physical_pbr(),
+                    first_plant: n.first,
+                    plants: n.plants,
+                    vertices: n.of,
+                    out_at: first_whole(range) * WHOLE_WORDS,
+                };
+                self.work.patches.push((patch, model));
+                self.work.builds.push(Built::Grass(n.slot));
+                self.work.top = true;
+                self.counts.grown_vertices += n.source.vertices;
+                g.frame = Some(self.frame);
+            }
+            self.grass.insert(n.slot, g);
+        }
     }
 
     /// Which of the waiting meshes are built this frame.
@@ -662,6 +844,12 @@ impl Scene {
                         made.before = None;
                     }
                 }
+                Built::Grass(slot) => {
+                    if let Some(made) = self.grass.get_mut(&slot).and_then(|g| g.made.as_mut()) {
+                        made.built = true;
+                        made.before = None;
+                    }
+                }
             }
         }
         if self.slots.len() as u32 > self.holds {
@@ -676,12 +864,14 @@ impl Scene {
         for slot in std::mem::take(&mut self.dirty) {
             let held = self.slots[slot as usize];
             let shape = shapes.slots[slot as usize].as_ref();
+            let placed = |shape: &Shape| {
+                let mut place = shape.place;
+                place.translation -= Vec3A::from(self.origin);
+                place
+            };
             let (made, place) = match (held.stands, shape) {
-                (Stands::Mesh(key), Some(shape)) => {
-                    let mut place = shape.place;
-                    place.translation -= Vec3A::from(self.origin);
-                    (self.bottoms.get(&key).and_then(|b| b.made.as_ref()), place)
-                }
+                (Stands::Mesh(key), Some(shape)) => (self.bottoms.get(&key).and_then(|b| b.made.as_ref()), placed(shape)),
+                (Stands::Grass, Some(shape)) => (self.grass.get(&slot).and_then(|g| g.made.as_ref()), placed(shape)),
                 // In the scene already, against the origin of the frame it was skinned in.
                 (Stands::Skin, Some(_)) => match self.skinned.get(&slot) {
                     Some(s) => (s.made.as_ref(), Affine3A::from_translation(s.origin - self.origin)),
@@ -779,19 +969,23 @@ impl Scene {
 
     /// The jobs' rows, before their encoder is submitted.
     pub(super) fn write_jobs(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.work.jobs.is_empty() {
-            return;
-        }
-        let step = JOB_STRIDE as usize;
-        let mut bytes = vec![0; step * self.work.jobs.len()];
-        for (row, (job, _)) in bytes.chunks_exact_mut(step).zip(&self.work.jobs) {
-            let words = nvf_pathtrace::layout::bytes(&job.words());
-            row[..words.len()].copy_from_slice(&words);
-        }
-        if self.jobs.size() < bytes.len() as u64 {
-            self.jobs = buffer(device, "pt_skin_jobs", (bytes.len() as u64).next_power_of_two(), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        }
-        queue.write_buffer(&self.jobs, 0, &bytes);
+        let write = |held: &mut wgpu::Buffer, label: &str, rows: &mut dyn ExactSizeIterator<Item = Vec<u8>>| {
+            let step = JOB_STRIDE as usize;
+            let mut bytes = vec![0; step * rows.len()];
+            for (to, row) in bytes.chunks_exact_mut(step).zip(rows) {
+                to[..row.len()].copy_from_slice(&row);
+            }
+            if bytes.is_empty() {
+                return;
+            }
+            if held.size() < bytes.len() as u64 {
+                *held = buffer(device, label, (bytes.len() as u64).next_power_of_two(), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            }
+            queue.write_buffer(held, 0, &bytes);
+        };
+        use nvf_pathtrace::layout::bytes;
+        write(&mut self.jobs, "pt_skin_jobs", &mut self.work.jobs.iter().map(|(job, _)| bytes(&job.words())));
+        write(&mut self.patches, "pt_grass_patches", &mut self.work.patches.iter().map(|(patch, _)| bytes(&patch.words())));
     }
 
     /// The frame's vertices moved and structures built, once: a second view of the frame finds nothing
@@ -819,19 +1013,31 @@ impl Scene {
                 }
             }
         }
+        if !work.patches.is_empty() {
+            let groups: Vec<wgpu::BindGroup> = work.models.iter().map(|m| self.grower.bind(device, &self.patches, &m.vertices, &m.plants, &self.deformed, &m.burn)).collect();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_grass"), timestamp_writes: None });
+            for (row, (patch, model)) in work.patches.iter().enumerate() {
+                self.grower.record(&mut pass, &groups[*model], row as u32, patch);
+            }
+        }
         let mut entries: Vec<wgpu::BlasBuildEntry<'_>> = Vec::new();
         let mut vertices = 0;
         for what in &work.builds {
             let made = match what {
                 Built::Mesh(key) => self.bottoms.get(key).and_then(|b| b.made.as_ref()),
                 Built::Skin(slot) => self.skinned.get(slot).and_then(|s| s.made.as_ref()),
+                Built::Grass(slot) => self.grass.get(slot).and_then(|g| g.made.as_ref()),
             };
             let Some(made) = made else { continue };
             let s = &made.source;
-            let (Some(own), Some(index_buffer)) = (self.vertex_slabs.buffer(s.vertex_slab), self.index_slabs.buffer(s.index_slab)) else { continue };
-            let (vertex_buffer, first_vertex, vertex_stride) = match &made.moved {
-                Some(r) => (&self.deformed, r.start, DEFORMED_STRIDE),
-                None => (own, s.first_vertex, 4 * u64::from(s.offsets.stride)),
+            let Some(index_buffer) = self.index_slabs.buffer(s.index_slab) else { continue };
+            let (vertex_buffer, first_vertex, vertex_stride) = match (&made.moved, made.moves) {
+                (Some(r), Moves::Whole) => (&self.deformed, first_whole(r), 4 * u64::from(WHOLE_WORDS)),
+                (Some(r), _) => (&self.deformed, r.start, DEFORMED_STRIDE),
+                (None, _) => match self.vertex_slabs.buffer(s.vertex_slab) {
+                    Some(own) => (own, s.first_vertex, 4 * u64::from(s.offsets.stride)),
+                    None => continue,
+                },
             };
             if vertices > 0 && vertices + s.vertices > BATCH {
                 encoder.build_acceleration_structures(entries.iter(), std::iter::empty());
@@ -861,7 +1067,7 @@ impl Scene {
 
 impl Work {
     fn any(&self) -> bool {
-        self.top || self.grown.is_some() || !self.jobs.is_empty() || !self.builds.is_empty()
+        self.top || self.grown.is_some() || !self.jobs.is_empty() || !self.patches.is_empty() || !self.builds.is_empty()
     }
 }
 
@@ -876,6 +1082,15 @@ mod tests {
         assert_eq!(within_budget(due.clone(), 1000), ['a', 'b', 'c']);
         // A mesh past the whole budget still comes, alone.
         assert_eq!(within_budget(due, 10), ['a']);
+    }
+
+    #[test]
+    fn a_whole_vertex_starts_on_its_own_stride_inside_its_range() {
+        for start in 0..5 {
+            let rows = start..start + Moves::Whole.rows(3);
+            let first = first_whole(&rows);
+            assert!(first * WHOLE_ROWS >= rows.start && (first + 3) * WHOLE_ROWS <= rows.end, "{rows:?}");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use bevy::render::mesh::allocator::{MeshAllocator, MeshSlabId};
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use nvf_pathtrace::layout::{self, Geometry, NONE};
+use nvf_pathtrace::scene::WHOLE_WORDS;
 use std::ops::Range;
 use wgpu::VertexFormat;
 
@@ -185,6 +186,9 @@ pub(super) struct Offsets {
     pub(super) weight: u32,
 }
 
+/// A whole vertex's parts ([`WHOLE_WORDS`]).
+const WHOLE: Offsets = Offsets { stride: WHOLE_WORDS, normal: 3, uv0: 6, uv1: NONE, tangent: NONE, color: 8, joint: NONE, weight: NONE };
+
 /// The offsets of `attributes` (location in Bevy's mesh, format, byte offset); none where the
 /// position is not three floats at the start, or a vertex is no whole number of words. An attribute
 /// in another format than the kernels read counts as missing.
@@ -248,6 +252,31 @@ impl Source {
             indices: count - count % 3,
             offsets,
         }))
+    }
+
+    /// `plants` plants of `vertices` vertices each, grown into whole vertices: of `mesh` (grass.rs
+    /// `bucket_mesh`), which numbers a patch's vertices plant after plant, only the triangles count.
+    pub(super) fn grass(id: &bevy::asset::AssetId<bevy::mesh::Mesh>, mesh: Option<&RenderMesh>, allocator: &MeshAllocator, plants: u32, vertices: u32) -> Option<Source> {
+        let mesh = mesh?;
+        let RenderMeshBufferInfo::Indexed { count, index_format: wgpu::IndexFormat::Uint32 } = mesh.buffer_info else { return None };
+        let (index, slabs) = (allocator.mesh_index_slice(id)?, allocator.mesh_slabs(id)?);
+        let holds = mesh.vertex_count / vertices.max(1);
+        let plants = plants.min(holds);
+        Some(Source {
+            vertex_slab: slabs.vertex_slab_id,
+            index_slab: slabs.index_slab_id?,
+            first_vertex: 0,
+            first_index: index.range.start,
+            vertices: plants * vertices,
+            indices: plants * count.checked_div(holds)?,
+            offsets: WHOLE,
+        })
+        .filter(|s| s.indices >= 3)
+    }
+
+    /// The row of a mesh whose vertices are whole ones in `slab`, from the `first`th on.
+    pub(super) fn whole_row(&self, slab: u32, index_slab: u32, first: u32) -> Geometry {
+        Source { first_vertex: first, offsets: WHOLE, ..*self }.row(slab, index_slab, None)
     }
 
     /// Its row, with its slabs' numbers and where its moved vertices are (the slab, the first word).

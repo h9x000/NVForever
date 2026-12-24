@@ -111,11 +111,23 @@ pub(super) struct Waiting {
     pub(super) vertices: u32,
 }
 
-/// Which shapes are skinned this frame, within `most` vertices (one is always taken): those never
-/// skinned first, nearest first, then the ones furthest past their time.
-pub(super) fn skin_order(mut waiting: Vec<Waiting>, most: u32) -> Vec<usize> {
-    waiting.retain(|w| w.age.is_none_or(|a| a >= skin_every(w.distance)));
-    let late = |w: &Waiting| w.age.map_or(f32::INFINITY, |a| a as f32 / skin_every(w.distance) as f32);
+/// Frames between two growings of a patch of grass `distance` away: near the eye its blades and their
+/// shadows sway with the picture's; far off a blade is a few pixels and its sway less than one.
+pub(super) fn grass_every(distance: f32) -> u32 {
+    match distance {
+        d if d < 768.0 => 1,
+        d if d < 1536.0 => 2,
+        d if d < 3072.0 => 6,
+        _ => 20,
+    }
+}
+
+/// Which shapes are moved this frame, each due `every` so many frames by its distance, within `most`
+/// vertices (one is always taken): those never moved first, nearest first, then the ones furthest past
+/// their time.
+pub(super) fn due_order(mut waiting: Vec<Waiting>, most: u32, every: fn(f32) -> u32) -> Vec<usize> {
+    waiting.retain(|w| w.age.is_none_or(|a| a >= every(w.distance)));
+    let late = |w: &Waiting| w.age.map_or(f32::INFINITY, |a| a as f32 / every(w.distance) as f32);
     waiting.sort_by(|a, b| late(b).total_cmp(&late(a)).then(a.distance.total_cmp(&b.distance)));
     let mut spent = 0u32;
     let mut out = Vec::new();
@@ -214,8 +226,8 @@ mod tests {
     fn near_actors_are_skinned_each_frame_and_new_ones_first() {
         let w = |at, age, distance, vertices| Waiting { at, age, distance, vertices };
         let all = vec![w(0, Some(1), 500.0, 10), w(1, Some(1), 3000.0, 10), w(2, Some(4), 3000.0, 10), w(3, None, 9000.0, 10), w(4, Some(16), 5000.0, 10)];
-        assert_eq!(skin_order(all.clone(), 1000), [3, 4, 0, 2]);
-        assert_eq!(skin_order(all, 20), [3, 4]);
-        assert_eq!(skin_order(vec![w(7, Some(1), 0.0, 5000)], 20), [7]);
+        assert_eq!(due_order(all.clone(), 1000, skin_every), [3, 4, 0, 2]);
+        assert_eq!(due_order(all, 20, skin_every), [3, 4]);
+        assert_eq!(due_order(vec![w(7, Some(1), 0.0, 5000)], 20, skin_every), [7]);
     }
 }
