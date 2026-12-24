@@ -37,9 +37,13 @@ struct PtVertex {
     bsdf: PtBsdf,
     diffuse_color: vec3<f32>,
     skip: u32,                 // instance masks its rays pass
+    raise: vec3<f32>,          // skin: from the flat triangle to the round face it stands for (scatter.wgsl)
 }
 
 fn pt_start(v: PtVertex, dir: vec3<f32>) -> vec3<f32> {
+    if v.bsdf.round && dot(v.bsdf.n, dir) > 0.0 {
+        return v.position + v.raise + v.bsdf.ng * v.lift;
+    }
     return v.position + v.bsdf.ng * select(-v.lift, v.lift, dot(v.bsdf.ng, dir) >= 0.0);
 }
 
