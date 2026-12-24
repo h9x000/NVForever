@@ -173,9 +173,9 @@ fn rays_meet_what_the_picture_draws() {
     queue.submit([encoder.finish()]);
     read.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let data: Vec<u32> = read.slice(..).get_mapped_range().unwrap().chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let data: Vec<u32> = read.slice(..).get_mapped_range().unwrap().as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     // (distance or a miss, instance, front, visible, normal's z)
-    let got: Vec<(f32, u32, bool, bool, f32)> = data.chunks_exact(8).map(|w| (f32::from_bits(w[0]), w[1], w[2] == 1, w[3] == 1, f32::from_bits(w[6]))).collect();
+    let got: Vec<(f32, u32, bool, bool, f32)> = data.as_chunks::<8>().0.iter().map(|w| (f32::from_bits(w[0]), w[1], w[2] == 1, w[3] == 1, f32::from_bits(w[6]))).collect();
     let miss = |visible| (-1.0, NONE, false, visible, 0.0);
     let want = [
         (5.0, 0, true, false, 1.0),
