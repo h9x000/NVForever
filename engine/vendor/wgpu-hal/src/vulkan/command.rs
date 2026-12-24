@@ -614,7 +614,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                                         + (triangles.first_vertex as u64 * triangles.vertex_stride),
                                 })
                                 .vertex_format(conv::map_vertex_format(triangles.vertex_format))
-                                .max_vertex(triangles.vertex_count)
+                                // NVForever (2026-12-24): the highest index a build may
+                                // fetch, not the count (Vulkan spec, `maxVertex`).
+                                .max_vertex(triangles.vertex_count.saturating_sub(1))
                                 .vertex_stride(triangles.vertex_stride);
 
                         let mut range = vk::AccelerationStructureBuildRangeInfoKHR::default();

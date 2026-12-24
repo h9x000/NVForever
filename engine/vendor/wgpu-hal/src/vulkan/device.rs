@@ -2698,7 +2698,9 @@ impl crate::Device for super::Device {
                         vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                             .index_type(vk::IndexType::NONE_KHR)
                             .vertex_format(conv::map_vertex_format(triangles.vertex_format))
-                            .max_vertex(triangles.vertex_count)
+                            // NVForever (2026-12-24): the highest index a build may
+                            // fetch, not the count (Vulkan spec, `maxVertex`).
+                            .max_vertex(triangles.vertex_count.saturating_sub(1))
                             .vertex_stride(triangles.vertex_stride)
                             // The vulkan spec suggests we could pass a non-zero invalid address here if fetching
                             // the real address has significant overhead, but we pass the real one to be on the

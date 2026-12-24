@@ -2437,6 +2437,16 @@ Budget-eligible heap filtering for Vulkan `CpuToGpu` staging ([design,
 `VK_EXT_memory_budget` headroom so full device-local heaps do not reject staging
 allocations when host-coherent system RAM still has budget headroom.
 
+Highest vertex of a triangle geometry (marked `NVForever (2026-12-24)`, path tracing):
+`src/vulkan/command.rs` `build_acceleration_structures` and `src/vulkan/device.rs`
+`get_acceleration_structure_build_sizes` give `maxVertex` as `vertex_count - 1`. Upstream
+gives the count, one past the last vertex, while `maxVertex` is the highest index a build may
+address and every address up to it is to lie within the vertex buffer [documented: Vulkan
+spec, `VkAccelerationStructureGeometryTrianglesDataKHR`,
+`vkCmdBuildAccelerationStructuresKHR`]. A mesh that ends its slab would otherwise name memory
+past the buffer. The bounce light's spare corner (`nvf-rtgi-live` `SPARE_CORNER`, #7974) worked
+around it and stays, harmless. Drop it when upstream gives the highest index.
+
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
 wgpu's shader translator, for the Vulkan SPIR-V of `@builtin(sample_mask)` (#2413). Vulkan
