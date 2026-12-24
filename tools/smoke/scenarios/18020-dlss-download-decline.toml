@@ -1,9 +1,9 @@
 # Download DLSS... from the settings (#2250, docs/dlss.md): the Upscaler row's choice, NVIDIA's licence in a dialog, the
-# download of the eight files from NVIDIA's release. dlss-download-decline, -offline and -404 need no network and no NVIDIA
+# download of the ten files from NVIDIA's release. dlss-download-decline, -offline and -404 need no network and no NVIDIA
 # file: their NVF_DLSS_DIR names a folder under target/ that holds none (so the choice is offered), and their download address
 # is the test aid's loopback one (NVF_DLSS_DOWNLOAD_URL, taken only for http on this machine). Off Windows the choice is not
 # offered (DLSS is Windows only; picking it logs "not taken"), so each expectation takes either outcome, as dlss-no-files does. dlss-download-real and
-# -real-restart fetch the real files from GitHub (about 60 MB): only with NVF_DLSS_DOWNLOAD_REAL set.
+# -real-restart fetch the real files from GitHub (about 100 MB): only with NVF_DLSS_DOWNLOAD_REAL set.
 
 [[scenario]]
 name = "dlss-download-decline"

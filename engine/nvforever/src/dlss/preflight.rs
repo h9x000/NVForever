@@ -1590,6 +1590,9 @@ mod tests {
         assert_eq!(pinned.ngx, ["NVNGX_DLSS.DLL"]);
         assert_eq!(kind(OsStr::new("ſl.dlss.dll")), Kind::Release(RELEASE_DLLS[4].1), "ſ upper-cases to S: hashed as sl.dlss.dll");
         assert_eq!(kind(OsStr::new("nvngx_dlssg.dll")), Kind::Ngx);
+        // Ray Reconstruction's two: the feature a pinned release file, its model NGX's own.
+        assert!(matches!(kind(OsStr::new("sl.dlss_d.dll")), Kind::Release(_)));
+        assert_eq!(kind(OsStr::new("nvngx_dlssd.dll")), Kind::Ngx);
         assert_eq!(kind(OsStr::new("nvngx_dlss.dll.bak")), Kind::Other);
     }
 

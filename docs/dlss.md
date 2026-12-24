@@ -18,24 +18,24 @@ NVForever ships no NVIDIA file. NVIDIA's files come under NVIDIA's own licence t
 
 [design: #2765, `crates/nvf-launcher/src/dlss.rs`] The launcher's **Settings > Graphics** starts
 with an NVIDIA DLSS card: what DLSS needs and what this PC has (Windows, the graphics card
-Windows names, how many of the four upscaling and four frame generation files the `dlss`
-folder holds), **Download DLSS…**, **Open dlss folder**, NVIDIA's release page and **Check
+Windows names, how many of the four upscaling, four frame generation and two Ray
+Reconstruction files the `dlss` folder holds), **Download DLSS…**, **Open dlss folder**, NVIDIA's release page and **Check
 again**. Download DLSS… shows NVIDIA's licence first and runs the very download the game's
 dialog runs (below; the code is shared, `crates/nvf-dlss-files`): nothing goes online before
-**I accept** is clicked with the mouse, the same eight files, pins and signature checks, and
+**I accept** is clicked with the mouse, the same ten files, pins and signature checks, and
 the same `dlss` folder beside `nvforever.exe`. The card shows its progress (Cancel download
 stops it with nothing written); the game uses DLSS from its next start.
 
 ## Getting the files from the settings: Download DLSS…
 
-[design: `settings.rs`, `nvf-dlss-files` `download/files.rs`] While any of the eight upscaling and frame
-generation files is missing, the Upscaler row (pause menu, **Settings > Display**, Upscaling
+[design: `settings.rs`, `nvf-dlss-files` `download/files.rs`] While any of the ten upscaling, frame
+generation and Ray Reconstruction files is missing, the Upscaler row (pause menu, **Settings > Display**, Upscaling
 and Anti-Aliasing) offers
 **Download DLSS…** beside Off, FSR 3.1, DLSS and SGSR 2 (Windows only, with the Vulkan renderer).
 Choosing it changes nothing in the row; it opens a dialog:
 
 1. **NVIDIA's licence.** The dialog says what is fetched and shows NVIDIA's licence for
-   `nvngx_dlss.dll` and `nvngx_dlssg.dll`: the RTX SDKs licence in the archive's
+   `nvngx_dlss.dll`, `nvngx_dlssg.dll` and `nvngx_dlssd.dll`: the RTX SDKs licence in the archive's
    `bin/x64/nvngx_dlss.license.txt` [documented: that licence, DLSS SDK supplement]. It scrolls
    with PgUp, PgDn, the arrow keys, Home, End or the mouse wheel (on a controller: LB, RB and
    the D-pad); **Open on GitHub** opens the release's page in your browser. **Nothing is
@@ -43,23 +43,24 @@ Choosing it changes nothing in the row; it opens a dialog:
    mouse click only, so that no key or button pressed by habit accepts a licence: a player
    using a controller alone needs a mouse for that one click, or gets the files by hand (below).
    Cancel (or Esc, or B and Start on a controller) closes the dialog with nothing done. The
-   six `sl.*` files are under Streamline's MIT licence [documented: Streamline 2.14.16,
+   seven `sl.*` files are under Streamline's MIT licence [documented: Streamline 2.14.16,
    `LICENSE.txt`].
-2. **The download.** The game fetches only the eight files from the official archive of
+2. **The download.** The game fetches only the ten files from the official archive of
    NVIDIA's Streamline release 2.14.16 on GitHub
    (`https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip`):
-   it reads the archive's list of files from its end and asks for just those eight entries,
-   including the four frame generation files listed below, or only the ones your `dlss` folder
+   it reads the archive's list of files from its end and asks for just those ten entries,
+   including the four frame generation and two Ray Reconstruction files listed below, or only the ones your `dlss` folder
    does not hold yet [design: `nvf-dlss-files` `download/install.rs`, `still_missing`]. The four frame
-   generation files are about 4.6 MB of the download [observed: the official zip, 2026-11-13]. The dialog shows the step,
+   generation files are about 4.6 MB of the download [observed: the official zip, 2026-11-13]; the two Ray Reconstruction files are 48.8 MB
+   unpacked [observed: the release's files, 2026-12-24]. The dialog shows the step,
    the file and the megabytes; **Hide** (Esc) closes it and the download goes on while you play (the Upscaler
    row then reads "Downloading DLSS… n%", and choosing it shows the dialog again);
    **Cancel download** stops it. Loading a save, going to the main menu or quitting the game
    stops a download that is still running (each of them starts the game anew), with nothing
    written; choose Download DLSS… again afterwards.
 3. **The checks.** Each file must be exactly the file of that release (its size and SHA-256,
-   pinned in NVForever), its ZIP CRC-32 must match, and `sl.interposer.dll`, `nvngx_dlss.dll`
-   and `nvngx_dlssg.dll` must pass the signature checks described below. The files are unpacked
+   pinned in NVForever), its ZIP CRC-32 must match, and `sl.interposer.dll`, `nvngx_dlss.dll`,
+   `nvngx_dlssg.dll` and `nvngx_dlssd.dll` must pass the signature checks described below. The files are unpacked
    into a temporary folder beside the `dlss`
    folder and moved in only when all the fetched files passed; on any failure or cancel nothing is written
    in the `dlss` folder and the temporary folder is removed. `nvngx_update.exe` is never
@@ -73,7 +74,7 @@ Choosing it changes nothing in the row; it opens a dialog:
 
 [design: `settings.rs`, `nvf-dlss-files` `download/install.rs`] If you already have the four upscaling
 files, DLSS upscaling keeps working and **Download DLSS…** stays offered for the missing frame
-generation files. Accepting again fetches and adds only the files the folder lacks: a file
+generation and Ray Reconstruction files. Accepting again fetches and adds only the files the folder lacks: a file
 already there is kept as it is, so your own `nvngx_dlss.dll` of another DLSS version stays.
 Restart after adding the files to make frame generation available.
 
@@ -82,7 +83,7 @@ Restart after adding the files to make frame generation available.
 choice, missing files read "Files missing: Download DLSS… on the Upscaler row" while that
 download is offered. After a successful download in this session they read "Restart to use
 DLSS Frame Generation". Otherwise they read "The DLSS Frame Generation files are missing". The download
-choice and hints share a one-second cache of the all-eight-file probe, refreshing when the
+choice and hints share a one-second cache of the all-ten-file probe, refreshing when the
 download phase changes. Other loader refusals and a successful download in this session
 suppress the offer before probing. If the folder cannot be resolved, the download stays
 offered only when the loader reports missing files, so its dialog can explain the folder error.
@@ -99,7 +100,7 @@ in the stable install's `nightly` folder, with its own `nvforever.exe`, while bo
 the `dlss` folder beside `nvforever.exe` lacks one of the four upscaling files and the other
 build's install has all four in its `dlss` folder, the game uses that folder: the Nightly
 uses Stable's, and Stable uses the Nightly's. Nothing is copied. The checks below are the same
-for that folder, and a Download DLSS… that adds the frame generation files adds them there, for
+for that folder, and a Download DLSS… that adds the other files adds them there, for
 both builds. A folder of its own with all four files always wins, as does `NVF_DLSS_DIR`. A
 nightly unpacked by hand somewhere else has no stable install above it and uses only its own
 folder. **Remove Nightly** in the launcher moves the Nightly's `dlss` folder into the stable
@@ -122,7 +123,7 @@ ignores them with one warning in the log.
    ([NVIDIA-RTX/Streamline, releases](https://github.com/NVIDIA-RTX/Streamline/releases)),
    download the release **2.14.16**, the archive `streamline-sdk-v2.14.16.zip`. Other
    versions are not tested with NVForever.
-2. Open the archive's `bin\x64` folder and take these eight files
+2. Open the archive's `bin\x64` folder and take these ten files
    [design: `nvf-dlss-files` `download/files.rs`]:
    - `sl.interposer.dll`
    - `sl.common.dll`
@@ -132,8 +133,10 @@ ignores them with one warning in the log.
    - `nvngx_dlssg.dll`
    - `sl.reflex.dll`
    - `sl.pcl.dll`
+   - `sl.dlss_d.dll`
+   - `nvngx_dlssd.dll`
 3. Make a folder named `dlss` next to `nvforever.exe` (in the folder NVForever was unpacked
-   to, not the game folder) and copy the eight files into it:
+   to, not the game folder) and copy the ten files into it:
 
    ```
    NVForever\
@@ -147,10 +150,13 @@ ignores them with one warning in the log.
        nvngx_dlssg.dll
        sl.reflex.dll
        sl.pcl.dll
+       sl.dlss_d.dll
+       nvngx_dlssd.dll
    ```
 
-[design: `dlss::FILES`, `dlss::FG_FILES`] The first four enable DLSS Super Resolution;
-the last four add DLSS Frame Generation. Super Resolution works without those last four.
+[design: `dlss::FILES`, `dlss::FG_FILES`, `dlss::RR_FILES`] The first four enable DLSS Super
+Resolution; the next four add DLSS Frame Generation; the last two add DLSS Ray Reconstruction,
+which only path tracing uses (below). Super Resolution works without the last six.
 `NvLowLatencyVk.dll` is not downloaded: Reflex uses the driver's `VK_NV_low_latency2` and
 loads that file only as a fallback [documented: #2317; Streamline 2.14.16 Reflex's
 `reflexEntry.cpp` and `vknvll2.cpp`; see
@@ -299,6 +305,18 @@ and whenever no frames are being generated (another window in front), real frame
 limit. A limit divided that far that fewer than 60 real frames a second are left (144 at 4x: 36)
 can feel choppy; the Generated frames row then says so. Fewer generated frames, or a limit nearer
 the screen's refresh rate, give more real frames.
+
+## DLSS Ray Reconstruction
+
+While **path tracing** is on and DLSS is the upscaler, NVIDIA's DLSS Ray Reconstruction cleans
+the traced light and upscales it in one step, in the place of DLSS Super Resolution and at the
+same modes (Native AA included). There is no row for it: it acts by itself with
+`sl.dlss_d.dll` and `nvngx_dlssd.dll` in the `dlss` folder and a graphics card and driver that
+support it. Otherwise NVForever's own denoiser cleans the light, and the chosen upscaler works as
+before. The performance overlay's upscaling line and the log's `DLSS-RR:` lines say which of the
+two runs, and why. The **DLSS model** row does not apply to it: NVIDIA's default model is used.
+Without path tracing the two files are not used. How it is built:
+[design/dlss-ray-reconstruction.md](design/dlss-ray-reconstruction.md).
 
 ## When DLSS is greyed out
 

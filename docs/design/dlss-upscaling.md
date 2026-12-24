@@ -325,8 +325,8 @@ detail in the module notes of the file named.
 ## Download (#2250)
 
 [design], code in `crates/nvf-dlss-files/src/download/` (module notes there). The player can
-fetch the eight upscaling and frame generation files from the settings (Download DLSS...,
-the dialog of #2250, extended by #2409) instead of
+fetch the ten upscaling, frame generation and Ray Reconstruction files from the settings (Download DLSS...,
+the dialog of #2250, extended by #2409 and for path tracing) instead of
 copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
 
 - **The player's acceptance first.** The download starts only from the dialog's accept
@@ -336,11 +336,11 @@ copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
   files: they come from NVIDIA's own release, on the player's click. Why the files cannot be
   shipped: NVIDIA's RTX SDKs licence (its §1c, §4b, §4e [documented: the licence as published
   with the files, `bin/x64/nvngx_dlss.license.txt` of the archive below, including the DLSS SDK
-  supplement covering both `nvngx_dlss.dll` and `nvngx_dlssg.dll`]); the six `sl.*`
+  supplement covering the DLSS SDK's `nvngx_dlss.dll`, `nvngx_dlssg.dll` and `nvngx_dlssd.dll`]); the seven `sl.*`
   files are Streamline's, MIT.
 - **One pinned source.** The official asset of NVIDIA-RTX/Streamline's release v2.14.16,
   `streamline-sdk-v2.14.16.zip`, 276,016,170 bytes [observed: the archive, 2026-11-13]. Only
-  the eight entries `bin/x64/<name>` are fetched, by HTTP range requests: the archive's last
+  the ten entries `bin/x64/<name>` are fetched, by HTTP range requests: the archive's last
   64 KiB and a little more for its end record and central directory, then each entry from its
   local header to the next, and only the entries the DLSS folder lacks
   (`install::still_missing`, each looked up by its name, as the offer looks): a listed file
@@ -362,12 +362,12 @@ copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
   [documented: ureq 3.5.1 `src/util.rs`, its debug header and URI formatting].
 - **Every file pinned.** Each entry's size and the SHA-256 of its unpacked bytes are pinned
   in the source (`download/files.rs`: the `sl.*` hashes are the loader's `RELEASE_DLLS`;
-  `nvngx_dlss.dll` 310.9.16 and `nvngx_dlssg.dll`, which the loader leaves unpinned so players
+  `nvngx_dlss.dll` 310.9.16, `nvngx_dlssg.dll` and `nvngx_dlssd.dll`, which the loader leaves unpinned so players
   may bring another DLSS, have their own `NGX_PINS` there), changed only with an NVForever
   release. While unpacking (stored or deflated) the size may not pass the declared one and the CRC-32 must be the
   directory's. On the staged files, before any move, the hashes are read again and the
   loader's own checks run: the interposer's signature and tested hash
-  (`security::check_interposer`) and both NGX runtimes' NVIDIA signatures (`check_ngx`).
+  (`security::check_interposer`) and the three NGX runtimes' NVIDIA signatures (`check_ngx`).
 - **Nothing written unless all pass.** The files are unpacked into `.dlss-download-<process
   id>` beside the DLSS folder (same volume), removed on a failure or a cancel and after the
   install; staging folders an earlier run left (`.dlss-download-<digits>`, of an NVForever that is no
@@ -380,14 +380,14 @@ copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
   player's is overwritten. Only the listed names are ever written; `nvngx_update.exe`
   never is.
 - **Four-file folders.** The Upscaler row keeps Download DLSS… offered while any of the
-  eight files is missing, including when upscaling is ready or only needs a restart
-  (`settings::dlss_download_offered` / `dlss_download::offered`). The all-eight-file probe is
+  ten files is missing, including when upscaling is ready or only needs a restart
+  (`settings::dlss_download_offered` / `dlss_download::offered`). The all-ten-file probe is
   shared by choices and hints, cached for one second, and discarded when the download phase
   changes. Other loader refusals and a download completed this session suppress the offer
   before probing. If the folder cannot be resolved, only the loader's `FilesMissing` reason
   retains the offer; choosing it lets the download dialog report the folder error.
   Upscaling still needs only `dlss::FILES`, the first four; frame generation needs
-  `dlss::FG_FILES`, the other four. A second download fetches, checks and adds only the
+  `dlss::FG_FILES`, the next four, and Ray Reconstruction `dlss::RR_FILES`, the last two. A second download fetches, checks and adds only the
   missing files, leaving the files already there as they are (`install::still_missing`).
 - **Missing-file hints.** The dimmed Frame generation DLSS choice uses three states
   (`dlss::frame_generation_unavailable`): "Files missing: Download DLSS… on the Upscaler row"

@@ -12,11 +12,12 @@ pub struct DownloadFile {
     pub sha256: &'static str,
 }
 
-/// [design] The files the download installs: `dlss::FILES` first, then `dlss::FG_FILES`.
+/// [design] The files the download installs: `dlss::FILES` first, then `dlss::FG_FILES`,
+/// then `dlss::RR_FILES`.
 /// The sizes and hashes are the files of
 /// `streamline-sdk-v2.14.16.zip`'s `bin/x64/` [observed: the official release archive,
-/// 2026-11-13]; the six `sl.*` hashes are `preflight::RELEASE_DLLS`'s (a test keeps them
-/// equal) and the two NGX hashes are [`NGX_PINS`]'s, kept here only: the loader pins no
+/// 2026-11-13; the two of Ray Reconstruction from the same release's files, 2026-12-24]; the seven `sl.*` hashes are `preflight::RELEASE_DLLS`'s (a test keeps them
+/// equal) and the three NGX hashes are [`NGX_PINS`]'s, kept here only: the loader pins no
 /// `nvngx_*.dll`, as players may bring another DLSS version (`preflight.rs`).
 pub const DOWNLOAD_FILES: &[DownloadFile] = &[
     DownloadFile {
@@ -37,13 +38,16 @@ pub const DOWNLOAD_FILES: &[DownloadFile] = &[
     DownloadFile { name: NGX_PINS[1].0, zip_path: "bin/x64/nvngx_dlssg.dll", size: NGX_PINS[1].1, sha256: NGX_PINS[1].2 },
     DownloadFile { name: "sl.reflex.dll", zip_path: "bin/x64/sl.reflex.dll", size: 388_736, sha256: "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122" },
     DownloadFile { name: "sl.pcl.dll", zip_path: "bin/x64/sl.pcl.dll", size: 360_064, sha256: "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770" },
+    DownloadFile { name: "sl.dlss_d.dll", zip_path: "bin/x64/sl.dlss_d.dll", size: 437_376, sha256: "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac" },
+    DownloadFile { name: NGX_PINS[2].0, zip_path: "bin/x64/nvngx_dlssd.dll", size: NGX_PINS[2].1, sha256: NGX_PINS[2].2 },
 ];
 
 /// The NGX runtimes the download fetches: name, size and SHA-256 [observed: the official
-/// release archive, 2026-11-13]. `nvngx_dlss.dll` is 310.9.16 (tested with #2206).
-pub(super) const NGX_PINS: [(&str, u64, &str); 2] = [
+/// release archive, 2026-11-13; `nvngx_dlssd.dll` 2026-12-24]. `nvngx_dlss.dll` is 310.9.16 (tested with #2206).
+pub(super) const NGX_PINS: [(&str, u64, &str); 3] = [
     ("nvngx_dlss.dll", 58_956_912, "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
     ("nvngx_dlssg.dll", 7_506_544, "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"),
+    ("nvngx_dlssd.dll", 48_343_664, "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"),
 ];
 
 #[cfg(test)]
@@ -52,11 +56,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_download_is_the_loaders_four_files_then_frame_generation_in_order() {
+    fn the_download_is_the_loaders_four_files_then_frame_generation_then_ray_reconstruction_in_order() {
         let names: Vec<&str> = DOWNLOAD_FILES.iter().map(|f| f.name).collect();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 10);
         assert_eq!(names[..4], crate::FILES);
-        assert_eq!(names[4..], crate::FG_FILES);
+        assert_eq!(names[4..8], crate::FG_FILES);
+        assert_eq!(names[8..], crate::RR_FILES);
     }
 
     #[test]

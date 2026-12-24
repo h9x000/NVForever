@@ -4,7 +4,7 @@
 //! `crate::dlss::download`; `docs/dlss.md` says it for players.
 //!
 //! - **The choice** [design: #2250]: "Download DLSS…" is a choice of the Upscaler row while
-//!   any of the eight upscaling or frame generation files are missing (Windows with Vulkan,
+//!   any of the ten upscaling, frame generation or Ray Reconstruction files are missing (Windows with Vulkan,
 //!   [`offered`]) and no download has installed them this session.
 //!   Picking it opens the dialog and changes nothing in the row; while a
 //!   download runs it reads "Downloading DLSS… n%" and picking it shows the dialog again.
@@ -20,7 +20,7 @@
 //!   when a download ends, when the credits open, and every [`RECHECK_SECS`].
 //!
 //! Test aid `NVF_PLAY_TEST_DLSS_DOWNLOAD=<item>[,…]` (only with `--data` / `NVFOREVER_DATA`):
-//! `clear` at the start deletes the eight
+//! `clear` at the start deletes the ten
 //! listed files from the DLSS folder, only when `NVF_DLSS_DIR` names a folder whose name
 //! starts with `smoke-dlss-` (never another file, never another folder); `accept` presses I
 //! accept a second after the licence is shown; `cancel` presses Cancel there instead;
@@ -145,7 +145,7 @@ impl Drop for TestOfferProbe {
     }
 }
 
-/// [design] Offer the download on Windows while any of the eight files is missing and the
+/// [design] Offer the download on Windows while any of the ten files is missing and the
 /// loader has no other refusal, unless a download installed them this session. If the folder
 /// cannot be resolved, retain an offer only for the loader's FilesMissing reason.
 pub(crate) fn offered(reason: Option<crate::upscaler::Unavailable>) -> bool {
@@ -542,7 +542,7 @@ mod tests {
         assert!(!cache.offered(false, None, None, now, || panic!("Windows only")));
         assert!(!cache.offered(true, Some(Unavailable::FilesMissing), Some(Phase::Done(PathBuf::from("dlss"))), now, || panic!("installed: no probe")));
         assert!(cache.missing.is_none(), "Done discards the cached probe");
-        assert!(!cache.offered(true, Some(Unavailable::FilesMissing), None, now, || Some(false)), "all eight present even if the loader still needs a restart");
+        assert!(!cache.offered(true, Some(Unavailable::FilesMissing), None, now, || Some(false)), "all ten present even if the loader still needs a restart");
         assert!(is_choice("Download DLSS...") && is_choice("download dlss...") && is_choice("Download DLSS…"));
         assert!(!is_choice("DLSS") && !is_choice("Download"));
     }
@@ -584,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn the_offer_checks_all_eight_files_for_ready_and_missing_loaders() {
+    fn the_offer_checks_all_ten_files_for_ready_and_missing_loaders() {
         let root = std::env::temp_dir().join(format!("nvf-download-offer-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&root).unwrap();
         let now = Instant::now();
