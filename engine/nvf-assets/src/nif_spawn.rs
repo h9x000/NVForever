@@ -1190,16 +1190,22 @@ pub(crate) fn collision_family(file: &NifFile, dec: &Decoded) -> Option<crate::s
 }
 
 /// A shape's facts for the path tracer's classes (`crate::surface_class`), of the material just
-/// built for it; none for skin, eyes and hair, whose own values stand, and for what is not lit.
+/// built for it; none for what is not lit.
 fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, textures: &impl TextureSource) -> Option<crate::surface_class::Shape> {
     use crate::surface_class::{Class, Mask, Role, Shape};
-    if props.unlit || props.refraction.is_some() || props.skin || props.eye || props.hair {
+    if props.unlit || props.refraction.is_some() {
         return None;
     }
     let x = &material.extension;
     let mirrors = x.env_cube.is_some();
     let role = if props.no_authored || props.lod_building {
         Role::Distant
+    } else if props.eye {
+        Role::Eye
+    } else if props.hair {
+        Role::Hair
+    } else if props.skin {
+        Role::Skin
     } else if mirrors && x.env_how.z > 0.5 {
         Role::Window
     } else if x.outfit_kind == OUTFIT_LEATHER {
@@ -4670,8 +4676,10 @@ mod bc5_material_tests {
         }
         // Nothing of it without the run's choice: no look, and the uniform's lanes as they were.
         assert!(!crate::surface_class::active());
-        let skin = Props { skin: true, ..Default::default() };
-        assert_eq!(surface_shape(&skin, &nif_material(default()), None, &Texels(None)), None);
+        let unlit = Props { unlit: true, ..Default::default() };
+        assert_eq!(surface_shape(&unlit, &nif_material(default()), None, &Texels(None)), None);
+        let eye = Props { eye: true, ..Default::default() };
+        assert_eq!(surface_shape(&eye, &nif_material(default()), None, &Texels(None)).map(|s| s.class), Some(Class::Eye));
     }
 
     #[test]
