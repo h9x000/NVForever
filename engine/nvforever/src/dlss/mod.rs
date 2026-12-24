@@ -1130,6 +1130,7 @@ pub(crate) fn dlss_pass(
     device: Res<RenderDevice>,
     presenting: Option<Res<crate::anti_lag::Presenting>>,
     guides: Option<Res<crate::path_tracing::rr::Guides>>,
+    mut water: crate::path_tracing::water_guides::Water,
     mut ctx: RenderContext,
 ) {
     let (target, prepared, prepass, jitter, extracted, previous) = view.into_inner();
@@ -1153,6 +1154,9 @@ pub(crate) fn dlss_pass(
     let reset = prepared.reset || !prepared.history_valid.load(Ordering::Relaxed);
     common.corrected_depth(device, ctx.command_encoder(), prepared, &depth.texture.texture);
     let guides = guides.as_deref().filter(|g| g.filled());
+    if let Some(guides) = guides {
+        water.draw(device, ctx.command_encoder(), guides, &prepared.depth, &motion.texture.default_view);
+    }
     let outcome = evaluate(
         &mut ctx,
         &Frame {

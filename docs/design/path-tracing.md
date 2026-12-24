@@ -34,12 +34,17 @@ They are drawn after the composite, over the finished picture, by their own shad
 their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror.rs`; the def
 `NVF_TRACED_MIRROR`) [design]:
 
-- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the three
-  lamps that give most there; the rest are dimmed by how open those three were.
+- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the two
+  lamps that give most there (one on what they mirror); the rest are dimmed by how open those were.
 - **What they mirror**: one ray along the mirrored view. What it meets is lit in the same way, with a
-  constant share for the light that bounces; what it misses is the sky. By Fresnel's weight, over what is
-  seen through.
-- Nothing is random, so no denoiser has to know of it, ours or Ray Reconstruction.
+  constant share for the light that bounces. Where it meets nothing, water takes the picture's own sky, its
+  clouds and the far landscape with it, as far as the picture reaches; else the sky's cube, without clouds.
+  By Fresnel's weight, over what is seen through.
+- **Far water**: waves finer than a pixel go into its roughness, by the ground the pixel covers. The mirrored
+  ray splits in two, what it meets is seen as coarsely, and its light is held to about white.
+- **The air** in front of both, and on the mirrored way of water's, is read from the sum the composite uses.
+- Nothing is random, so our denoiser never sees it. Ray Reconstruction comes after it: where water mirrors
+  more than a tenth, it gets the surface's own guides, depth and motion (`water_guides.wgsl`), not the bed's.
 
 Which shapes: water, and what is blended by alpha and stands on its own (`nvf-assets/src/traced_mirror.rs`
 `nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
@@ -224,7 +229,7 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
 - Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
   `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
-- What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
+- Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache takes a second or two to follow a light that changes [design].
@@ -239,7 +244,10 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
-- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare.
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare; `rest`: by
+  the path they take while path tracing is switched off.
+- `NVF_PLAY_DEBUG_PATH_TRACING_WATER_GUIDES=0`: Ray Reconstruction gets the guides, depth and motion of what
+  lies behind the water, to compare.
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
   `traced-instance`, `light-cache`: magenta where no cell is known).
