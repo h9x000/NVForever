@@ -87,6 +87,7 @@ impl SceneLayouts {
                 entry(6, read, None),
                 entry(7, texture(wgpu::TextureViewDimension::Cube), None),
                 entry(8, sampler, None),
+                entry(9, texture(wgpu::TextureViewDimension::D2), None),
             ],
         });
         let arrays = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

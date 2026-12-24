@@ -192,6 +192,7 @@ impl Scene {
         entries.extend(tables.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() }));
         entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&sky) });
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&sampler) });
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&white) });
         let scene = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("check_scene"), layout: &layouts.scene, entries: &entries });
         let arrays = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("check_arrays"),

@@ -82,7 +82,8 @@ picture until the next start.
 | `ambient-occlusion`, `ssgi` | off | live | counted twice |
 | `sun-shadows` | off | live | traced; the sun itself stays |
 | `shadow-filter`, `shadow-distance`, `fine-shadows`, `no-interior-sun-shadows` | no effect | live | they shape the sun's maps |
-| `cloud-shadows`, `terrain-shadows` | off | live | act on the raster sun |
+| `cloud-shadows` | forced **on** | live | the traced sun reads the same map (`light.wgsl` `pt_sun_through`) |
+| `terrain-shadows` | off | live | acts on the raster sun |
 | `light-shadows` (ALC, with its contact shadows) | off | live | traced |
 | `flashlight-shadows`, photo mode's lamp shadows | off | live | traced |
 | `light-shafts` | off | live | a screen effect that stands for sunlight |
@@ -123,7 +124,7 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 
 - Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
   shadow maps are drawn [design].
-- The clouds and the far landscape cast no shadow on the ground from their maps while it acts [design].
+- The far landscape casts no shadow on the ground from its map while it acts [design].
 - No shafts of light in the air: Volumetric light and Sun shafts are off [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).

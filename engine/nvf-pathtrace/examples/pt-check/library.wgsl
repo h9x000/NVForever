@@ -113,3 +113,8 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     }
     return textureSampleLevel(pt_sky, pt_sky_sampler, vec3(dir.xy, -dir.z), 0.0).rgb * pt_info.sky_scale;
 }
+
+// No clouds here (tests/surfaces.rs holds theirs).
+fn pt_sun_through(at: vec3<f32>, dir: vec3<f32>) -> f32 {
+    return 1.0;
+}

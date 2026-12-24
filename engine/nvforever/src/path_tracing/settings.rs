@@ -89,7 +89,8 @@ fn effective_of(g: &Graphics, on: bool) -> Graphics {
         ambient_occlusion: false,
         ssgi: false,
         light_shafts: false,
-        cloud_shadows: false,
+        // Forced on: the traced sun reads the same map (lights.rs).
+        cloud_shadows: true,
         terrain_shadows: false,
         volumetric_light: false,
         water_mirror: false,

@@ -44,6 +44,9 @@ struct PtInfo {
     ambient: vec3<f32>,              // radiance a path that ends or escapes indoors takes; outdoors x: how
                                      // far the sky's colour goes to grey
     sky_scale: f32,                  // on the sky cube's texels
+    cloud_uv: vec4<f32>,             // pt_clouds: scene x and z times xy, plus zw
+    cloud: vec4<f32>,                // the clouds' height in the scene, their strength (0: none), and the sines
+                                     // of the sun's height from which their shadow starts and is whole
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
 const PT_INFO_SKY: u32 = 1u;         // a ray that misses sees the sky cube (exteriors), else `ambient`
@@ -116,6 +119,7 @@ const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clam
 @group(1) @binding(6) var<storage, read> pt_extra: array<u32>;
 @group(1) @binding(7) var pt_sky: texture_cube<f32>;
 @group(1) @binding(8) var pt_sky_sampler: sampler;
+@group(1) @binding(9) var pt_clouds: texture_2d<f32>;        // red: the share of the sun's light let through
 
 // Group 2, binding arrays alone.
 struct PtWords { words: array<u32> }
@@ -140,3 +144,4 @@ struct PtWords { words: array<u32> }
 //   light.wgsl
 //     fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32>   // irradiance facing it, unshadowed
 //     fn pt_miss(dir: vec3<f32>) -> vec3<f32>                      // sky or interior ambient
+//     fn pt_sun_through(at: vec3<f32>, dir: vec3<f32>) -> f32      // the clouds' share, `dir` to the sun

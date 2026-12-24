@@ -20,6 +20,7 @@ use crate::flashlight::PlayerFlashlight;
 use crate::light_shadows::{ShadowSource, SourceKind};
 use crate::physical_ibl::{IblParams, INDOOR_IBL_SCALE};
 use crate::player_body::ArmsShade;
+use crate::sun_visibility::{SunVisibility, CLOUD_FADE_FROM, CLOUD_FADE_TO};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::Exposure;
 use bevy::ecs::system::SystemParam;
@@ -27,7 +28,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Buffer, BufferDescriptor, BufferUsages, Extent3d, Sampler, SamplerDescriptor, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
 };
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
 use std::f32::consts::PI;
@@ -153,6 +156,8 @@ struct Seen {
     info: Info,
     /// `PtFrame::glow_gain`.
     glow_gain: f32,
+    /// `pt_clouds`, where the frame has a cloud map.
+    clouds: Option<Handle<Image>>,
 }
 
 type LampParts<'a> = (
@@ -176,6 +181,7 @@ struct Lights<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     preset: Option<Res<'w, crate::environment_light::SkyLight>>,
+    clouds: Option<Res<'w, SunVisibility>>,
 }
 
 impl Lights<'_, '_> {
@@ -262,7 +268,13 @@ impl Lights<'_, '_> {
         }
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
-        Some(Seen { lamps, shining, info, glow_gain })
+        // The game's own Cloud shadows (cloud_shadows.rs), on while the sun is traced (settings.rs).
+        let clouds = self.clouds.as_deref().filter(|c| c.cloud_enabled && !interior).and_then(|c| c.cloud.as_ref());
+        if let Some(c) = clouds {
+            info.cloud_uv = [c.uv_scale.x, c.uv_scale.y, c.uv_offset.x, c.uv_offset.y];
+            info.cloud = [c.plane_height, c.strength, CLOUD_FADE_FROM, CLOUD_FADE_TO];
+        }
+        Some(Seen { lamps, shining, info, glow_gain, clouds: clouds.map(|c| c.image.clone()) })
     }
 }
 
@@ -324,6 +336,7 @@ struct Made {
     /// Black, until the first sky.
     no_sky: (TextureView, Sampler),
     sky: Option<(TextureView, Sampler)>,
+    clouds: Option<TextureView>,
 }
 
 impl LightTable {
@@ -339,23 +352,36 @@ impl LightTable {
         self.made.as_ref().map(|m| m.sky.clone().unwrap_or_else(|| m.no_sky.clone()))
     }
 
+    /// The clouds' map, where the frame has one.
+    pub(crate) fn clouds(&self) -> Option<&TextureView> {
+        self.made.as_ref()?.clouds.as_ref()
+    }
+
     /// How many times brighter a glowing surface is to a ray now.
     pub(super) fn glow_gain(&self) -> f32 {
         self.glow_gain
     }
 
-    /// Goes up when one of the three is another one: group 1 is made again.
+    /// Goes up when one of them is another one: group 1 is made again.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
 }
 
 /// The words of `pt_info` and `pt_lamps` with positions from `origin`.
-fn words(seen: &Seen, origin: Vec3, sky_there: bool) -> (Vec<u32>, Vec<u32>) {
+fn words(seen: &Seen, origin: Vec3, sky_there: bool, clouds_there: bool) -> (Vec<u32>, Vec<u32>) {
     let mut info = Info { origin: origin.to_array(), lamp_count: seen.lamps.len() as u32, ..seen.info };
     if !sky_there {
         // The black stand-in is read until the sky's first cube.
         info.sky_scale = 0.0;
+    }
+    if clouds_there {
+        // The map's place in scene space, its whole repeats left out to keep the digits.
+        let [sx, sz, ox, oz] = info.cloud_uv;
+        info.cloud_uv = [sx, sz, (origin.x * sx + ox).rem_euclid(1.0), (origin.z * sz + oz).rem_euclid(1.0)];
+        info.cloud[0] -= origin.y;
+    } else {
+        info.cloud = [0.0; 4];
     }
     let lamps = seen.lamps.iter().flat_map(|l| Lamp { position: (Vec3::from(l.position) - origin).to_array(), ..*l }.words()).collect();
     (info.words().to_vec(), lamps)
@@ -381,7 +407,7 @@ fn make(device: &RenderDevice, queue: &RenderQueue) -> Made {
         &[0; 24],
     );
     let view = texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
-    Made { info: buffer("pt_info", INFO_WORDS), lamps: buffer("pt_lamps", MOST_LAMPS * LAMP_WORDS), no_sky: (view, device.create_sampler(&SamplerDescriptor::default())), sky: None }
+    Made { info: buffer("pt_info", INFO_WORDS), lamps: buffer("pt_lamps", MOST_LAMPS * LAMP_WORDS), no_sky: (view, device.create_sampler(&SamplerDescriptor::default())), sky: None, clouds: None }
 }
 
 fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
@@ -395,7 +421,8 @@ fn prepare(world: &mut World) {
     let started = std::time::Instant::now();
     let sky = crate::physical_ibl::traced_sky(world);
     let origin = world.get_resource::<SceneOrigin>().copied().unwrap_or_default().0;
-    let (info, lamps) = words(world.resource::<Seen>(), origin, sky.is_some());
+    let clouds = world.resource::<Seen>().clouds.as_ref().and_then(|c| world.get_resource::<RenderAssets<GpuImage>>()?.get(c)).map(|i| i.texture_view.clone());
+    let (info, lamps) = words(world.resource::<Seen>(), origin, sky.is_some(), clouds.is_some());
     let (device, queue) = (world.resource::<RenderDevice>().clone(), world.resource::<RenderQueue>().clone());
     let mut table = world.resource_mut::<LightTable>();
     let table = &mut *table;
@@ -405,6 +432,10 @@ fn prepare(world: &mut World) {
     let made = table.made.get_or_insert_with(|| make(&device, &queue));
     if made.sky.as_ref().map(|s| s.0.id()) != sky.as_ref().map(|s| s.0.id()) {
         made.sky = sky;
+        table.generation += 1;
+    }
+    if made.clouds.as_ref().map(TextureView::id) != clouds.as_ref().map(TextureView::id) {
+        made.clouds = clouds;
         table.generation += 1;
     }
     if table.info_words != info {
@@ -542,11 +573,28 @@ mod tests {
 
     #[test]
     fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
-        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0 };
-        let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0, clouds: None };
+        let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true, true);
         assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
         assert_eq!(f32::from_bits(lamps[0]), 904.0);
-        assert_eq!(f32::from_bits(words(&seen, Vec3::ZERO, false).0[15]), 0.0);
+        assert_eq!(f32::from_bits(words(&seen, Vec3::ZERO, false, true).0[15]), 0.0);
+    }
+
+    #[test]
+    fn the_clouds_map_lies_where_it_does_in_the_world() {
+        let info = Info { cloud_uv: [1e-4, 2e-4, 0.25, 0.5], cloud: [20_000.0, 0.6, 0.02, 0.1], ..default() };
+        let seen = Seen { info, glow_gain: 1.0, ..default() };
+        let origin = Vec3::new(-40_960.0, 8_192.0, 81_920.0);
+        let read = |clouds| words(&seen, origin, true, clouds).0[16..24].iter().map(|w| f32::from_bits(*w)).collect::<Vec<_>>();
+        let there = read(true);
+        // A point 100 east and 50 south of the origin, by the world's rule and the scene's.
+        for (axis, at) in [(0, 100.0), (1, 50.0)] {
+            let world = (origin[axis * 2] + at) * info.cloud_uv[axis] + info.cloud_uv[axis + 2];
+            let scene = at * there[axis] + there[axis + 2];
+            assert!(((world - scene).rem_euclid(1.0) + 0.5).rem_euclid(1.0) - 0.5 < 1e-3, "{world} {scene}");
+        }
+        assert_eq!(there[4..], [20_000.0 - 8_192.0, 0.6, 0.02, 0.1]);
+        assert_eq!(read(false)[4..], [0.0; 4], "no map: no shadow");
     }
 
     #[test]

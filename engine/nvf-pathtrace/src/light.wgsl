@@ -58,3 +58,24 @@ fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     let sky = textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
     return mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722))), saturate(pt_info.ambient.x));
 }
+
+// The share of the sun's light the clouds let through to `at`, `dir` the unit direction toward it:
+// the raster's cloud shadows (nvforever sun_visibility_lookup.wesl `nvf_cloud_image_transmittance`)
+// in scene space. The map repeats, which the sky's sampler does not.
+fn pt_sun_through(at: vec3<f32>, dir: vec3<f32>) -> f32 {
+    let cloud = pt_info.cloud;
+    if cloud.y <= 0.0 || dir.y <= cloud.z || at.y >= cloud.x {
+        return 1.0;
+    }
+    let hit = at.xz + dir.xz * ((cloud.x - at.y) / dir.y);
+    let size = vec2<i32>(textureDimensions(pt_clouds));
+    let texel = fract(hit * pt_info.cloud_uv.xy + pt_info.cloud_uv.zw) * vec2<f32>(size) - 0.5;
+    let low = vec2<i32>(floor(texel));
+    let part = texel - floor(texel);
+    let a = (low + size) % size;
+    let b = (low + 1) % size;
+    let near = mix(textureLoad(pt_clouds, a, 0).r, textureLoad(pt_clouds, vec2<i32>(b.x, a.y), 0).r, part.x);
+    let far = mix(textureLoad(pt_clouds, vec2<i32>(a.x, b.y), 0).r, textureLoad(pt_clouds, b, 0).r, part.x);
+    let through = saturate(1.0 - cloud.y * (1.0 - mix(near, far, part.y)));
+    return mix(1.0, through, smoothstep(cloud.z, cloud.w, dir.y));
+}
