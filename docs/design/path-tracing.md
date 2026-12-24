@@ -52,6 +52,13 @@ Reconstruction or the upscaler.
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
+- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to six times more in a
+  weather whose own fog stands near, a third of it at night; thickest at the ground, gone some 20 m up. It
+  lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
+  made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
+  its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
+  has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
+  that row puts in the same air is taken off the dust, so neither is counted twice.
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes
   (`path_tracing/clouds.rs`), whatever that row says.
 
@@ -177,7 +184,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
-  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side).
+  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
+  `dust-patches`, `dust-height`, `dust-storm`.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.

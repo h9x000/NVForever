@@ -7,6 +7,8 @@ struct PtFog {
                          // how fast it thins with height, per unit
     drift: vec4<f32>,    // how far the wind has carried it; w: the height it lies at, scene space
     rates: vec4<f32>,    // the new frame's share, and near a changing light; lamps tried; shafts
+    dust: vec4<f32>,     // the dust's extinction a unit; how fast it thins with height; how patchy, 0 to 1
+    dust_albedo: vec4<f32>,   // rgb: the share of light met that dust scatters on
     flags: u32, wisps: f32, even: f32, room: f32,
     // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
     // light of sky, room and glowing surfaces it takes
