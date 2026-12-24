@@ -1207,7 +1207,7 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
     } else if props.skin {
         Role::Skin
     } else if mirrors && x.env_how.z > 0.5 {
-        Role::Window
+        if matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied) { Role::Window } else { Role::Pane }
     } else if x.outfit_kind == OUTFIT_LEATHER {
         Role::Leather
     } else if x.outfit_kind == OUTFIT_CLOTH {

@@ -138,6 +138,9 @@ pub enum Role {
     Armour,
     /// It has the window flag and an environment map: the mask tells glass from frame.
     Window,
+    /// The same on a shape drawn solid. The game has the flag on seats, tables and desks too
+    /// [observed: the archives' diner booths, diner tables, school desks and a gun cabinet].
+    Pane,
     /// Skin by its shader, a person's or a creature's.
     Skin,
     Eye,
@@ -299,12 +302,16 @@ pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
         Role::Eye => return Class::Eye,
         Role::Hair => return Class::Hair,
         Role::Skin if !folder.split('\\').any(|part| part == "creatures") => return Class::Skin,
-        Role::Skin | Role::Thing => {}
+        Role::Skin | Role::Thing | Role::Pane => {}
     }
     if let Some(class) = overridden(path) {
         return class;
     }
     let (file, folder_words) = (words(file), words(folder));
+    if role == Role::Pane {
+        // A front with its windows painted on is glass where its mask says so; a named object is not.
+        return last(&file, OBJECTS).unwrap_or(Class::Window);
+    }
     let named = |text: &str| last(text, SUBSTANCES).or_else(|| last(text, OBJECTS));
     let under = |name: &str| folder.split('\\').any(|part| part == name);
     if under("weapons") {
@@ -529,6 +536,20 @@ mod tests {
         assert_eq!(thing(r"textures\clutter\cafeteria\plate01.dds"), Class::Tile);
         // An actor's part keeps its role.
         assert_eq!(classify(r"textures\furniture\desk01.dds", Role::Cloth, None), Class::Cloth);
+    }
+
+    /// The window flag makes glass of a pane and of a front with windows, not of a seat or a table:
+    /// the saloon's red seats turned tan under glass's highlight.
+    #[test]
+    fn a_seat_with_the_window_flag_is_no_window() {
+        let pane = |path| classify(path, Role::Pane, Some(Class::PaintedMetal));
+        assert_eq!(pane(r"textures\furniture\dinerbooth01.dds"), Class::Leather);
+        assert_eq!(pane(r"textures\furniture\dinertable01.dds"), Class::VarnishedWood);
+        assert_eq!(pane(r"textures\furniture\vaultschooldesk01.dds"), Class::VarnishedWood);
+        for front in [r"textures\architecture\goodsprings\nv_storeglass.dds", r"textures\architecture\urban\windowbank04.dds", r"textures\architecture\urban\storefrontquad01.dds"] {
+            assert_eq!(pane(front), Class::Window, "{front}");
+        }
+        assert_eq!(classify(r"textures\clutter\food\beerbottle.dds", Role::Window, None), Class::Window);
     }
 
     #[test]
