@@ -14,6 +14,12 @@ const EMITTERS: &str = include_str!("emitters.wgsl");
 /// One source chosen and asked for its light, for a surface or the air: after [`AIM`] and the lamp's ray.
 pub const SOURCE: &str = include_str!("source.wgsl");
 
+/// The light cache, for a surface or the air (`pt_cache_light`): after [`AIM`].
+pub const CACHE: &str = include_str!("cache.wgsl");
+
+/// cache.wgsl's `PT_CACHE_CELLS`, 4 words each.
+pub(crate) const CACHE_CELLS: u32 = 1 << 20;
+
 /// aim.wgsl's `PT_GRID_CELLS` and `PT_GRID_WORDS`, and the words ahead of the cells.
 const GRID_CELLS: u32 = 32 * 16 * 32;
 const GRID_WORDS: u32 = 16;
@@ -151,11 +157,12 @@ pub struct Aim {
     glow_sums: wgpu::Buffer,
     glow_shares: wgpu::Buffer,
     glow_points: wgpu::Buffer,
+    cache: wgpu::Buffer,
 }
 
 /// Group 3's layout.
 pub fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    Entries::storage(ShaderStages::COMPUTE).read().read().read().read().layout(device, "pt_aim")
+    Entries::storage(ShaderStages::COMPUTE).read().read().read().read().read().layout(device, "pt_aim")
 }
 
 fn grid_text() -> String {
@@ -190,6 +197,7 @@ impl Aim {
                 glow_sums: buffer("pt_glow_sums", SUMS),
                 glow_shares: buffer("pt_glow_share", MOST_TRIANGLES),
                 glow_points: buffer("pt_glow", POINTS_HEAD + POINTS * POINT_WORDS),
+                cache: buffer("pt_cache", 4 * CACHE_CELLS),
             }
         })
     }
@@ -209,9 +217,13 @@ impl Aim {
         }
     }
 
+    pub(crate) fn cache(&self) -> &wgpu::Buffer {
+        &self.cache
+    }
+
     /// Group 3, for the frame's other kernels too: right once the tracer has recorded.
     pub fn group(&self, device: &wgpu::Device, listed: &Listed) -> wgpu::BindGroup {
-        let parts = [&self.grid, &listed.firsts, &self.glow_shares, &self.glow_points].map(wgpu::Buffer::as_entire_binding);
+        let parts = [&self.grid, &listed.firsts, &self.glow_shares, &self.glow_points, &self.cache].map(wgpu::Buffer::as_entire_binding);
         group(device, "pt_aim", &self.layout, parts.into())
     }
 }

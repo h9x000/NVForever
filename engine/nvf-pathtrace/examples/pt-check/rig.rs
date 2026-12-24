@@ -5,7 +5,7 @@ use crate::scene::{Scene, V3, cross, dot, normalize, scale, sub};
 use nvf_pathtrace::denoise::{Composite, Denoiser, History};
 use nvf_pathtrace::fog::{Fog, Fogger, Medium, Shaft};
 use nvf_pathtrace::layout::{FRAME_REFERENCE, FRAME_RESET, bytes, kernel};
-use nvf_pathtrace::trace::{Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
+use nvf_pathtrace::trace::{FRAME_CACHE, Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
 use nvf_pathtrace::{SceneLayouts, scoped};
 use wgpu::util::DeviceExt;
 
@@ -60,6 +60,8 @@ pub struct Way {
 }
 
 pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0 };
+/// With the light cache, and no clamp, whose loss is not its own.
+pub const CACHED: Way = Way { flags: FRAME_CACHE, clamp: 1e9, ..GAME };
 pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0 };
 
 pub struct Rig {
@@ -251,7 +253,7 @@ impl Run<'_> {
             eye: camera.eye,
             frame: self.frame,
             prev_eye: old.eye,
-            flags: way.flags | if reset { FRAME_RESET } else { 0 } | if way.reference { FRAME_REFERENCE } else { 0 },
+            flags: way.flags | if reset { FRAME_RESET | ((way.flags & FRAME_CACHE) * 2) } else { 0 } | if way.reference { FRAME_REFERENCE } else { 0 },
             size: self.size,
             bounces: way.bounces,
             candidates: way.candidates,
