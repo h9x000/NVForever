@@ -182,7 +182,8 @@ mod tests {
 
     #[test]
     fn glass_dims_the_light_and_what_only_looks_like_it_is_left_out() {
-        let of = |mode, f: fn(&mut NifMaterial)| {
+        type Change = fn(&mut NifMaterial);
+        let of = |mode, f: Change| {
             let mut m = NifMaterial { base: StandardMaterial { alpha_mode: mode, emissive: LinearRgba::BLACK, ..default() }, extension: default() };
             m.extension.env.x = 1.0;
             f(&mut m);
@@ -192,7 +193,7 @@ mod tests {
         assert_eq!(of(AlphaMode::Blend, |_| {}), glass, "a bottle");
         assert_eq!(of(AlphaMode::Premultiplied, |m| m.extension.env_how.z = 1.0), Ok(Meets::Glass { window: true }), "a window's pane");
         assert_eq!(of(AlphaMode::Blend, |m| (m.extension.depth_write, m.extension.alpha_cut) = (true, nvf_assets::nif_spawn::BLEND_DEPTH_CUT)), glass, "a tumbler");
-        let not: [(&str, fn(&mut NifMaterial)); 9] = [
+        let not: [(&str, Change); 9] = [
             ("smoke, webs", |m| m.extension.env.x = 0.0),
             ("a glow", |m| m.base.unlit = true),
             ("a tube", |m| m.base.emissive = LinearRgba::RED),
