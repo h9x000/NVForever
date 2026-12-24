@@ -261,7 +261,8 @@ mod tests {
     #[test]
     fn a_ray_through_the_middle_is_the_views_axis() {
         let looking_along_x = Transform::default().looking_to(Vec3::X, Vec3::Z).rotation;
-        let r = rays(looking_along_x, Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 5.0), 5.0);
+        let lens = PerspectiveProjection { fov: 1.0, aspect_ratio: 16.0 / 9.0, near: 5.0, ..default() };
+        let r = rays(looking_along_x, bevy::camera::CameraProjection::get_clip_from_view(&lens), 5.0);
         let close = |a: [f32; 3], b: [f32; 3]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} {b:?}");
         close(r.base, [1.0, 0.0, 0.0]);
         let up = 0.5f32.tan();
