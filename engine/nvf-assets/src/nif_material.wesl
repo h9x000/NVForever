@@ -109,6 +109,8 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE && VERTEX_UVS_A) import nvf_assets::surface_pt::{nvf_pt_look_relief, nvf_pt_relief_level, nvf_pt_relief_normal, nvf_pt_relief_slope, nvf_pt_uv_directions};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
+@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_pt::nvf_pt_look_skin;
+@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::MARK_PT_SKIN;
 // Path tracing: what is seen through is lit and mirrored by traced rays (nvf_assets traced_mirror.rs;
 // nvf-pathtrace mirror.wgsl).
 @if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass};
@@ -1366,7 +1368,7 @@ fn nif_fragment(
             let nvf_pt_size = vec2<f32>(base_color_size(in.instance_index));
             let nvf_pt_across = max(length(dpdx(nvf_pt_uv) * nvf_pt_size), length(dpdy(nvf_pt_uv) * nvf_pt_size));
             let nvf_pt_deep = nvf_pt_look_relief(surface.pipboy_b);
-            if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 && nvf_pt_deep.x > 0.0 {
+            if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 && nvf_pt_deep.x != 0.0 {
                 var nvf_pt_slope = vec2(0.0);
                 if nvf_pt_deep.y > 0.0 {
                     let level = nvf_pt_relief_level(log2(max(nvf_pt_across, 1e-6)), nvf_pt_size);
@@ -1532,7 +1534,9 @@ fn nif_fragment(
         discard;
     }
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
-    @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
+    // DITHERED_CUT (nif_prepass.wesl): the prepass chose the pixels, and the depth is equal in them alone.
+    @if(DITHERED_CUT) pbr_input.material.base_color.a = 1.0;
+    @if(!SOFT_EDGES && !PREPASS_COVERAGE && !DITHERED_CUT) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     // [design, #6502] NVF_BLENDED: a blended fragment that would leave the frame exactly as
     // it is goes here, before the lighting (`blended_draws_nothing`). After every derivative
     // and implicit-level texture read the fragment's quad needs: past this point the material
@@ -1926,8 +1930,17 @@ fn nif_fragment(
         @if(NVF_PT && !PREPASS_PIPELINE) {
             @if(FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_FIRST_PERSON;
             @if(!FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_SOLID;
+            // Hair is a shell of strands: the tracer's one lobe on it, as strong as a solid's, mirrors
+            // the sky from every strand at once and turned red hair in the shade grey [observed
+            // 2026-12-24, Sunny]. As little as leaves the mean of it about a quarter of dark hair's
+            // diffuse, the share the raster's strand lobe has (nvforever sss.wesl NVF_HAIR_R_SHARE)
+            // [design]. DITHERED_CUT: hair is what takes it, with the strand lobe's option off too.
+            @if(DITHERED_CUT || NVF_HAIR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.2));
             let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, nvf_pt_kind, 0.0, 1.0 - holes_band);
             out.nvf_surface_0 = nvf_pt.s0;
+            @if(!PIPBOY_SCREEN) if nvf_pt_look_skin(surface.pipboy_b) {
+                out.nvf_surface_0.a = f32(MARK_PT_SKIN) / 3.0;
+            }
             out.nvf_surface_1 = nvf_pt.s1;
             out.nvf_surface_2 = nvf_pt.s2;
             out.nvf_surface_3 = nvf_pt.s3;
@@ -2091,7 +2104,7 @@ fn nif_fragment(
     // rt_shadows/hook.rs, rtgi_volume/hook.rs) draw a value that does not depend on the colour,
     // so white and black give the same and the share is 0: no reflection is added over those
     // views.
-    @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
+    @if(NVF_SURFACE_BUFFER && !NVF_PT && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
         let nvf_fog_white = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb;
         let nvf_fog_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
         out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), nvf_surface_bounce(out.nvf_surface_1));

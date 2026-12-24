@@ -101,8 +101,9 @@ fn a_refusal_lifts_the_live_group_alone() {
         assert!(at_start(false, true), "fixed before the device was known");
     });
     // What follows Graphics by change detection is told once, whenever the refusal came.
-    assert!(!lifted(None, true) && !lifted(Some(true), true));
-    assert!(lifted(Some(true), false) && lifted(None, false) && !lifted(Some(false), false));
+    assert!(!turned(None, true) && !turned(Some(true), true));
+    assert!(turned(Some(true), false) && turned(None, false) && !turned(Some(false), false));
+    assert!(turned(Some(false), true), "switched on again");
 }
 
 /// The rows are marked changed at the refusal and not written.

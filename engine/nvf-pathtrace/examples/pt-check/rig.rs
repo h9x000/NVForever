@@ -57,12 +57,14 @@ pub struct Way {
     pub clamp: f32,
     /// More of `PtFrame::flags`.
     pub flags: u32,
+    /// Units a millimetre is to light in skin.
+    pub skin: f32,
 }
 
-pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0 };
+pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0, skin: 1.0 / 14.3 };
 /// With the light cache, and no clamp, whose loss is not its own.
 pub const CACHED: Way = Way { flags: FRAME_CACHE, clamp: 1e9, ..GAME };
-pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0 };
+pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0, skin: 1.0 / 14.3 };
 
 pub struct Rig {
     pub gpu: Gpu,
@@ -235,6 +237,16 @@ impl Run<'_> {
         self.accumulated = 0;
     }
 
+    /// Denoised frames ahead of a check with nothing moving, for the light cache to fill, as a game's
+    /// has before its picture is judged: from empty it takes some hundred frames [observed].
+    pub fn settle(&mut self, scene: &mut Scene, camera: Camera, way: Way) {
+        self.held = Some(0.0);
+        for _ in 0..600 {
+            self.frame(scene, camera, [0.0; 2], way, Light::Denoised);
+        }
+        self.held = None;
+    }
+
     /// Another run of random numbers.
     pub fn seed(&mut self, frame: u32) {
         self.frame = frame;
@@ -263,6 +275,8 @@ impl Run<'_> {
             view: 0,
             bounce_gain: 0.0,
             glow_gain: 0.0,
+            skin: way.skin,
+            shadow_leak: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));

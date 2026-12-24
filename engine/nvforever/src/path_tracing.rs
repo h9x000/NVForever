@@ -40,11 +40,15 @@ pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod trace;
+pub(crate) mod water_guides;
+pub(crate) mod window;
 
 const UNSET: u8 = 0;
 const OFF: u8 = 1;
 const ASKED: u8 = 2;
 const REFUSED: u8 = 3;
+/// Asked for, and switched off in the running game (window.rs).
+const RESTS: u8 = 4;
 static STATE: AtomicU8 = AtomicU8::new(UNSET);
 
 fn state() -> u8 {
@@ -81,24 +85,39 @@ pub(crate) fn set(asked: bool) {
     let _ = STATE.compare_exchange(UNSET, if asked { ASKED } else { OFF }, Ordering::Relaxed, Ordering::Relaxed);
     if asked {
         nvf_assets::surface_albedo::set_share(settings::tuned("albedo", 1.0));
-        nvf_assets::surface_class::set_relief(settings::tuned("relief", 1.0));
+        nvf_assets::surface_class::set_relief(settings::tuned("relief", 2.0));
     }
 }
 
 /// Whether the run asked for path tracing at its start, refused since or not: what is fixed before
 /// the device is known (Physical lighting, the surface buffer's targets, the shader defs) goes by it.
 pub(crate) fn asked() -> bool {
-    matches!(state(), ASKED | REFUSED)
+    matches!(state(), ASKED | REFUSED | RESTS)
 }
 
-/// Whether path tracing acts: asked for, and not refused by the device.
+/// Whether path tracing acts: asked for, not refused by the device and not switched off since.
 pub(crate) fn on() -> bool {
     state() == ASKED
 }
 
+/// Whether its tables are kept up: also while it is switched off, for they follow the scene by its
+/// changes and would miss what came meanwhile.
+pub(crate) fn kept() -> bool {
+    matches!(state(), ASKED | RESTS)
+}
+
+/// Switch it off or on again in the running game (window.rs). The raster lighting draws meanwhile, as
+/// after a refusal; what the start fixed stays.
+pub(crate) fn switch(on: bool) {
+    let (from, to) = if on { (RESTS, ASKED) } else { (ASKED, RESTS) };
+    let _ = STATE.compare_exchange(from, to, Ordering::Relaxed, Ordering::Relaxed);
+}
+
 /// The device cannot (scene.rs, once, as the renderer is made): the raster lighting comes back.
 pub(crate) fn refuse() {
-    let _ = STATE.compare_exchange(ASKED, REFUSED, Ordering::Relaxed, Ordering::Relaxed);
+    for from in [ASKED, RESTS] {
+        let _ = STATE.compare_exchange(from, REFUSED, Ordering::Relaxed, Ordering::Relaxed);
+    }
     fog::dim_painted(false);
 }
 
@@ -156,5 +175,6 @@ impl Plugin for PathTracingPlugin {
         denoise::build(app);
         mirror::build(app);
         rr::build(app);
+        window::build(app);
     }
 }

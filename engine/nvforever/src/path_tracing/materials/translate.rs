@@ -5,18 +5,17 @@ use bevy::pbr::{ExtendedMaterial, StandardMaterial};
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
-use nvf_assets::surface_class::{read_look, reads_env_mask};
+use nvf_assets::surface_class::{is_skin, read_look, reads_env_mask};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
+use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
 use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
 
 /// The share of the light on a leaf that comes out on its other side [design: a thin leaf's rough
 /// share; the leaf cards, the distant trees and the placed plants alike].
 pub(crate) const LEAF_TRANSMISSION: f32 = 0.35;
 
-/// The least alpha of blended hair that a ray meets [design]: its cards are drawn blended with depth,
-/// so a ray, which cannot blend, takes the strands' solid part.
-const HAIR_CUT: f32 = 0.5;
+/// The least alpha of blended hair that a ray meets [design], and that is drawn while paths are traced.
+const HAIR_CUT: f32 = nvf_assets::nif_material::TRACED_CUT;
 
 /// What a texture that is not there reads as (slots.rs `STAND_INS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -181,6 +180,10 @@ impl Nif<'_> {
             // Its middle, for who asks how rough the surface is before a texture is read.
             let [roughness, reflectance, ..] = read_look([row.look[0], row.look[1], 0.0, row.look[3]], 0.0);
             (row.roughness, row.reflectance) = (roughness, reflectance);
+        }
+        if is_skin(self.look.to_array()) {
+            // An authored set keeps it: its numbers are of the surface, not of what lies under it.
+            row.flags |= FLAG_SKIN;
         }
         if self.foliage {
             row.kind = MATERIAL_FOLIAGE;
@@ -461,6 +464,27 @@ mod tests {
         let d = m.draft().expect("solid");
         assert_eq!((d.row.look, d.row.albedo, d.row.roughness, d.row.reflectance), ([0.0; 4], [0.0; 4], 0.9, 0.2));
         assert_eq!(at(&d, Place::Spare(4)), None);
+    }
+
+    /// Only a person's skin is marked for scattering, with an authored set too; a creature's is hide.
+    #[test]
+    fn a_persons_skin_is_marked_and_nothing_else() {
+        use nvf_assets::surface_class::{classify, Class, Mask, Role, Shape};
+        let marked = |class: Class, authored: bool| {
+            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask: Mask::default(), class, luminance: 1.0, glows: false, flat: Some(1.0), picture: false, albedo: Vec4::ZERO };
+            let mut m = nif(default());
+            m.extension.look = shape.look().into();
+            if authored {
+                m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
+            }
+            m.draft().expect("solid").row.flags & FLAG_SKIN != 0
+        };
+        assert!(marked(classify("textures\\characters\\female\\headhuman.dds", Role::Skin, None), false));
+        assert!(marked(Class::Skin, true));
+        for class in [classify("textures\\creatures\\brahmin\\brahmin.dds", Role::Skin, None), Class::Plain, Class::Eye, Class::Hair, Class::Leather, Class::Cloth, Class::Window] {
+            assert!(!marked(class, false), "{class:?}");
+        }
+        assert_eq!(nif(default()).draft().expect("solid").row.flags & FLAG_SKIN, 0, "no class");
     }
 
     #[test]

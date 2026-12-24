@@ -4,9 +4,16 @@
 // (mirror.rs). Nothing here is random, so nothing of it needs the denoiser or Ray Reconstruction.
 // Places are Bevy's world space; the functions take them to scene space.
 
+// The air's row (fog_grid.wgsl `PtFog`, of which the curve alone is read) and its sum.
+struct PtMirrorFog { curve: vec4<f32> }
+@group(0) @binding(1) var<uniform> pt_mirror_fog: PtMirrorFog;
+@group(0) @binding(2) var pt_mirror_air_sum: texture_3d<f32>;
+@group(0) @binding(3) var pt_mirror_air_sampler: sampler;
+
 const PT_MIRROR_FAR: f32 = 1.0e6;
-// The lamps a place asks its shadow rays for: its strongest.
-const PT_MIRROR_RAYS: u32 = 3u;
+// The lamps a place asks its shadow rays for, its strongest: on the surface itself, and on what it mirrors.
+const PT_MIRROR_RAYS: u32 = 2u;
+const PT_MIRROR_FAR_RAYS: u32 = 1u;
 // What bounces between the walls stands in for a ray's hit as this share of the lamps' light there: a
 // quarter of the light facing them falls on the walls in the mean, and about half of that comes back.
 const PT_MIRROR_BOUNCE: f32 = 0.13;
@@ -15,6 +22,10 @@ const PT_MIRROR_BOUNCE: f32 = 0.13;
 const PT_MIRROR_OPEN: f32 = 0.7;
 // No highlight in a reflection is sharper than this: it would flicker, seen by one ray a pixel.
 const PT_MIRROR_LEAST_ROUGH: f32 = 0.4;
+// The most light one ray brings, white being near 1: where the surface is calm, and where a pixel's waves
+// scatter it.
+const PT_MIRROR_CALM_MOST: f32 = 32.0;
+const PT_MIRROR_ROUGH_MOST: f32 = 2.0;
 // The light the ground sends up, as a share of what falls on it.
 const PT_MIRROR_GROUND: f32 = 0.25;
 
@@ -29,7 +40,7 @@ struct PtMirrorLight { diffuse: vec3<f32>, specular: vec3<f32> }
 // Light met along a ray; `distance` below 0: the sky, or nothing.
 struct PtMirrorSeen { light: vec3<f32>, distance: f32 }
 
-// Off the surface, as trace.wgsl `pt_lift`.
+// Off the surface, as path.wgsl `pt_lift`.
 fn pt_mirror_lift(p: vec3<f32>, distance: f32) -> f32 {
     let largest = max(max(abs(p.x), abs(p.y)), abs(p.z));
     return max(0.02, 4.0e-6 * largest) + 2.0e-4 * distance;
@@ -54,7 +65,7 @@ fn pt_mirror_shine(lamp: PtLamp) -> f32 {
 // those are in the mean. `fill`: the lamps' light there, whatever it faces and unshadowed.
 struct PtMirrorDirect { diffuse: vec3<f32>, specular: vec3<f32>, fill: vec3<f32> }
 
-fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtMirrorDirect {
+fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32, rays: u32) -> PtMirrorDirect {
     var out = PtMirrorDirect(vec3(0.0), vec3(0.0), vec3(0.0));
     var index: array<u32, 4>;
     var bright: array<f32, 4>;
@@ -81,7 +92,7 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtM
         // Into its place among the strongest, the last of them the strongest without a ray.
         var k = i;
         var held = sum;
-        for (var j = 0u; j <= PT_MIRROR_RAYS; j++) {
+        for (var j = 0u; j <= rays; j++) {
             if held > bright[j] {
                 let was = bright[j];
                 let was_index = index[j];
@@ -96,8 +107,8 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtM
     var open = 0.0;
     var own_diffuse = vec3(0.0);
     var own_specular = vec3(0.0);
-    for (var j = 0u; j < PT_MIRROR_RAYS; j++) {
-        let own = pt_mirror_own(bright[j], bright[PT_MIRROR_RAYS]);
+    for (var j = 0u; j < rays; j++) {
+        let own = pt_mirror_own(bright[j], bright[rays]);
         if own <= 0.0 {
             break;
         }
@@ -163,21 +174,36 @@ fn pt_mirror_ambient(n: vec3<f32>) -> vec3<f32> {
 fn pt_mirror_lit(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, reflectance: f32, distance: f32) -> PtMirrorLight {
     let p = world - pt_info.origin;
     let b = pt_bsdf(n, ng, v, base, 0.0, roughness, reflectance, 0.0);
-    let direct = pt_mirror_direct(b, p, base, pt_mirror_lift(p, distance));
+    let direct = pt_mirror_direct(b, p, base, pt_mirror_lift(p, distance), PT_MIRROR_RAYS);
     let bounce = direct.fill * (PT_MIRROR_BOUNCE / PT_PI);
     return PtMirrorLight(pt_scrub(direct.diffuse + (pt_mirror_ambient(b.n) + bounce) * b.diffuse), pt_scrub(direct.specular));
 }
 
+// The sky as the eye sees it, without clouds: the cube as it is, where `pt_miss` is what it lights with.
+fn pt_mirror_sky(dir: vec3<f32>) -> vec3<f32> {
+    if (pt_info.flags & PT_INFO_SKY) == 0u {
+        return pt_ambient(dir);
+    }
+    return textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb;
+}
+
+// `light` no brighter than one ray may be for a pixel whose normals turn it by `spread` (radians): all
+// there is on a calm surface; where the waves are finer than the pixel, one that met a lamp would stand
+// for all of them, and sparkle.
+fn pt_mirror_tame(light: vec3<f32>, spread: f32) -> vec3<f32> {
+    let most = mix(PT_MIRROR_CALM_MOST, PT_MIRROR_ROUGH_MOST, smoothstep(0.01, 0.05, spread));
+    return light * min(1.0, most / max(pt_luminance(light), 1e-6));
+}
+
 // What a mirror at a place of the world shows along `dir`: the nearest surface, lit by the lamps and the
-// sun with their shadows and by an estimate of the rest, or the sky. `from_water`:
-// the ray passes water. `spread`: how far a pixel's
-// normals turn the ray (radians): what it meets is seen as coarsely.
+// sun with their shadows and by an estimate of the rest, or the sky. `from_water`: the ray passes water.
+// `spread`: how far a pixel's normals turn the ray (radians): what it meets is seen as coarsely.
 fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, from_water: bool, spread: f32, distance: f32) -> PtMirrorSeen {
     let p = world - pt_info.origin;
     let lift = pt_mirror_lift(p, distance);
     let hit = pt_closest(pt_mirror_start(p, ng, dir, lift), dir, 0.5 * lift, PT_MIRROR_FAR, select(PT_MASK_ALL, PT_MASK_ALL & ~PT_MASK_WATER, from_water));
     if hit.t < 0.0 {
-        return PtMirrorSeen(pt_scrub(pt_miss(dir)), -1.0);
+        return PtMirrorSeen(pt_scrub(pt_mirror_sky(dir)), -1.0);
     }
     let width = pt_frame.pixel_cone * (distance + hit.t) + spread * hit.t;
     var s = pt_surface(hit, dir, width);
@@ -187,12 +213,29 @@ fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, from_water: b
     if !s.unlit {
         let color = s.base * (1.0 - s.metallic);
         let b = pt_bsdf(s.ns, s.ng, -dir, s.base, s.metallic, max(s.roughness, PT_MIRROR_LEAST_ROUGH), s.reflectance, s.transmission);
-        let direct = pt_mirror_direct(b, s.position, color, pt_mirror_lift(s.position, distance + hit.t));
+        let direct = pt_mirror_direct(b, s.position, color, pt_mirror_lift(s.position, distance + hit.t), PT_MIRROR_FAR_RAYS);
         let bounce = direct.fill * (PT_MIRROR_BOUNCE / PT_PI);
         let around = pt_mirror_ambient(b.n) * PT_MIRROR_OPEN + bounce;
         light += direct.diffuse * color + direct.specular + around * (color * b.diffuse + b.weight);
     }
-    return PtMirrorSeen(pt_scrub(light), hit.t);
+    return PtMirrorSeen(pt_mirror_tame(pt_scrub(light), spread), hit.t);
+}
+
+// The light in the air (fog.wgsl's sum, which the composite laid over the opaque picture) before a place
+// of the world: rgb its light, a the share let through. `way`: over that many units, not up to the
+// place; below 0: up to it. A place out of the picture takes the picture's edge.
+fn pt_mirror_air(world: vec3<f32>, way: f32) -> vec4<f32> {
+    if pt_mirror_fog.curve.z <= 0.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let seen = pt_project(pt_frame.clip_from_world, world - pt_info.origin);
+    let uv = select(vec2(0.5), clamp(seen.xy, vec2(0.0), vec2(1.0)), seen.z > 0.0);
+    let depth = min(select(way, max(seen.z, 0.0), way < 0.0), pt_mirror_fog.curve.z);
+    // fog_grid.wgsl `pt_fog_slice`; a cell holds the sum up to its far side.
+    let slice = log(1.0 + depth / pt_mirror_fog.curve.x) / pt_mirror_fog.curve.y;
+    let cells = f32(textureDimensions(pt_mirror_air_sum).z);
+    let sum = textureSampleLevel(pt_mirror_air_sum, pt_mirror_air_sampler, vec3(uv, clamp(slice - 0.5, 0.5, cells - 0.5) / cells), 0.0);
+    return mix(vec4(0.0, 0.0, 0.0, 1.0), sum, saturate(slice));
 }
 
 // How much of a surface of this roughness is polished enough for one ray to be what it mirrors; the
@@ -222,7 +265,8 @@ fn pt_mirror_glass(world: vec3<f32>, n: vec3<f32>, face: vec3<f32>, eye: vec3<f3
         seen = mix(seen, pt_mirror_seen(world, ng, dir, false, 0.0, distance).light, polish);
     }
     let alpha = 1.0 - (1.0 - base.a) * (1.0 - weight);
-    let color = (base.rgb * lit.diffuse + glow) * base.a * (1.0 - weight) + seen * weight + lit.specular * there;
+    let air = pt_mirror_air(world, -1.0);
+    let color = ((base.rgb * lit.diffuse + glow) * base.a * (1.0 - weight) + seen * weight + lit.specular * there) * air.a + air.rgb * alpha;
     return vec4(select(color / max(alpha, 1e-4), color, premultiplied), alpha);
 }
 

@@ -25,7 +25,7 @@ fn check_find(@builtin(global_invocation_id) id: vec3<u32>) {
     let now = pt_frame.clip_from_world * vec4(s.position, 1.0);
     let before = s.position - check_moves[hit.instance].xyz;
     // The depth under the jittered matrix is the unjittered one's: the jitter moves x and y alone.
-    check_found[slot] = vec4(pt_octahedral(s.ns), s.roughness, 0.0);
+    check_found[slot] = vec4(pt_octahedral(s.ns), s.roughness, select(0.0, 1.0 / 3.0, (pt_instances[hit.instance].flags & PT_FLAG_SKIN) != 0u));
     let kind = select(PT_KIND_SOLID, PT_KIND_FOLIAGE, s.transmission > 0.0);
     check_found[slot + 1u] = vec4(s.reflectance, 1.0, s.transmission, f32(select(kind, PT_KIND_NONE, s.unlit)) / 3.0);
     check_found[slot + 2u] = vec4(s.base, s.metallic);

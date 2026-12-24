@@ -37,9 +37,13 @@ struct PtVertex {
     bsdf: PtBsdf,
     diffuse_color: vec3<f32>,
     skip: u32,                 // instance masks its rays pass
+    raise: vec3<f32>,          // skin: from the flat triangle to the round face it stands for (scatter.wgsl)
 }
 
 fn pt_start(v: PtVertex, dir: vec3<f32>) -> vec3<f32> {
+    if v.bsdf.round && dot(v.bsdf.n, dir) > 0.0 {
+        return v.position + v.raise + v.bsdf.ng * v.lift;
+    }
     return v.position + v.bsdf.ng * select(-v.lift, v.lift, dot(v.bsdf.ng, dir) >= 0.0);
 }
 
@@ -154,8 +158,9 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         } else {
             open = pt_lamp_open(start, k.dir, 0.5 * v.lift, k.reach, v.skip);
         }
-        if open {
-            let scale = k.total / (k.wanted * f32(sent));
+        let through = select(pt_frame.shadow_leak, 1.0, open);
+        if through > 0.0 {
+            let scale = through * k.total / (k.wanted * f32(sent));
             out.diffuse += k.diffuse * scale;
             out.specular += k.specular * scale;
             let shine = pt_luminance(k.specular) * scale;
@@ -174,8 +179,10 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
-                let light = pt_sun_light(v.position) * 2.0 / (1.0 + pt_info.sun_cos);
+            let open = pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip);
+            let through = select(pt_frame.shadow_leak, 1.0, open);
+            if through > 0.0 {
+                let light = pt_sun_light(v.position) * (through * 2.0 / (1.0 + pt_info.sun_cos));
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;

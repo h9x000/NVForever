@@ -2,6 +2,7 @@
 //! (`mirror.wgsl`): the library as one module there, its groups past the main pass's, and what stands
 //! in for the scene where a view has none.
 
+use crate::fog::Air;
 use crate::layout::{kernel, CLOUD_WORDS, FRAME_WORDS, GEOMETRY_WORDS, INFO_WORDS, INSTANCE_WORDS, LAMP_WORDS, MATERIAL_WORDS};
 use crate::{array_entries, scene_entries, SceneLayouts};
 use wgpu::util::DeviceExt;
@@ -22,10 +23,12 @@ pub fn module() -> String {
     [2, 1, 0].into_iter().fold(text, |text, i| text.replace(&format!("@group({i})"), &format!("@group({})", GROUPS[i])))
 }
 
-/// The layout of the frame's group.
+/// The layout of the frame's group: its uniform, and the air in front (fog.rs [`Air`]).
 pub fn frame_entries(stages: wgpu::ShaderStages) -> Vec<wgpu::BindGroupLayoutEntry> {
     let ty = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
-    vec![wgpu::BindGroupLayoutEntry { binding: 0, visibility: stages, ty, count: None }]
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: stages, ty, count: None };
+    let air = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false };
+    vec![entry(0, ty), entry(1, ty), entry(2, air), entry(3, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))]
 }
 
 /// The entries of [`GROUPS`]' layouts, in order.
@@ -36,6 +39,8 @@ pub fn layouts() -> [(&'static str, Vec<wgpu::BindGroupLayoutEntry>); 3] {
 /// The frame's group, and all three for a view without the traced scene.
 pub struct Mirror {
     frame: wgpu::BindGroupLayout,
+    /// Where there is none.
+    clear: Air,
     /// An empty scene and a frame of zeros, which the shader takes for none (`pt_mirror_on`).
     pub without: [wgpu::BindGroup; 3],
 }
@@ -95,14 +100,27 @@ impl Mirror {
                 entry(3, wgpu::BindingResource::SamplerArray(&samplers)),
             ],
         });
-        let uniform = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pt_no_scene"), layout: &frame, entries: &[entry(0, uniform.as_entire_binding())] });
-        Mirror { frame, without: [uniform, scene, arrays] }
+        let clear = Air::clear(device);
+        let uniform = frame_group(device, &frame, &uniform, &clear);
+        Mirror { frame, clear, without: [uniform, scene, arrays] }
     }
 
-    /// The first of [`GROUPS`] with a frame's own uniform.
-    pub fn frame(&self, device: &wgpu::Device, uniform: &wgpu::Buffer) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pt_mirror_frame"), layout: &self.frame, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] })
+    /// The first of [`GROUPS`] with a frame's own uniform and air.
+    pub fn frame(&self, device: &wgpu::Device, uniform: &wgpu::Buffer, air: Option<&Air>) -> wgpu::BindGroup {
+        frame_group(device, &self.frame, uniform, air.unwrap_or(&self.clear))
     }
+}
+
+/// Of [`frame_entries`]' layout.
+pub fn frame_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, air: &Air) -> wgpu::BindGroup {
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    let entries = [
+        entry(0, uniform.as_entire_binding()),
+        entry(1, air.row.as_entire_binding()),
+        entry(2, wgpu::BindingResource::TextureView(&air.sum)),
+        entry(3, wgpu::BindingResource::Sampler(&air.sampler)),
+    ];
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pt_mirror_frame"), layout, entries: &entries })
 }
 
 #[cfg(test)]
