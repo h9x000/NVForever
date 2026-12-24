@@ -31,6 +31,8 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::ssao::utils::ssao_multibounce;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
+// NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_surface};
 
 struct CodemodPbrUniform {
     // Each slot packs affine columns + translation + channel:
@@ -78,6 +80,8 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    // NVForever path tracing surfaces: the triangle's normal, before any discard.
+    @if(NVF_PT && !PREPASS_PIPELINE) let nvf_pt_normal = nvf_pt_face(in.position, in.world_normal);
 @if(VISIBILITY_RANGE_DITHER) {
     visibility_range_dither(in.position, in.visibility_range_dither);
 }
@@ -207,6 +211,14 @@ fn fragment(
         @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) {
             out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);
             out.nvf_surface_1 = nvf_surface_1(vec3(0.0), KIND_SOLID);
+        }
+        // NVForever path tracing surfaces: all four targets, in place of the above.
+        @if(NVF_PT && !PREPASS_PIPELINE) {
+            let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, KIND_SOLID, pbr_input.material.diffuse_transmission, 1.0);
+            out.nvf_surface_0 = nvf_pt.s0;
+            out.nvf_surface_1 = nvf_pt.s1;
+            out.nvf_surface_2 = nvf_pt.s2;
+            out.nvf_surface_3 = nvf_pt.s3;
         }
     } else {
         out.color = pbr_input.material.base_color;

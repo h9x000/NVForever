@@ -13,8 +13,9 @@ pub fn vendored() -> String {
     std::fs::read_to_string(path).expect("the vendored pbr_functions.wesl").replace("\r\n", "\n")
 }
 
-/// The `NVF_LIGHTS_*` defs `resolve` decides; any other is a flag it leaves alone.
-pub const RUN_DEFS: [&str; 5] = ["NVF_LIGHTS_DISPLAY", "NVF_LIGHTS_PHYSICAL", "NVF_LIGHTS_SSS", "NVF_LIGHTS_RT_SHADOWS", "NVF_LIGHTS_PAIRING"];
+/// The `NVF_LIGHTS_*` defs `resolve` decides, and a path traced run's `NVF_PT`, so that what it
+/// gives is the raster lighting unless that is asked for; any other is a flag it leaves alone.
+pub const RUN_DEFS: [&str; 6] = ["NVF_PT", "NVF_LIGHTS_DISPLAY", "NVF_LIGHTS_PHYSICAL", "NVF_LIGHTS_SSS", "NVF_LIGHTS_RT_SHADOWS", "NVF_LIGHTS_PAIRING"];
 
 /// `source` with every `@if` that names one of [`RUN_DEFS`] resolved, `on` being the ones
 /// set. Panics on an `@elif`/`@else` after such an `@if` (the file has none: a chain would

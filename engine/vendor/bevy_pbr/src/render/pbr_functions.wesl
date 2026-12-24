@@ -490,6 +490,25 @@ fn nvf_first_person_physical(light_id: u32, light_contrib: vec3<f32>, specular: 
     return max(light_contrib - specular, vec3(0.0)) * nvf_first_person_diffuse(light_id) + specular * nvf_fp_specular;
 }
 
+// NVForever path tracing surfaces (docs/design/path-tracing.md) [design]: the main opaque pass
+// of a path traced view lights nothing, so no light loop, shadow, ambient, environment map or
+// bounce light is compiled: the light the surface gives off itself, as the function below adds
+// it. The traced light is added later from the surface buffer.
+@if(NVF_PT && !PREPASS_FRAGMENT)
+fn nvf_apply_pbr_lighting(
+    in: pbr_types::PbrInput,
+    nvf_weights: vec2<f32>,
+) -> vec4<f32> {
+    let emissive = in.material.emissive;
+    var emissive_light = emissive.rgb * in.material.base_color.a;
+    @if(STANDARD_MATERIAL_CLEARCOAT) {
+        let clearcoat_NdotV = max(dot(in.clearcoat_N, in.V), 0.0001);
+        emissive_light *= 1.0 - in.material.clearcoat * lighting::F_Schlick(0.04, 1.0, clearcoat_NdotV);
+    }
+    emissive_light *= mix(1.0, view_bindings::view.exposure, emissive.a);
+    return vec4<f32>(emissive_light, in.material.base_color.a);
+}
+
 @if(!PREPASS_FRAGMENT)
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
@@ -500,7 +519,7 @@ fn apply_pbr_lighting(
 // NVForever: Bevy's apply_pbr_lighting with the game's hooks, and the display-value sum's
 // weights of the ambient and the direct light (x, y; nvforever grass, the one caller with
 // others).
-@if(!PREPASS_FRAGMENT)
+@if(!NVF_PT && !PREPASS_FRAGMENT)
 fn nvf_apply_pbr_lighting(
     in: pbr_types::PbrInput,
     nvf_weights: vec2<f32>,

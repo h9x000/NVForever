@@ -79,6 +79,8 @@ import bevy_render::globals::Globals;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_FOLIAGE};
+// NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::nvf_pt_foliage;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
 
@@ -381,13 +383,22 @@ fn fragment(
         out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);
         out.nvf_surface_1 = nvf_surface_1(vec3(0.0), KIND_FOLIAGE);
     }
+    // NVForever path tracing surfaces: all four targets, in place of the above; the light through
+    // the blades is traced, so the sun's below is left out.
+    @if(NVF_PT && !PREPASS_PIPELINE) {
+        let nvf_pt = nvf_pt_foliage(pbr_input, KIND_FOLIAGE);
+        out.nvf_surface_0 = nvf_pt.s0;
+        out.nvf_surface_1 = nvf_pt.s1;
+        out.nvf_surface_2 = nvf_pt.s2;
+        out.nvf_surface_3 = nvf_pt.s3;
+    }
     // Backlit desert scrub translucency fallback under Physical lighting when SSS is off
     // (when SSS is on, grass.rs `specialize_grass` enables NVF_FOLIAGE_SSS for full multi-light
     // foliage transmission inside nvf_apply_pbr_lighting). Its sun is shaded as the light
     // loop shades the surface's own: the cascade shadow C (read past the blade, toward the
     // light), the contact shadows S (the occlusion pass's, Bevy's), then V = K * min(C, T)
     // for the outdoor sun [design, #6075].
-    @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) {
+    @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && !NVF_PT) {
         let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), in.world_position);
         let albedo = pbr_input.material.base_color.rgb;
         let tip_weight = mix(0.35, 1.0, canopy_tip);

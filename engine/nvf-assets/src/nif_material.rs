@@ -205,6 +205,9 @@ const TONE_INPUT_SHADER: Handle<Shader> = uuid_handle!("3c8f1e5a-7b2d-4a96-9e04-
 /// surface_buffer.wesl: the thin surface buffer's encoding (#6151), written here and read by
 /// nvforever's surface buffer passes.
 const SURFACE_BUFFER_SHADER: Handle<Shader> = uuid_handle!("476baed9-be27-40f6-8b96-74f27c0dccf2");
+/// surface_pt.wesl: what the opaque materials write for the path tracer (nvforever
+/// path_tracing.rs), imported under bevy_pbr's `NVF_PT_DEF` alone.
+const SURFACE_PT_SHADER: Handle<Shader> = uuid_handle!("b1c5d0f4-6e0b-4c55-9a3e-0f7d2a91c6e8");
 
 /// Make a depth-only prepass pipeline of a crossfading mesh dither as the main pass does
 /// (module docs). Call from `MaterialExtension::specialize` of materials whose meshes
@@ -1970,6 +1973,7 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, FIRST_PERSON_DEPTH_SHADER, "first_person_depth.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/first_person_depth.wesl"));
         load_internal_asset!(app, TONE_INPUT_SHADER, "tone_input.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/tone_input.wesl"));
         load_internal_asset!(app, SURFACE_BUFFER_SHADER, "surface_buffer.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_buffer.wesl"));
+        load_internal_asset!(app, SURFACE_PT_SHADER, "surface_pt.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_pt.wesl"));
         // Landscape anti-tiling (terrain_sampling.rs), imported by nvforever's terrain.wesl
         // and by this crate's nif_material.wesl only with TERRAIN_ANTI_TILING.
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
@@ -2932,14 +2936,16 @@ mod tests {
 
     /// The metal gain lane (#2981): the uniform's `terrain.y` is read by the main pass's lift
     /// only, under the reflections' opt-in in a view with a cube, on authored materials; the
-    /// prepass and anti-tiling read `terrain.x` alone, so the lane was spare.
+    /// prepass and anti-tiling read `terrain.x` alone, so the lane was spare. A path traced
+    /// run's surfaces (`NVF_PT`) take the same lift in a view without a cube.
     #[test]
     fn the_metal_gain_is_read_from_terrain_y_by_the_opted_in_lift_only() {
         let shader = include_str!("nif_material.wesl");
         let prepass = include_str!("nif_prepass.wesl");
         let bindings = include_str!("nif_surface_bindings.wesl");
         let lift: Vec<&str> = shader.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("terrain.y")).collect();
-        assert_eq!(lift.len(), 1, "one reader: {lift:?}");
+        assert_eq!(lift.len(), 2, "the lift and the path tracer's: {lift:?}");
+        assert!(lift[1].contains("nvf_pt_metal_base(nvf_pt_base, surface.terrain.y, nvf_pt_metallic)"), "{}", lift[1]);
         assert!(lift[0].trim_start().starts_with("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() {"), "{}", lift[0]);
         assert!(lift[0].contains("nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic)"));
         assert!(!prepass.contains("terrain.y") && !bindings.contains(".terrain.y"));

@@ -104,6 +104,10 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
+// NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
+@if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) import nvf_assets::surface_pt::nvf_pt_metal_base;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -724,6 +728,12 @@ const BODY_CLEARANCE: f32 = 24.0;
     @location(1) nvf_surface_0: vec4<f32>,
     @if(NVF_SURFACE_BUFFER)
     @location(2) nvf_surface_1: vec4<f32>,
+    // NVForever path tracing surfaces: the tracer lights the arms and weapon too, so in its run
+    // all four hold them.
+    @if(NVF_PT)
+    @location(3) nvf_surface_2: vec4<f32>,
+    @if(NVF_PT)
+    @location(4) nvf_surface_3: vec4<f32>,
 }
 
 // NVF_SKIN_SSS: strand noise for the hairline's shade (nvforever sss_screen.wesl `hairline`):
@@ -985,7 +995,8 @@ fn fragment(
 ) -> FirstPersonOutput {
     let out = nif_fragment(in, is_front);
     @if(!NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z));
-    @if(NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z), vec4(0.0), vec4(0.0));
+    @if(NVF_SURFACE_BUFFER && !NVF_PT) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z), vec4(0.0), vec4(0.0));
+    @if(NVF_PT) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z), out.nvf_surface_0, out.nvf_surface_1, out.nvf_surface_2, out.nvf_surface_3);
 }
 @if(!FIRST_PERSON_DEPTH) @fragment
 fn fragment(
@@ -999,6 +1010,8 @@ fn nif_fragment(
     in: VertexOutput,
     is_front: bool,
 ) -> FragmentOutput {
+    // NVForever path tracing surfaces: the triangle's normal, before any discard.
+    @if(NVF_PT && !PREPASS_PIPELINE) let nvf_pt_normal = nvf_pt_face(in.position, in.world_normal);
     // The standard material keeps its displaced UV private. Use its transformed
     // input footprint without a second parallax march.
     @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE && VERTEX_UVS_A) let map_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1528,6 +1541,9 @@ fn nif_fragment(
             }
         }
     }
+    // NVForever path tracing surfaces: an authored material's metallic before the hold below, which
+    // is for a view with nothing to reflect; the tracer finds a metal's reflections itself.
+    @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) let nvf_pt_metallic = pbr_input.material.metallic;
     // [design] Reflections on authored materials (#2981 reflections, slice 1; nvf_assets
     // reflection_cube.rs). NVF_PBR_REFLECT is set on every NIF main-pass pipeline while the
     // run's switch is on; ENVIRONMENT_MAP is the view's (bevy_pbr sets it once the view's
@@ -1602,6 +1618,8 @@ fn nif_fragment(
     let emissive_scale = select(view_emissive_scale(), 1.0, surface.emissive_rule.x > 0.5 || (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
     let e = vec4(pbr_input.material.emissive.rgb * emissive_scale, pbr_input.material.emissive.a);
     pbr_input.material.emissive = vec4(e.rgb * pbr_input.material.base_color.rgb, e.a);
+    // NVForever path tracing surfaces: the base colour before the lift below.
+    @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) let nvf_pt_base = pbr_input.material.base_color.rgb;
     // [design] Metal base colour (#2981; docs/spec-notes/pbr-materials.md "Metal base colour"):
     // in a view with a cube an authored material's base colour for both lighting calls is
     // lifted by its set's metal gain (NifSurface::metal_gain in the uniform's terrain.y;
@@ -1609,6 +1627,12 @@ fn nif_fragment(
     // mix); the glow above keeps the unlifted colour, alpha is unchanged. One line, so the
     // stripped-source comparison takes it out whole.
     @if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
+    // NVForever path tracing surfaces: the metallic as authored and the same lift by it, whether
+    // or not the view has a cube.
+    @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) if surface.emissive_rule.w > 0.5 {
+        pbr_input.material.metallic = nvf_pt_metallic;
+        pbr_input.material.base_color = vec4(nvf_pt_metal_base(nvf_pt_base, surface.terrain.y, nvf_pt_metallic), pbr_input.material.base_color.a);
+    }
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) if terrain_unlit { pbr_input.material.emissive = vec4(vec3(0.0), e.a); }
 
     // Kept out of the lighting sum: multiply_factor adds it in display values.
@@ -1747,7 +1771,7 @@ fn nif_fragment(
             let premultiplied = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
             out.color = vec4(select(out.color.rgb, out.color.rgb * out.color.a, premultiplied), out.color.a);
         }
-        @if(!NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
+        @if(!NIF_SURFACE_BLEND && !NVF_PT) if surface.env.x > 0.0 && env_fade > 0.0 {
             let dir = env_lookup(pbr_input.V, pbr_input.N, pbr_input.world_normal, surface.env_how.x, surface.env_how.w);
             var mask = 1.0;
             @if(VERTEX_UVS_A) if surface.env.y > 0.5 && surface.env.y < 1.5 {
@@ -1790,6 +1814,41 @@ fn nif_fragment(
                 reflection *= 0.25;
             }
             out.color = vec4(out.color.rgb + reflection, out.color.a);
+        }
+        // NVForever path tracing surfaces [design]: a shape's painted environment map stands for
+        // the room it mirrors, which the tracer finds. In its place the surface reflects as much
+        // head on as the weight above gave the cube (0.18, 0.08 without a mask; window glass a
+        // reflectance of 1, F0 0.16) and is smoother by the same mask; Fresnel is the tracer's.
+        @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
+            var nvf_pt_mask = 1.0;
+            @if(VERTEX_UVS_A) if surface.env.y > 0.5 && surface.env.y < 1.5 {
+                nvf_pt_mask = env_mask_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
+            }
+            @if(VERTEX_UVS_A) if surface.env.y > 1.5 {
+                nvf_pt_mask = env_mask_alpha(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
+            }
+            var nvf_pt_env = saturate(surface.env.x * nvf_pt_mask * env_fade);
+            @if(NVF_OUTFIT && NVF_PHYSICAL_PBR) if surface.emissive_rule.w < 0.5 && surface.terrain.z >= 2.5 {
+                nvf_pt_env *= 0.25;
+            }
+            let nvf_pt_window = surface.env_how.z >= 0.5;
+            let nvf_pt_f0 = select(select(0.18, 0.08, surface.env.y < 0.5), 0.16, nvf_pt_window) * nvf_pt_env;
+            let nvf_pt_r = pbr_input.material.reflectance;
+            pbr_input.material.reflectance = min(sqrt(nvf_pt_r * nvf_pt_r + nvf_pt_f0 / 0.16), vec3(1.0));
+            let nvf_pt_rough = pbr_input.material.perceptual_roughness;
+            pbr_input.material.perceptual_roughness = mix(nvf_pt_rough, min(nvf_pt_rough, select(0.35, 0.08, nvf_pt_window)), nvf_pt_env);
+        }
+        // NVForever path tracing surfaces: all four targets, in place of the two writers above; the
+        // arms and weapon too. The holes' edge band is a colour of its own in the picture (below),
+        // so nothing is added over it.
+        @if(NVF_PT && !PREPASS_PIPELINE) {
+            @if(FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_FIRST_PERSON;
+            @if(!FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_SOLID;
+            let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, nvf_pt_kind, 0.0, 1.0 - holes_band);
+            out.nvf_surface_0 = nvf_pt.s0;
+            out.nvf_surface_1 = nvf_pt.s1;
+            out.nvf_surface_2 = nvf_pt.s2;
+            out.nvf_surface_3 = nvf_pt.s3;
         }
     } else {
         out.color = pbr_input.material.base_color;

@@ -12,7 +12,7 @@ use bevy_camera::{
 use bevy_core_pipeline::{
     core_3d::{
         AlphaMask3d, NvfSurfaceBuffer, Opaque3d, Transparent3d, CORE_3D_DEPTH_FORMAT,
-        NVF_SURFACE_BUFFER_TARGETS,
+        nvf_surface_buffer_path_tracing, nvf_surface_buffer_targets, nvf_surface_buffer_targets_of,
     },
     deferred::{AlphaMask3dDeferred, Opaque3dDeferred},
     oit::prepare_oit_buffers,
@@ -4097,9 +4097,15 @@ impl SpecializedMeshPipeline for MeshPipeline {
 /// `forward_io.wesl`'s `FragmentOutput` has one `nvf_surface_<n>` member a target.
 pub const NVF_SURFACE_BUFFER_DEF: &str = "NVF_SURFACE_BUFFER";
 
+/// The def such a pipeline gets beside it in a run that asked for path tracing
+/// (`nvf_set_surface_buffer_path_tracing`; docs/design/path-tracing.md): the fragment writes its
+/// surface to four targets and lights nothing. A draw without the bit (blended, transmissive, the
+/// sky) gets neither def and keeps its raster lighting.
+pub const NVF_PT_DEF: &str = "NVF_PT";
+
 /// What [`MeshPipelineKey::NVF_SURFACE_BUFFER`] adds to a mesh pipeline's fragment stage: the
 /// def [`NVF_SURFACE_BUFFER_DEF`] and, after the main target, one colour target an entry of
-/// bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS` (its format, not blended, written whole;
+/// bevy_core_pipeline's `nvf_surface_buffer_targets` (its format, not blended, written whole;
 /// a colour target has no sample count of its own: the pipeline's multisample state, the
 /// view's, is every attachment's).
 /// A shader that returns `FragmentOutput` and sets no `nvf_surface_<n>` writes zero there
@@ -4110,11 +4116,24 @@ pub fn nvf_surface_buffer_fragment(
     shader_defs: &mut Vec<ShaderDefVal>,
     targets: &mut Vec<Option<ColorTargetState>>,
 ) {
+    nvf_surface_buffer_fragment_of(nvf_surface_buffer_path_tracing(), key, shader_defs, targets);
+}
+
+/// [`nvf_surface_buffer_fragment`] for a run with (`path_tracing`) or without path tracing.
+pub fn nvf_surface_buffer_fragment_of(
+    path_tracing: bool,
+    key: MeshPipelineKey,
+    shader_defs: &mut Vec<ShaderDefVal>,
+    targets: &mut Vec<Option<ColorTargetState>>,
+) {
     if !key.contains(MeshPipelineKey::NVF_SURFACE_BUFFER) {
         return;
     }
     shader_defs.push(NVF_SURFACE_BUFFER_DEF.into());
-    targets.extend(NVF_SURFACE_BUFFER_TARGETS.iter().map(|target| {
+    if path_tracing {
+        shader_defs.push(NVF_PT_DEF.into());
+    }
+    targets.extend(nvf_surface_buffer_targets_of(path_tracing).iter().map(|target| {
         Some(ColorTargetState {
             format: target.format,
             blend: None,
@@ -4139,7 +4158,7 @@ pub fn nvf_surface_buffer_writes_off(
     let Some(fragment) = descriptor.fragment.as_mut() else {
         return;
     };
-    if fragment.targets.len() != 1 + NVF_SURFACE_BUFFER_TARGETS.len() {
+    if fragment.targets.len() != 1 + nvf_surface_buffer_targets().len() {
         return;
     }
     for target in fragment.targets.iter_mut().skip(1).flatten() {

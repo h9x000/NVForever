@@ -249,8 +249,12 @@ textures missing or of another size or format) it draws no opaque or alpha-mask 
 frame and says so once, rather than run pipelines that name the targets in a pass without
 them. The main target's resolve (NVForever's one resolve, `bevy_render`) is not touched. A Bevy skybox (one target)
 is left out while they are attached, said once; NVForever draws none. Without the component
-the pass is upstream's. nvforever `surface_buffer.rs` inserts it while the screen-space
-reflections run or a developer aid asks (`asked_at_start`). Why vendored: the pass's attachments are fixed inside this node and have no extension
+the pass is upstream's. A run that asked for path tracing (docs/design/path-tracing.md) has the
+four-target list `NVF_SURFACE_BUFFER_PT_TARGETS` (the same two, then `nvf_surface_2`
+`Rgba8UnormSrgb` and `nvf_surface_3` `Rg16Float`): `nvf_set_surface_buffer_path_tracing`, called
+once by nvforever main.rs before the renderer is made, and everything that reads a list takes the
+run's (`nvf_surface_buffer_targets`). nvforever `surface_buffer.rs` inserts it while the screen-space
+reflections run, in a path traced run, or a developer aid asks (`asked_at_start`). Why vendored: the pass's attachments are fixed inside this node and have no extension
 point.
 
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
@@ -987,6 +991,17 @@ budget:
   the bounce light's kind, solid. It gives the tree trunks (nvforever `tree.rs` `BarkWind` sets no
   fragment shader of its own) and the code mods' stock content their data; without the def the
   file composes as upstream's.
+
+- Path tracing (docs/design/path-tracing.md), each part marked `NVForever path tracing surfaces`:
+  in a run that asked for it `nvf_surface_buffer_fragment` also pushes the def `NVF_PT`
+  (`NVF_PT_DEF`; no key bit of its own: the run's switch is bevy_core_pipeline's) and adds the
+  four-target list's targets. Under it `forward_io.wesl` has `nvf_surface_2` and `nvf_surface_3`,
+  `pbr_functions.wesl` has a second `nvf_apply_pbr_lighting` in place of the first, which returns
+  the emitted light alone (no light loop, shadow, ambient or environment map is compiled), and
+  `pbr.wesl` writes all four targets through nvf-assets' `surface_pt.wesl`. A draw without the bit
+  (blended, transmissive, the sky) gets neither def and is lit as before. Without the def the files
+  compose as before (nvf-shader-tests `surface_buffer`
+  `no_path_tracing_def_composes_as_before_it`, `pbr_hooks`).
 
 Prepass and shadow pipelines have keys of their own and never see the bit. Tests: nvforever
 `surface_buffer.rs` (the key, the targets, the phase rule, the list against `FragmentOutput`)
