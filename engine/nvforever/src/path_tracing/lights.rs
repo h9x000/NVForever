@@ -74,7 +74,7 @@ const INDOOR_AIR: f32 = 0.35;
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
-const NIGHT_GLOW: f32 = 5.0;
+const NIGHT_GLOW: f32 = 2.5;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.

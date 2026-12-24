@@ -152,6 +152,9 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 - Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
   shadow maps are drawn [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
+- Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
+- Glass and other blends without a cut cast no shadow (what no ray meets is
+  counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
