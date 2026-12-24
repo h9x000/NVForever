@@ -125,6 +125,15 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
   or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
+- **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
+  4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
+  picture's middle stay below 8 of 255; it was 97 % [observed].
+- **Painted shade** (`nvf-assets/src/painted_shade.rs`, `shade.rs`): the soft black cards under furniture and
+  the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
+  since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the
+  Prospector Saloon's lamp plates [observed].
+- **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
+  is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
@@ -177,7 +186,7 @@ picture until the next start.
 | `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
 | `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
 | `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
-| `water-reflections`, `water-effects` | kept | | water is drawn after the composite and reflects its picture |
+| `water-reflections`, `water-effects` | kept | | water is drawn after the composite, with rays of its own (Water and glass) |
 | `distant-lod`, `full-detail`, `distant-objects`, `distant-lights`, `grass`, the distances, `smooth-terrain`, `decal-limit`, `occlusion-culling` | kept | | what is drawn |
 | `texture-size`, `texture-streaming`, `anisotropic`, `authored-materials`, `terrain-*`, `mesh-terrain-blend` | kept | | the surfaces |
 | `sharpen`, the upscaler's rows, `frame-generation`, `latency-reduction`, `hdr-output` | kept | | after the light |
@@ -280,12 +289,16 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
   `traced-instance`, `light-cache`: magenta where no cell is known).
+- `NVF_PLAY_DEBUG_PATH_TRACING_SCENE=`: rays through the world straight to the picture, to check the scene
+  (`scene/view.rs`); `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`: what the scene holds and costs, in the log.
+- `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
+  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
   the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
@@ -296,6 +309,9 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`.
+
+The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray
+Reconstruction and the window.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.
