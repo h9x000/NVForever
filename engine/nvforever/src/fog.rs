@@ -156,16 +156,27 @@ pub fn with_source(shader: &Shader, source: String) -> Shader {
     out
 }
 
+/// The whole of the lift, in the fraction of the display flag (`bi.x`: every reader of the flag asks
+/// whether it is above 0.5) [design]; nif_material.wesl divides by the same.
+pub(crate) const LIFT: f32 = 0.4;
+
+/// The display flag as the fog carries it: 0 or 1, and the lift in its fraction.
+fn display_flag(display: bool) -> f32 {
+    let flag = if display { 1.0 } else { 0.0 };
+    flag + LIFT * crate::path_tracing::shade::lift()
+}
+
 /// The fog falloff for a near, far and power (a power not above 0 is 1, linear); with
 /// `display` the fog colour is blended in display values (outdoors), else in linear
 /// light (indoors) [hypothesis, fitted: world.md §6 "Fog power"]. `emissive_scale` rides
 /// along for the NIF material shader (`view_emissive_scale`, world.md §6 "Emissive
-/// mult"): the fog is the one per-view value the world shaders all read.
+/// mult"): the fog is the one per-view value the world shaders all read. So does, under path
+/// tracing, how much of the painted shade is lifted ([`LIFT`]).
 pub fn falloff(near: f32, far: f32, power: f32, display: bool, emissive_scale: f32) -> FogFalloff {
     let far = far.max(near + 1.0);
     let power = if power > 0.0 { power } else { 1.0 };
     if INSTALLED.load(Ordering::Relaxed) {
-        FogFalloff::Atmospheric { extinction: Vec3::new(near, far, power), inscattering: Vec3::new(if display { 1.0 } else { 0.0 }, emissive_scale.max(0.0), 0.0) }
+        FogFalloff::Atmospheric { extinction: Vec3::new(near, far, power), inscattering: Vec3::new(display_flag(display), emissive_scale.max(0.0), 0.0) }
     } else {
         FogFalloff::Linear { start: near, end: far }
     }
@@ -303,6 +314,59 @@ mod tests {
         let haze = patched.find("if scattering.x > 0.0").expect("the haze branch");
         let old = patched.find("        let shown = mix(pow(max(input_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), pow(max(fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), fog_share);").expect("the old blend");
         assert!(haze < old);
+    }
+
+    /// The display flag carries the lift of the painted shade in its fraction ([`LIFT`]): every reader
+    /// of it, in any shader or on the CPU, asks whether it is above 0.5, or takes the fraction.
+    #[test]
+    fn every_reader_of_the_display_flag_holds_it_to_a_half() {
+        fn sources(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display())) {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| ["rs", "wesl", "wgsl"].iter().any(|x| e == *x)) {
+                    out.push(path);
+                }
+            }
+        }
+        let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        for folder in ["nvforever/src", "nvf-assets/src", "nvf-play/src", "nvf-pathtrace/src"] {
+            sources(&engine.join(folder), &mut files);
+        }
+        // Split, so that this test is no reader.
+        let names = [["bi", ".x"].concat(), ["inscattering", ".x"].concat()];
+        let mut readers = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for name in &names {
+                    for (at, _) in line.match_indices(name.as_str()) {
+                        let rest = &line[at + name.len()..];
+                        if rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                            continue;
+                        }
+                        readers += 1;
+                        let whole = rest.trim_start().starts_with("> 0.5");
+                        let part = line[..at].ends_with("fract(fog.") || rest.starts_with(".fract()");
+                        assert!(whole || part, "{}: {line}", file.display());
+                    }
+                }
+            }
+        }
+        assert!(readers >= 4, "{readers}: the readers are found");
+        assert!(LIFT < 0.5);
+    }
+
+    /// Without path tracing the flag is 0 or 1 to the bit; with it, off and on are still told apart.
+    #[test]
+    fn the_flag_is_untouched_without_path_tracing() {
+        let both = || (display_flag(false), display_flag(true));
+        let refused = crate::path_tracing::test_as(true, both);
+        let (dark, bright) = crate::path_tracing::test_as(false, both);
+        assert_eq!((both(), refused), ((0.0, 1.0), (0.0, 1.0)));
+        assert!(dark > 0.0 && dark < 0.5 && bright > 1.0 && bright < 1.5, "{dark} {bright}");
     }
 
     #[test]

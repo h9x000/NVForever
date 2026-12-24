@@ -110,6 +110,7 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
 @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_pt::nvf_pt_look_skin;
+@if(NVF_PT && !PREPASS_PIPELINE && VERTEX_COLORS && !REFRACT) import nvf_assets::surface_pt::nvf_pt_lifted;
 @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::MARK_PT_SKIN;
 // Path tracing: what is seen through is lit and mirrored by traced rays (nvf_assets traced_mirror.rs;
 // nvf-pathtrace mirror.wgsl).
@@ -1112,6 +1113,11 @@ fn nif_fragment(
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) vin.uv = in.uv + eye_shift;
     @if(VERTEX_COLORS) if surface.emissive_rule.z > 0.5 {
         vin.color = vec4(display_to_linear(in.color.rgb), in.color.a);
+    }
+    // NVForever path tracing surfaces: part of the shade painted in the vertex colours is lifted, by
+    // how much the view's fog says (nvforever fog.rs `LIFT`); a ray's hit does the same.
+    @if(NVF_PT && !PREPASS_PIPELINE && VERTEX_COLORS && !REFRACT && DISTANCE_FOG) if fog.mode == FOG_MODE_ATMOSPHERIC {
+        vin.color = vec4(nvf_pt_lifted(vin.color.rgb, surface.fire_period, fract(fog.bi.x) / 0.4), vin.color.a);
     }
     @if(!TERRAIN_ANTI_TILING) var pbr_input = pbr_input_from_standard_material(vin, is_front);
     @if(TERRAIN_ANTI_TILING) var pbr_input = terrain_pbr_standard(vin, is_front, terrain_fp);

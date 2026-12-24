@@ -12,6 +12,8 @@ pub const EXTRA_HEADER: usize = 4;
 pub const EXTRA_EMISSIVE: usize = 0;
 /// And how many times brighter a glowing surface is to a ray than in the picture (f32 bits, 0: 1).
 pub const EXTRA_GLOW: usize = 1;
+/// And how much of the shade painted in vertex colours is lifted (f32 bits).
+pub const EXTRA_LIFT: usize = 2;
 
 /// `PtMaterial::flags` above layout.rs's.
 pub const FLAG_EMISSIVE_PLAIN: u32 = 256;
@@ -111,6 +113,7 @@ mod tests {
         }
         assert_eq!(constant(MATERIAL, "PT_EXTRA_EMISSIVE") as usize, EXTRA_EMISSIVE);
         assert_eq!(constant(MATERIAL, "PT_EXTRA_GLOW") as usize, EXTRA_GLOW);
+        assert_eq!(constant(MATERIAL, "PT_EXTRA_LIFT") as usize, EXTRA_LIFT);
     }
 
     #[test]

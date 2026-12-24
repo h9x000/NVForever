@@ -8,6 +8,8 @@ const PT_EXTRA_EMISSIVE: u32 = 0u;
 // [1] how many times brighter a glowing surface is to a ray than in the picture (f32 bits; 0: as
 // bright), which cannot show more than white (nvforever path_tracing/materials.rs `GLOW`).
 const PT_EXTRA_GLOW: u32 = 1u;
+// [2] how much of the shade painted in vertex colours is lifted (f32 bits, 0: none).
+const PT_EXTRA_LIFT: u32 = 2u;
 
 // Material flags of this part, above contract.wgsl's.
 const PT_FLAG_EMISSIVE_PLAIN: u32 = 256u;  // the emissive scale does not touch it
@@ -15,7 +17,7 @@ const PT_FLAG_AUTHORED: u32 = 512u;        // shaded from an authored set: spare
 const PT_FLAG_HOLES_INSIDE: u32 = 4096u;   // the holes test is turned round
 const PT_FLAG_EMISSIVE_ALONE: u32 = 8192u; // emission is not multiplied by the surface's colour
 
-// Of the landscape's: spare_0 its relief (terrain.wesl). Of a NIF row: spare_0 an authored set's metal gain; look the class (`pt_look`);
+// Of the landscape's: spare_0 its relief (terrain.wesl). Of a NIF row: spare_0 an authored set's metal gain, spare_1 its painted shade (`pt_lifted`); look the class (`pt_look`);
 // spare_2: textures as slot + 1 (0: none) x FaceGen's offsets, y the holes, z the environment mask;
 // w the holes' threshold in 0..255.
 // Of a glTF row (extra not 0): four 2x3 matrices of the slots' own coordinates (pt_m_slot_uv).
@@ -295,6 +297,25 @@ fn pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
     return min(mix(vec3<f32>(l), colour, read.y) * lift * fix.xyz, max(colour, vec3<f32>(0.9)));
 }
 
+// A vertex colour without part of the shade painted in it [design]. `shade` is the shape's (nvf-assets
+// painted_shade.rs `pack_shade`; 0: none): the level that counts as unshaded, and the red and the blue
+// share of its mean colour. What is darker than the level goes `lift` of the way to it, by how much it
+// has the shape's own hue: paint of another colour is no shade. Black has no hue and takes the shape's.
+fn pt_lifted(colour: vec3<f32>, shade: f32, lift: f32) -> vec3<f32> {
+    if shade <= 0.0 || lift <= 0.0 {
+        return colour;
+    }
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let own = pt_look_bytes(shade);
+    let hue = vec3<f32>(own.y, max(1.0 - own.y - own.z, 0.0), own.z);
+    let sum = colour.r + colour.g + colour.b;
+    let l = dot(colour, luma);
+    let off = abs(colour / max(sum, 1e-4) - hue);
+    let grey = 1.0 - smoothstep(0.02, 0.07, max(off.x, max(off.y, off.z)) - 0.01 / max(sum, 0.01));
+    let tint = mix(hue / max(dot(hue, luma), 1e-4), colour / max(l, 1e-4), smoothstep(0.0, 0.05, l));
+    return colour + tint * (max(own.x - l, 0.0) * lift * grey);
+}
+
 // nif_material.wesl `nvf_metal_base`.
 fn pt_m_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     let most = max(base.r, max(base.g, max(base.b, 1e-4)));
@@ -389,6 +410,9 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
     var colour = pt_m_vec4(v, g.color_at, vec4<f32>(1.0));
     if (m.flags & PT_FLAG_DISPLAY_COLORS) != 0u {
         colour = vec4<f32>(pt_m_to_linear(colour.rgb), colour.a);
+    }
+    if m.kind == PT_MATERIAL_NIF {
+        colour = vec4<f32>(pt_lifted(colour.rgb, m.spare_1, pt_m_extra(PT_EXTRA_LIFT)), colour.a);
     }
 
     // The frame of a normal map (mikktspace, as the raster: not re-normalised). A deformed mesh's

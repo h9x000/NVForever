@@ -1120,6 +1120,10 @@ pub struct NifSurface {
     /// The correction of the texture's colour that goes with it (`crate::surface_albedo`), in the
     /// lanes of [`pipboy_a`](Self::pipboy_a); all zero for none.
     pub albedo: Vec4,
+    /// The shade painted in the shape's vertex colours (`crate::painted_shade::pack_shade`); 0 for none,
+    /// and in every run that did not ask for path tracing. Reaches the shaders in the lane of
+    /// [`fire_period`](Self::fire_period), which only a refracting shape has a use for.
+    pub shade: f32,
     /// The own alpha of a card of painted shade (`crate::painted_shade::is_card`), of which the material's
     /// is a share. CPU only.
     pub shade_card: Option<f32>,
@@ -1177,7 +1181,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_a } else { s.albedo }, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: if s.refract { s.fire_period } else { s.shade }, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_a } else { s.albedo }, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1350,6 +1354,7 @@ impl Default for NifSurface {
             skin_body: false,
             look: Vec4::ZERO,
             albedo: Vec4::ZERO,
+            shade: 0.0,
             shade_card: None,
             class: None,
         }
@@ -3459,6 +3464,20 @@ mod tests {
         let mut off = main_pipeline(1, None);
         add_display_aid_def(&mut off, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, AddDisplayAid::Off);
         assert!(fragment_defs(&off).is_empty(), "off");
+    }
+
+    /// The shade and the flame's scroll share a lane: a refracting shape keeps its scroll, any other has
+    /// its shade there, 0 in a run without path tracing.
+    #[test]
+    fn the_painted_shade_takes_the_scrolls_lane() {
+        let mut m = nif_material(StandardMaterial::default()).extension;
+        let lane = |m: &NifSurface| NifSurfaceUniform::from(m).fire_period;
+        assert_eq!(lane(&m), 0.0);
+        m.shade = 0.37;
+        assert_eq!(lane(&m), 0.37);
+        (m.refract, m.fire_period) = (true, 2.0);
+        assert_eq!(lane(&m), 2.0);
+        assert!(!crate::surface_class::active(), "no test asks for path tracing");
     }
 
     #[test]
