@@ -7,6 +7,10 @@ use crate::scoped;
 pub const SCENE: &str = include_str!("scene.wgsl");
 /// Skinned meshes and leaf cards into the vertices their structures are built from.
 pub const SKIN: &str = include_str!("skin.wgsl");
+/// The developer picture of the scene, after [`SCENE`] and the materials.
+pub const VIEW: &str = include_str!("scene_view.wgsl");
+/// That picture over the main texture.
+pub const VIEW_BLIT: &str = include_str!("scene_view_blit.wgsl");
 
 /// Words of a deformed vertex: its position and its normal.
 pub const DEFORMED_WORDS: u32 = 6;
@@ -162,6 +166,12 @@ mod tests {
             at += length.max(1);
         }
         assert!(found >= 2, "{found} reads decorated");
+    }
+
+    #[test]
+    fn the_developer_pictures_kernels_are_valid() {
+        validated(&kernel(&[SCENE, SOLID, VIEW]));
+        validated(VIEW_BLIT);
     }
 
     #[test]
