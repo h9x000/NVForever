@@ -93,6 +93,25 @@ pub(super) const LAMP_WHITE: f32 = 0.65;
 /// paths bring themselves; what is left is for the sources a room lacks.
 pub(super) const AMBIENT_SHARE: f32 = 0.4;
 
+/// The least a room has of it, as light and without a colour [design, by eye in Techatticup mine, whose
+/// own is a quarter of it; Doc Mitchell's house has just this]: a place without a lamp is dark, never black.
+pub(super) const AMBIENT_FLOOR: f32 = 0.003;
+
+/// The most the eye opens in a dark room, in EV [design]; 2.6 without path tracing (eye_adapt.rs
+/// `PHYSICAL_MAX_LIFT`), whose fill is brighter.
+pub(super) const DARK_EYES: f32 = 4.0;
+
+/// The most the eye opens while path tracing acts in a room; none where its own limit holds.
+pub(crate) fn dark_eyes(interior: bool) -> Option<f32> {
+    (interior && super::on()).then(|| super::settings::tuned("dark-eyes", DARK_EYES).clamp(0.0, 6.0))
+}
+
+/// `ambient`, raised to `floor` by grey light where it is darker.
+fn floored(ambient: Vec3, floor: f32) -> Vec3 {
+    let ambient = ambient.max(Vec3::ZERO);
+    ambient + (floor - luma(ambient.to_array())).max(0.0)
+}
+
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
 
@@ -248,7 +267,8 @@ impl Lights<'_, '_> {
                     let grey = super::settings::tuned("indoor-grey", INDOOR_GREY);
                     info.sun_light = greyed(info.sun_light, grey);
                     let ambient = Vec3::from(greyed(ambient.to_array(), grey));
-                    info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
+                    let ambient = ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE));
+                    info.ambient = floored(ambient, AMBIENT_FLOOR * super::settings::tuned("room-floor", 1.0)).to_array();
                 }
             } else {
                 info.flags |= INFO_SKY;
@@ -486,6 +506,22 @@ mod tests {
 
     fn lamp(id: u32, x: f32, light: f32) -> Lamp {
         Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
+    }
+
+    #[test]
+    fn a_room_without_light_of_its_own_is_dark_but_not_black() {
+        let saloon = Vec3::new(0.00486, 0.00505, 0.00616);
+        assert_eq!(floored(saloon, AMBIENT_FLOOR), saloon, "a room with a fill keeps it");
+        let mine = floored(Vec3::new(0.00073, 0.00071, 0.0007), AMBIENT_FLOOR);
+        assert!((luma(mine.to_array()) - AMBIENT_FLOOR).abs() < 1e-6 && mine.max_element() - mine.min_element() < 1e-4, "{mine}");
+        assert_eq!(floored(Vec3::ZERO, 0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_eye_opens_further_only_in_a_traced_room() {
+        assert_eq!(dark_eyes(true), None, "off");
+        crate::path_tracing::test_as(false, || assert_eq!((dark_eyes(true), dark_eyes(false)), (Some(DARK_EYES), None)));
+        crate::path_tracing::test_as(true, || assert_eq!(dark_eyes(true), None, "refused"));
     }
 
     #[test]

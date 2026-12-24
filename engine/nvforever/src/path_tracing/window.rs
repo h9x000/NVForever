@@ -93,6 +93,8 @@ fn rows(tab: usize) -> Vec<Row> {
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
             row("", "softness", "Shadow softness", 1.0, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
+            row("", "room-floor", "Least fill light", 1.0, to(4.0)),
+            row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
         ],
