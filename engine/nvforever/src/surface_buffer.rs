@@ -2,7 +2,8 @@
 //! plumbing, slice S2, the reflection pass's targets and their writers, and slice S3, its first
 //! reader. [design] Extra colour targets that the main opaque pass of the world camera writes
 //! beside the picture, for screen-space passes that need what the depth cannot give. The targets
-//! are listed once, in vendored bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS`; their encoding
+//! are listed once, in vendored bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS` (four in a run
+//! that asked for path tracing, `NVF_SURFACE_BUFFER_PT_TARGETS`, below); their encoding
 //! is nvf_assets `surface_buffer.wesl`'s: the normal, roughness and a mark, and the weight the
 //! forward shading gave the view's reflection cube, written by the NIF main pass where it read the
 //! cube (an authored material, nvf_assets nif_material.wesl). Since #8634 slice a every opaque
@@ -32,6 +33,12 @@
 //!   0, copied by [`resolve`] right after the opaque pass). A change of multisampling while
 //!   playing gives the textures of the new count at the next frame and specialises the opaque
 //!   pipelines again.
+//! - **Path tracing** (docs/design/path-tracing.md): a run that asked for it at the start
+//!   ([`set_path_tracing`]) has the four-target list and its pipelines the def `NVF_PT`, under
+//!   which every opaque material writes its surface (nvf_assets `surface_pt.wesl`) and lights
+//!   nothing. The buffer is then on the view only while path tracing acts: refused (by the scene's
+//!   structures, or here where the targets do not fit a pixel's attachment bytes), the view loses
+//!   it, and with it the def, so the raster lighting is back.
 //! - **One line** says the decision and why, at the start and again when it changes.
 //! - **The world camera off** (the main menu, a minimised window): Bevy takes the view's
 //!   extracted camera away but leaves its `ViewTarget`, so [`prepare`] lets the textures go
@@ -40,7 +47,7 @@
 //!   line each way ([`held_change`]).
 
 use bevy::camera::Hdr;
-use bevy::core_pipeline::core_3d::{NvfSurfaceBuffer, NvfSurfaceResolve, NvfSurfaceTarget, NvfSurfaceTexture, NVF_SURFACE_BUFFER_TARGETS};
+use bevy::core_pipeline::core_3d::{NvfSurfaceBuffer, NvfSurfaceResolve, NvfSurfaceTarget, NvfSurfaceTexture, nvf_surface_buffer_path_tracing, nvf_surface_buffer_targets};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureFormatFeatureFlags, TextureFormatFeatures, TextureUsages,
@@ -85,6 +92,12 @@ pub(crate) enum Why {
     NotHdr,
     /// The view's projection is not a perspective one.
     NotPerspective,
+    /// The run asked for path tracing and it was refused: the pipelines of a view with the buffer
+    /// would light nothing this run.
+    PathTracingRefused,
+    /// The path tracer's targets beside the main one take more bytes a sample (the first) than the
+    /// device's colour attachments may (the second).
+    AttachmentBytes(u32, u32),
 }
 
 /// Whether the world camera's view gets the buffer.
@@ -112,13 +125,44 @@ pub(crate) fn decide(asked: bool, samples: u32, samples_supported: bool, hdr: bo
     }
 }
 
+/// [`decide`] for a run that asked for path tracing: `acts`, whether it was not refused since
+/// (path_tracing.rs `on`); `need` and `limit`, the bytes a sample of all colour attachments
+/// ([`attachment_bytes`]) and the device's most.
+fn decide_path_tracing(acts: bool, need: u32, limit: u32, raster: Decision) -> Decision {
+    if !acts {
+        Decision::Off(Why::PathTracingRefused)
+    } else if need > limit {
+        Decision::Off(Why::AttachmentBytes(need, limit))
+    } else {
+        raster
+    }
+}
+
+/// The bytes a sample of the main texture and `targets` take of
+/// `max_color_attachment_bytes_per_sample`: each format's cost from the next multiple of its
+/// alignment [documented: WebGPU "Calculating color attachment bytes per sample"].
+fn attachment_bytes(targets: &[NvfSurfaceTarget]) -> u32 {
+    std::iter::once(TextureFormat::Rgba16Float).chain(targets.iter().map(|t| t.format)).fold(0, |bytes, format| {
+        let align = format.target_component_alignment().unwrap_or(1);
+        bytes.next_multiple_of(align) + format.target_pixel_byte_cost().unwrap_or(0)
+    })
+}
+
+/// Give the run the path tracer's surface buffer if it asked for one: main.rs, right after
+/// path_tracing.rs `set` and before the renderer is made.
+pub(crate) fn set_path_tracing(asked: bool) {
+    if asked {
+        bevy::core_pipeline::core_3d::nvf_set_surface_buffer_path_tracing();
+    }
+}
+
 /// Whether every target's format can be drawn with `samples` samples a pixel and, past one,
 /// resolved, given what the adapter says of a format: a target the pass resolves (`Average`)
 /// needs the format's resolve; one that keeps sample 0 (`FirstSample`) is read as a
 /// multisampled texture instead, which a format that can be multisampled allows.
-pub(crate) fn samples_supported(samples: u32, features: impl Fn(TextureFormat) -> TextureFormatFeatures) -> bool {
+pub(crate) fn samples_supported(targets: &[NvfSurfaceTarget], samples: u32, features: impl Fn(TextureFormat) -> TextureFormatFeatures) -> bool {
     samples <= 1
-        || NVF_SURFACE_BUFFER_TARGETS.iter().all(|t| {
+        || targets.iter().all(|t| {
             let f = features(t.format).flags;
             f.sample_count_supported(samples) && (t.resolve != NvfSurfaceResolve::Average || f.contains(TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
         })
@@ -150,7 +194,12 @@ pub(crate) fn descriptors(target: &NvfSurfaceTarget, size: Extent3d, samples: u3
 /// The bytes the buffer's textures take at a main texture of `width` x `height` drawn with
 /// `samples` samples: each target's samples, and past one sample its resolve texture as well.
 pub(crate) fn bytes_at(width: u32, height: u32, samples: u32) -> u64 {
-    let per_pixel: u64 = NVF_SURFACE_BUFFER_TARGETS.iter().map(|t| u64::from(t.format.block_copy_size(None).unwrap_or(0))).sum();
+    bytes_of(nvf_surface_buffer_targets(), width, height, samples)
+}
+
+/// [`bytes_at`] for a list of targets.
+fn bytes_of(targets: &[NvfSurfaceTarget], width: u32, height: u32, samples: u32) -> u64 {
+    let per_pixel: u64 = targets.iter().map(|t| u64::from(t.format.block_copy_size(None).unwrap_or(0))).sum();
     let layers = if samples > 1 { u64::from(samples) + 1 } else { 1 };
     per_pixel * layers * u64::from(width) * u64::from(height)
 }
@@ -167,7 +216,7 @@ pub(crate) enum Kind {
     NoData = 0,
     /// Grass, leaf cards and tree billboards.
     Foliage = 1,
-    /// Kept for a later writer.
+    /// Kept: the arms and weapon in a path traced run alone.
     Kept = 2,
     /// Every other opaque or alpha-tested lit surface.
     Solid = 3,
@@ -194,7 +243,8 @@ impl Kind {
 }
 
 /// Whether the buffer is asked for at the start: the reflections running (the row on with a
-/// cube), the aid's force, or the developer view's.
+/// cube), the aid's force, or the developer view's. The path tracer's run has the buffer whatever
+/// these say.
 pub(crate) fn asked_at_start(reflections: bool, aid: bool, view: bool) -> bool {
     reflections || aid || view
 }
@@ -215,7 +265,7 @@ pub(crate) fn readers(reflections: bool, view: bool) -> String {
 pub(crate) fn line(decision: Decision, size: Option<UVec2>, samples: u32, readers: &str) -> String {
     match decision {
         Decision::On => {
-            let formats: Vec<String> = NVF_SURFACE_BUFFER_TARGETS.iter().map(|t| format!("{:?}", t.format)).collect();
+            let formats: Vec<String> = nvf_surface_buffer_targets().iter().map(|t| format!("{:?}", t.format)).collect();
             let case = if samples > 1 { format!("MSAA {samples}x with resolve") } else { "single-sample".to_string() };
             let size = match size {
                 Some(s) => format!("{:.1} MB at {}x{}", bytes_at(s.x, s.y, samples) as f64 / 1e6, s.x, s.y),
@@ -227,6 +277,10 @@ pub(crate) fn line(decision: Decision, size: Option<UVec2>, samples: u32, reader
         Decision::Off(Why::SamplesUnsupported(n)) => format!("surface buffer: off: its formats cannot take {n}x multisampling on this adapter"),
         Decision::Off(Why::NotHdr) => "surface buffer: off: the view is not HDR".to_string(),
         Decision::Off(Why::NotPerspective) => "surface buffer: off: the view is not perspective".to_string(),
+        Decision::Off(Why::PathTracingRefused) => "surface buffer: off: path tracing was refused".to_string(),
+        Decision::Off(Why::AttachmentBytes(need, limit)) => {
+            format!("surface buffer: off: the path tracer's targets take {need} bytes a sample and this device allows {limit}: path tracing is off")
+        }
     }
 }
 
@@ -250,12 +304,25 @@ impl Plugin for SurfaceBufferPlugin {
             }
         };
         let reflections = reflect::running();
-        if !asked_at_start(reflections, forced, shown.is_some()) {
+        let path_tracing = nvf_surface_buffer_path_tracing();
+        let shown = shown.filter(|channel| {
+            let held = path_tracing || !channel.path_tracing();
+            if !held {
+                warn!("{}: {channel:?} is a path traced run's; the surface buffer view stays off", view::AID);
+            }
+            held
+        });
+        if !path_tracing && !asked_at_start(reflections, forced, shown.is_some()) {
             // Off: the line and nothing else.
             app.add_systems(Startup, || info!("{}", line(Decision::Off(Why::NoReader), None, 1, "")));
             return;
         }
-        let readers = readers(reflections, shown.is_some());
+        let readers = if path_tracing {
+            let view = if shown.is_some() { format!(" and the developer view ({})", view::AID) } else { String::new() };
+            format!("the path tracer{view}")
+        } else {
+            readers(reflections, shown.is_some())
+        };
         // The passes' shaders, loaded as `embedded://nvforever/<file>` (registered only where the
         // asset plugin is, as scope_view.rs does for minimal test apps).
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
@@ -300,15 +367,23 @@ fn extract(
     mut commands: Commands,
     cameras: Extract<Query<(RenderEntity, &Camera, &Msaa, Has<Hdr>, &Projection), With<FlyCam>>>,
     with_buffer: Query<Entity, With<NvfSurfaceBuffer>>,
-    adapter: Res<RenderAdapter>,
+    (adapter, device): (Res<RenderAdapter>, Res<RenderDevice>),
     readers: Res<Readers>,
     mut said: Local<Option<(Decision, u32)>>,
 ) {
     let mut wanted = Vec::new();
     for (entity, camera, msaa, hdr, projection) in &cameras {
         let samples = msaa.samples();
-        let supported = samples_supported(samples, |format| adapter.get_texture_format_features(format));
-        let decision = decide(true, samples, supported, hdr, matches!(projection, Projection::Perspective(_)));
+        let targets = nvf_surface_buffer_targets();
+        let supported = samples_supported(targets, samples, |format| adapter.get_texture_format_features(format));
+        let mut decision = decide(true, samples, supported, hdr, matches!(projection, Projection::Perspective(_)));
+        if nvf_surface_buffer_path_tracing() {
+            decision = decide_path_tracing(crate::path_tracing::on(), attachment_bytes(targets), device.limits().max_color_attachment_bytes_per_sample, decision);
+            if matches!(decision, Decision::Off(Why::AttachmentBytes(..))) {
+                // Said once below: from the next frame on the reason is the refusal.
+                crate::path_tracing::refuse();
+            }
+        }
         // Said again when the sample count changes too: the case and the size are in the line.
         if *said != Some((decision, samples)) {
             info!("{}", line(decision, camera.physical_target_size(), samples, &readers.0));
@@ -388,7 +463,7 @@ fn prepare(
         };
         let samples = target.sampled_main_texture().map_or(1, |t| t.sample_count());
         let size = target.main_texture().size();
-        buffer.textures = NVF_SURFACE_BUFFER_TARGETS
+        buffer.textures = nvf_surface_buffer_targets()
             .iter()
             .map(|t| {
                 let (multisampled, resolved) = descriptors(t, size, samples);
@@ -404,10 +479,11 @@ fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::core_pipeline::core_3d::{nvf_surface_buffer_targets_of, NVF_SURFACE_BUFFER_PT_TARGETS, NVF_SURFACE_BUFFER_TARGETS};
     use bevy::material::RenderPhaseType;
     use bevy::pbr::{
         check_views_need_specialization, nvf_drawn_in_main_opaque_pass, nvf_main_pass_phase, nvf_surface_buffer_fragment,
-        nvf_surface_buffer_writes_off, MeshPipelineKey, ViewKeyCache, NVF_SURFACE_BUFFER_DEF,
+        nvf_surface_buffer_fragment_of, nvf_surface_buffer_writes_off, MeshPipelineKey, ViewKeyCache, NVF_PT_DEF, NVF_SURFACE_BUFFER_DEF,
     };
     use bevy::render::camera::DirtySpecializations;
     use bevy::render::render_resource::{ColorTargetState, ColorWrites, FragmentState, RenderPipelineDescriptor, TextureFormat};
@@ -456,11 +532,13 @@ mod tests {
         let x4 = TextureFormatFeatureFlags::MULTISAMPLE_X4;
         let resolve = TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
         assert!(NVF_SURFACE_BUFFER_TARGETS.iter().all(|t| t.resolve == NvfSurfaceResolve::FirstSample));
-        assert!(samples_supported(1, with(TextureFormatFeatureFlags::empty())), "one sample needs nothing");
-        assert!(samples_supported(4, with(x4 | resolve)));
-        assert!(samples_supported(4, with(x4)), "sample 0 is kept by a pass of our own, not the format's resolve");
-        assert!(!samples_supported(8, with(x4 | resolve)), "no 8x");
-        assert!(samples_supported(8, with(TextureFormatFeatureFlags::MULTISAMPLE_X8)));
+        for targets in [NVF_SURFACE_BUFFER_TARGETS, NVF_SURFACE_BUFFER_PT_TARGETS] {
+            assert!(samples_supported(targets, 1, with(TextureFormatFeatureFlags::empty())), "one sample needs nothing");
+            assert!(samples_supported(targets, 4, with(x4 | resolve)));
+            assert!(samples_supported(targets, 4, with(x4)), "sample 0 is kept by a pass of our own, not the format's resolve");
+            assert!(!samples_supported(targets, 8, with(x4 | resolve)), "no 8x");
+            assert!(samples_supported(targets, 8, with(TextureFormatFeatureFlags::MULTISAMPLE_X8)));
+        }
     }
 
     /// One line each way: let go when the camera goes off, made again when it is back; nothing
@@ -517,6 +595,39 @@ mod tests {
         assert_eq!(bytes_at(3840, 2160, 8), 8 * uhd * 9); // 597.2 MB
     }
 
+    /// A path traced run's targets (docs/design/path-tracing.md): the raster run's two in their
+    /// places, then the base colour and the geometric normal, all of sample 0; 16 bytes a pixel.
+    /// Nothing in this process asked for path tracing, so the run's list is the raster one.
+    #[test]
+    fn the_path_tracers_targets() {
+        assert!(!nvf_surface_buffer_path_tracing());
+        assert_eq!(nvf_surface_buffer_targets(), NVF_SURFACE_BUFFER_TARGETS);
+        assert_eq!(nvf_surface_buffer_targets_of(false), NVF_SURFACE_BUFFER_TARGETS);
+        let targets = nvf_surface_buffer_targets_of(true);
+        assert_eq!(targets[..2], *NVF_SURFACE_BUFFER_TARGETS);
+        let formats: Vec<TextureFormat> = targets.iter().map(|t| t.format).collect();
+        assert_eq!(formats, [TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb, TextureFormat::Rg16Float]);
+        assert!(targets.iter().all(|t| t.resolve == NvfSurfaceResolve::FirstSample));
+        assert_eq!(bytes_of(targets, 1920, 1080, 1), 16 * 1920 * 1080);
+        assert_eq!(bytes_of(NVF_SURFACE_BUFFER_TARGETS, 1920, 1080, 1), bytes_at(1920, 1080, 1));
+    }
+
+    /// Beside the main texture (8 bytes) three 8-byte and one 4-byte cost: over WebGPU's least
+    /// limit of 32, so the device is asked; the raster run's two are within it.
+    #[test]
+    fn the_attachments_bytes_are_held_to_the_device() {
+        assert_eq!(attachment_bytes(NVF_SURFACE_BUFFER_TARGETS), 24);
+        assert_eq!(attachment_bytes(NVF_SURFACE_BUFFER_PT_TARGETS), 36);
+        assert_eq!(decide_path_tracing(true, 36, 64, Decision::On), Decision::On);
+        assert_eq!(decide_path_tracing(true, 36, 32, Decision::On), Decision::Off(Why::AttachmentBytes(36, 32)));
+        assert_eq!(decide_path_tracing(false, 36, 64, Decision::On), Decision::Off(Why::PathTracingRefused), "refused: the raster lighting comes back");
+        assert_eq!(decide_path_tracing(true, 36, 64, Decision::Off(Why::NotHdr)), Decision::Off(Why::NotHdr), "a view that cannot have it");
+        assert_eq!(
+            line(Decision::Off(Why::AttachmentBytes(36, 32)), None, 1, ""),
+            "surface buffer: off: the path tracer's targets take 36 bytes a sample and this device allows 32: path tracing is off"
+        );
+    }
+
     /// A single-sample view: one texture a target, drawn into and bound by readers. A
     /// multisampled view: the attachment with the view's sample count, stored and bound by the
     /// first-sample resolve, and a single-sample texture of the same size and format that the
@@ -524,7 +635,7 @@ mod tests {
     #[test]
     fn target_descriptors_per_sample_count() {
         let size = Extent3d { width: 1280, height: 720, depth_or_array_layers: 1 };
-        for target in NVF_SURFACE_BUFFER_TARGETS {
+        for target in NVF_SURFACE_BUFFER_PT_TARGETS {
             let (none, single) = descriptors(target, size, 1);
             assert!(none.is_none());
             assert_eq!((single.sample_count, single.size, single.format), (1, size, target.format));
@@ -553,14 +664,16 @@ mod tests {
             let body = &source[start..start + source[start..].find("\n}").expect("its end")];
             let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
             let members: Vec<&str> = lines.iter().copied().filter(|l| l.contains("nvf_surface_")).collect();
-            assert_eq!(members.len(), NVF_SURFACE_BUFFER_TARGETS.len(), "{start_at} {members:?}");
+            assert_eq!(members.len(), NVF_SURFACE_BUFFER_PT_TARGETS.len(), "{start_at} {members:?}");
             for (n, member) in members.iter().enumerate() {
                 assert_eq!(*member, format!("@location({}) nvf_surface_{n}: vec4<f32>,", n + 1));
                 let at = lines.iter().position(|l| l == member).unwrap();
-                assert_eq!(lines[at - 1], format!("@if({NVF_SURFACE_BUFFER_DEF})"), "the member is under the def");
+                // The two of every run under the buffer's def, the path tracer's under its own.
+                let def = if n < NVF_SURFACE_BUFFER_TARGETS.len() { NVF_SURFACE_BUFFER_DEF } else { NVF_PT_DEF };
+                assert_eq!(lines[at - 1], format!("@if({def})"), "the member is under the def");
             }
         }
-        for (n, target) in NVF_SURFACE_BUFFER_TARGETS.iter().enumerate() {
+        for (n, target) in NVF_SURFACE_BUFFER_PT_TARGETS.iter().enumerate() {
             assert_eq!(target.label, format!("nvf_surface_{n}"));
         }
         // The encoding's formats (nvf-assets surface_buffer.wesl): 10-10-10-2 for the normal,
@@ -575,7 +688,7 @@ mod tests {
     #[test]
     fn the_bounce_kind_matches_the_shader() {
         let shader = include_str!("../../nvf-assets/src/surface_buffer.wesl").replace("\r\n", "\n");
-        for (name, kind) in [("KIND_NONE", Kind::NoData), ("KIND_FOLIAGE", Kind::Foliage), ("KIND_SOLID", Kind::Solid)] {
+        for (name, kind) in [("KIND_NONE", Kind::NoData), ("KIND_FOLIAGE", Kind::Foliage), ("KIND_FIRST_PERSON", Kind::Kept), ("KIND_SOLID", Kind::Solid)] {
             assert!(shader.contains(&format!("const {name}: u32 = {}u;", kind as u8)), "{name}");
         }
         assert!(shader.contains("fn nvf_surface_1(w: vec3<f32>, kind: u32) -> vec4<f32> {\n    return vec4(sqrt(saturate(w)), f32(min(kind, 3u)) / 3.0);\n}"), "the writer stores k / 3");
@@ -612,6 +725,19 @@ mod tests {
         for (target, want) in targets[1..].iter().zip(NVF_SURFACE_BUFFER_TARGETS) {
             assert_eq!(target, &Some(ColorTargetState { format: want.format, blend: None, write_mask: ColorWrites::ALL }));
         }
+
+        // A path traced run: its def beside the buffer's and its four targets; a draw without the
+        // bit (blended, transmissive, the sky) still gets nothing and keeps its raster lighting.
+        let of = |key| {
+            let (mut defs, mut targets) = (Vec::new(), Vec::new());
+            nvf_surface_buffer_fragment_of(true, key, &mut defs, &mut targets);
+            (defs, targets)
+        };
+        let (defs, targets) = of(MeshPipelineKey::NVF_SURFACE_BUFFER);
+        assert_eq!(defs, vec![ShaderDefVal::from(NVF_SURFACE_BUFFER_DEF), ShaderDefVal::from(NVF_PT_DEF)]);
+        let formats: Vec<TextureFormat> = targets.iter().map(|t| t.as_ref().unwrap().format).collect();
+        assert_eq!(formats, NVF_SURFACE_BUFFER_PT_TARGETS.iter().map(|t| t.format).collect::<Vec<_>>());
+        assert_eq!(of(MeshPipelineKey::DEPTH_PREPASS), (Vec::new(), Vec::new()));
     }
 
     /// The opt-out (no caller since the first-person shapes write "no data" themselves) keeps the

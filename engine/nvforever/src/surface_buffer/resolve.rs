@@ -9,7 +9,7 @@
 //! average across an edge is a value no surface had). A single-sample view's targets are drawn
 //! as they are read and take no pass.
 
-use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, NvfSurfaceBuffer, NvfSurfaceResolve, NVF_SURFACE_BUFFER_TARGETS};
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, NvfSurfaceBuffer, NvfSurfaceResolve, NvfSurfaceTarget, nvf_surface_buffer_targets};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::app::SubApp;
 use bevy::prelude::*;
@@ -32,10 +32,10 @@ pub(super) struct ResolvePipelines {
     pipelines: Vec<(TextureFormat, CachedRenderPipelineId)>,
 }
 
-/// The formats of the targets that keep sample 0, each once, in the list's order.
-pub(crate) fn first_sample_formats() -> Vec<TextureFormat> {
+/// The formats of `targets` that keep sample 0, each once, in the list's order.
+pub(crate) fn first_sample_formats(targets: &[NvfSurfaceTarget]) -> Vec<TextureFormat> {
     let mut formats: Vec<TextureFormat> = Vec::new();
-    for target in NVF_SURFACE_BUFFER_TARGETS.iter().filter(|t| t.resolve == NvfSurfaceResolve::FirstSample) {
+    for target in targets.iter().filter(|t| t.resolve == NvfSurfaceResolve::FirstSample) {
         if !formats.contains(&target.format) {
             formats.push(target.format);
         }
@@ -61,7 +61,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, assets: Res<AssetServ
         &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, texture_2d_multisampled(TextureSampleType::Float { filterable: false })),
     );
     let shader = assets.load("embedded://nvforever/surface_buffer_resolve.wesl");
-    let pipelines = first_sample_formats()
+    let pipelines = first_sample_formats(nvf_surface_buffer_targets())
         .into_iter()
         .map(|format| {
             let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -106,7 +106,7 @@ pub(super) fn first_sample_resolve(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_surface_resolve");
-    for (texture, target) in buffer.textures.iter().zip(NVF_SURFACE_BUFFER_TARGETS) {
+    for (texture, target) in buffer.textures.iter().zip(nvf_surface_buffer_targets()) {
         let Some(multisampled) = texture.multisampled.as_ref() else { continue };
         if target.resolve != NvfSurfaceResolve::FirstSample || multisampled.texture.size() != texture.resolved.texture.size() {
             continue;
@@ -138,11 +138,17 @@ pub(super) fn first_sample_resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::core_pipeline::core_3d::{NVF_SURFACE_BUFFER_PT_TARGETS, NVF_SURFACE_BUFFER_TARGETS};
 
-    /// Both targets keep sample 0, so the pass has a pipeline for each of their two formats.
+    /// Both targets keep sample 0, so the pass has a pipeline for each of their two formats;
+    /// a path traced run's four are of four formats.
     #[test]
     fn one_pipeline_a_first_sample_format() {
-        assert_eq!(first_sample_formats(), vec![TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba8Unorm]);
+        assert_eq!(first_sample_formats(NVF_SURFACE_BUFFER_TARGETS), vec![TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba8Unorm]);
+        assert_eq!(
+            first_sample_formats(NVF_SURFACE_BUFFER_PT_TARGETS),
+            vec![TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb, TextureFormat::Rg16Float]
+        );
     }
 
     /// The shader reads sample 0 by its pixel and writes it whole.

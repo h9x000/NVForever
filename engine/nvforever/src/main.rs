@@ -2663,6 +2663,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     rt_settings::set(rt);
     // Path tracing (path_tracing.rs): the run's choice, fixed at the same point.
     path_tracing::set(play.is_some() && path_tracing::settings::aid_asks());
+    surface_buffer::set_path_tracing(path_tracing::asked());
     app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed

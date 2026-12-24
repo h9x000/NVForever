@@ -6899,7 +6899,11 @@ engine/vendor/README.md):
 - **One list of targets**: bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS`, since S2 two
   targets at fragment locations 1 and 2 (below). A slice that adds one adds a member to
   `FragmentOutput` (and to the first-person shapes' `FirstPersonOutput`); the test
-  `the_targets_match_forward_io` holds them together.
+  `the_targets_match_forward_io` holds them together. A run that asked for path tracing
+  (docs/design/path-tracing.md) has a list of four, `NVF_SURFACE_BUFFER_PT_TARGETS`, chosen once
+  at the start: its materials write their surfaces (nvf_assets `surface_pt.wesl`) and light
+  nothing, the arms and weapon too, and the developer view below shows six more channels
+  (`albedo`, `metallic`, `reflectance`, `fog`, `transmission`, `geometric`).
 - **Attached** by the main opaque pass, cleared to 0 ("no data") each frame, on a view with
   `NvfSurfaceBuffer`: the world camera's view, HDR and perspective, inserted at extraction
   while the screen-space reflections run (the row on and the world camera with a reflection

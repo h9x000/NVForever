@@ -16,7 +16,10 @@
 //!   Naga's back ends zero-initialise a local declared without a value (plan of #6151, risk 1);
 //! - (#8634 slice a) every opaque material's general writer stores both targets from values it
 //!   computes, with its kind (solid, or foliage for grass and trees), before the NIF reflection
-//!   writer, which passes the kind through; never for a first-person shape.
+//!   writer, which passes the kind through; never for a first-person shape;
+//! - (path tracing, docs/design/path-tracing.md) without the def `NVF_PT` every variant composes to
+//!   the text it did before its lines; with it every variant writes all four targets, the
+//!   first-person shapes too, and no light loop, shadow, ambient or environment map is left in it.
 
 mod support;
 use support::{Compiled, Compiler};
@@ -43,12 +46,53 @@ fn source(relative: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{relative}")).replace("\r\n", "\n")
 }
 
+/// The def of a path traced run's surfaces (bevy_pbr mesh.rs `NVF_PT_DEF`), beside [`DEF`].
+const PT: &str = "NVF_PT";
+const PBR_FUNCTIONS: &str = "bevy_pbr/render/pbr_functions.wesl";
+
+/// `source` as it was before path tracing: every item under an `@if(NVF_PT ...)` taken out with the
+/// comment that says so above it, and `!NVF_PT` out of every other condition.
+fn without_path_tracing(source: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut lines = source.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !line.trim_start().starts_with("@if(NVF_PT") {
+            out.push(line);
+            continue;
+        }
+        // The comment above, from the line that names path tracing.
+        let comment = out.iter().rev().take_while(|l| l.trim_start().starts_with("//")).count();
+        let above = out.len() - comment;
+        if let Some(first) = out[above..].iter().position(|l| l.contains("NVForever path tracing surfaces")) {
+            out.truncate(above + first);
+        }
+        // The item: the rest of the line, or the next one where the attribute stands alone; to
+        // the end of its braces.
+        let depth = |l: &str| l.matches(['{', '(']).count() as i32 - l.matches(['}', ')']).count() as i32;
+        let mut open = depth(line);
+        let mut ended = line.trim_end().ends_with([';', '}', ',']) && open == 0;
+        while !ended {
+            let next = lines.next().expect("the item's end");
+            open += depth(next);
+            ended = open == 0 && next.trim_end().ends_with([';', '}', ',']);
+        }
+    }
+    let out = out.concat().replace(" && !NVF_PT", "").replace("!NVF_PT && ", "");
+    assert!(!out.contains(PT) && !out.contains("nvf_pt"), "every line of path tracing found");
+    out
+}
+
+/// [`source`] without the path tracer's lines, for the tests of the buffer as every other run has it.
+fn raster_source(relative: &str) -> String {
+    without_path_tracing(&source(relative))
+}
+
 fn forward_io_source() -> String {
-    source("vendor/bevy_pbr/src/render/forward_io.wesl")
+    raster_source("vendor/bevy_pbr/src/render/forward_io.wesl")
 }
 
 fn nif_source() -> String {
-    source("nvf-assets/src/nif_material.wesl")
+    raster_source("nvf-assets/src/nif_material.wesl")
 }
 
 /// `text` once in `out`, taken out.
@@ -214,7 +258,7 @@ fn no_def_composes_as_main() {
         then.register(FORWARD_IO, before.clone());
         then.register(NIF, nif_before.clone());
         for (other, path, _) in GENERAL_WRITERS.iter().filter(|(name, ..)| *name != NIF) {
-            then.register(other, without_the_general_writer(&source(path)));
+            then.register(other, without_the_general_writer(&raster_source(path)));
         }
         let then = then.compile(shader, &extra).wgsl.clone();
         assert!(!now.contains("nvf_surface_"), "{shader} {extra:?}: a member of the buffer composed without the def");
@@ -224,6 +268,169 @@ fn no_def_composes_as_main() {
             panic!("{shader} {extra:?}: composed without the def but not before the buffer:\n{item}");
         }
         assert!(now == then, "{shader} {extra:?}: the composed items differ without the def");
+    }
+}
+
+/// The variants a path traced run draws in its opaque pass, each with the compiler of its run.
+fn path_traced_variants() -> Vec<(&'static str, Vec<&'static str>, bool)> {
+    let mut out: Vec<(&str, Vec<&str>, bool)> = Vec::new();
+    for physical in [false, true] {
+        for (shader, extra) in MATERIALS {
+            out.push((shader, extra.to_vec(), physical));
+            out.push((shader, [extra, &["DISTANCE_FOG", "DEPTH_PREPASS", "NVF_AMBIENT_OCCLUSION", "NVF_SUN_VISIBILITY"][..]].concat(), physical));
+        }
+        for extra in [
+            &["FIRST_PERSON_DEPTH"][..],
+            &["FIRST_PERSON_DEPTH", "SHADE_LIGHT", "DISTANCE_FOG"],
+            &["ENVIRONMENT_MAP", "NVF_PBR_REFLECT", "NVF_PBR_METAL", "DISTANCE_FOG"],
+            &["NVF_PBR_METAL"],
+            &["NIF_SURFACE_BLEND"],
+            &["STANDARD_MATERIAL_CLEARCOAT"],
+            &["FACEGEN_TINT"],
+            &["SOFT_EDGES"],
+            &["NVF_OUTFIT"],
+            &["NVF_TERRAIN_MACRO", "TERRAIN_LAYER"],
+            &["NVF_SURFACE_WEATHER"],
+        ] {
+            out.push((NIF, extra.to_vec(), physical));
+        }
+        out.push(("nvforever/grass.wesl", vec!["NVF_CANOPY", "DEPTH_PREPASS"], physical));
+        out.push(("nvforever/terrain.wesl", vec!["NVF_SURFACE_WEATHER"], physical));
+        out.push(("nvforever/tree.wesl", vec!["TREE_LEAVES", "NVF_CROWN_SHADOW", "SOFT_EDGES"], physical));
+        out.push((FORWARD_PBR, vec!["STANDARD_MATERIAL_CLEARCOAT"], physical));
+    }
+    for (_, defs, physical) in &mut out {
+        if *physical {
+            defs.push("NVF_PHYSICAL_PBR");
+        }
+    }
+    out
+}
+
+/// The names of the functions the fragment entry point reaches.
+fn called_by_the_fragment(compiled: &Compiled) -> Vec<String> {
+    fn calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+        for statement in block {
+            match statement {
+                naga::Statement::Call { function, .. } => out.push(*function),
+                naga::Statement::Block(b) => calls(b, out),
+                naga::Statement::If { accept, reject, .. } => {
+                    calls(accept, out);
+                    calls(reject, out);
+                }
+                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, out)),
+                naga::Statement::Loop { body, continuing, .. } => {
+                    calls(body, out);
+                    calls(continuing, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let module = &compiled.module;
+    let entry = module.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Fragment).expect("a fragment entry point");
+    let (mut to_do, mut seen) = (Vec::new(), Vec::new());
+    calls(&entry.function.body, &mut to_do);
+    while let Some(function) = to_do.pop() {
+        if !seen.contains(&function) {
+            seen.push(function);
+            calls(&module.functions[function].body, &mut to_do);
+        }
+    }
+    seen.into_iter().filter_map(|f| module.functions[f].name.clone()).collect()
+}
+
+fn run_compiler(physical: bool) -> Compiler {
+    if physical {
+        Compiler::with_physical_pbr_and_pairing()
+    } else {
+        Compiler::with_reflection_gate()
+    }
+}
+
+/// Path tracing off is main: every variant composes, with the buffer and without, to the very text
+/// it did before the path tracer's lines (taken out of every file that has them), the lighting's
+/// functions included.
+#[test]
+fn no_path_tracing_def_composes_as_before_it() {
+    let mut files = vec![(FORWARD_IO, "vendor/bevy_pbr/src/render/forward_io.wesl"), (PBR_FUNCTIONS, "vendor/bevy_pbr/src/render/pbr_functions.wesl")];
+    files.extend(GENERAL_WRITERS.iter().map(|(name, path, _)| (*name, *path)));
+    for physical in [false, true] {
+        let (mut now, mut then) = (run_compiler(physical), run_compiler(physical));
+        for (name, path) in &files {
+            assert!(source(path).contains(PT), "{name}");
+            then.replace(name, without_path_tracing);
+        }
+        for (shader, defs, _) in path_traced_variants().into_iter().filter(|v| v.2 == physical) {
+            for buffer in [false, true] {
+                let mut defs = defs.clone();
+                if buffer {
+                    defs.push(DEF);
+                }
+                let (now, then) = (now.compile(shader, &defs).wgsl.clone(), then.compile(shader, &defs).wgsl.clone());
+                assert!(!now.contains("nvf_pt") && !now.contains("nvf_surface_2"), "{shader} {defs:?}");
+                assert!(items(&now) == items(&then), "{shader} {defs:?}: the composed text differs without {PT}");
+            }
+        }
+    }
+}
+
+/// Path tracing on: every opaque variant composes and validates with outputs at locations 1 to 4,
+/// stores a computed value in each, and lights nothing: the fragment reaches none of the lighting's
+/// own functions.
+#[test]
+fn path_traced_materials_write_all_four_targets_and_light_nothing() {
+    for physical in [false, true] {
+        let mut compiler = run_compiler(physical);
+        for (shader, mut defs, _) in path_traced_variants().into_iter().filter(|v| v.2 == physical) {
+            defs.extend([DEF, PT]);
+            let on = compiler.compile(shader, &defs);
+            let mut locations = fragment_locations(&on);
+            locations.sort();
+            assert_eq!(locations, [0, 1, 2, 3, 4], "{shader} {defs:?}");
+            assert_eq!(stored_members(&on), ["nvf_surface_0", "nvf_surface_1", "nvf_surface_2", "nvf_surface_3"], "{shader} {defs:?}");
+            let called = called_by_the_fragment(&on);
+            for lighting in ["point_light", "spot_light", "directional_light", "environment_map_light", "ambient_light"] {
+                assert!(!called.iter().any(|n| n.ends_with(lighting)), "{shader} {defs:?}: {lighting} called");
+            }
+            // The fog's step names one of its own (Bevy's scattering, gated by a fog setting nothing
+            // sets), the arms' shade light another.
+            if !defs.contains(&"SHADE_LIGHT") && !defs.contains(&"DISTANCE_FOG") {
+                assert!(!called.iter().any(|n| n.contains("shadow")), "{shader} {defs:?}: a shadow read: {called:?}");
+            }
+        }
+    }
+    // Which kind each names: held by the text, as for the general writer.
+    for (name, path, kind) in GENERAL_WRITERS {
+        let text = source(path);
+        let call = if *kind == "KIND_FOLIAGE" { "nvf_pt_foliage(pbr_input, KIND_FOLIAGE)" } else { "nvf_pt_surface(pbr_input, nvf_pt_normal, " };
+        assert_eq!(text.matches(call).count(), 1, "{name}");
+    }
+    let nif = source("nvf-assets/src/nif_material.wesl");
+    assert!(nif.contains("@if(FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_FIRST_PERSON;"));
+    assert!(nif.contains("out.nvf_surface_0, out.nvf_surface_1, out.nvf_surface_2, out.nvf_surface_3);"), "the arms and weapon pass theirs on");
+}
+
+/// The skin's, eyes' and hair's variants of a path traced run (the subsurface row on).
+#[test]
+fn path_traced_skin_eyes_and_hair_compose() {
+    for physical in [false, true] {
+        let mut compiler = Compiler::with_sss(physical);
+        for extra in [
+            &["NVF_SKIN_SSS", "FACEGEN_TINT"][..],
+            &["NVF_SKIN_SSS", "NVF_SKIN_SPLIT", "NVF_SKIN_ALBEDO", "DEPTH_PREPASS"],
+            &["NVF_EYE"],
+            &["NVF_EYE", "STANDARD_MATERIAL_CLEARCOAT"],
+            &["NVF_HAIR"],
+        ] {
+            let mut defs = extra.to_vec();
+            if physical {
+                defs.push("NVF_PHYSICAL_PBR");
+            }
+            defs.extend([DEF, PT]);
+            let on = compiler.compile(NIF, &defs);
+            assert_eq!(stored_members(&on).len(), 4, "{defs:?}");
+        }
     }
 }
 
@@ -330,7 +537,7 @@ fn every_opaque_material_writes_both_targets_with_its_kind() {
         let (_, path, kind) = GENERAL_WRITERS.iter().find(|(name, ..)| name == shader).unwrap_or_else(|| panic!("{shader}: no general writer listed"));
         assert!(on.wgsl.contains(kind), "{shader} {defs:?}: {kind} composed");
         assert!(stored_members(&compiler.compile(shader, extra)).is_empty(), "{shader} {extra:?} without the def");
-        let text = source(path);
+        let text = raster_source(path);
         let block = general_block(&text);
         assert!(block.contains("    out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);\n"), "{path}: {block}");
         assert!(block.contains(&format!("    out.nvf_surface_1 = nvf_surface_1(vec3(0.0), {kind});\n")), "{path}: {block}");
@@ -514,6 +721,10 @@ fn the_buffer_passes_compose() {
     assert!(resolve.module.entry_points.iter().any(|e| e.name == "resolve" && e.stage == naga::ShaderStage::Fragment));
     for def in ["VIEW_NORMAL", "VIEW_ROUGHNESS", "VIEW_MARK", "VIEW_WEIGHT", "VIEW_BOUNCE"] {
         let view = compiler.compile("nvforever/surface_buffer_view.wesl", &[def]);
+        assert!(view.module.entry_points.iter().any(|e| e.name == "view" && e.stage == naga::ShaderStage::Fragment), "{def}");
+    }
+    for def in ["VIEW_ALBEDO", "VIEW_METALLIC", "VIEW_REFLECTANCE", "VIEW_FOG", "VIEW_TRANSMISSION", "VIEW_GEOMETRIC"] {
+        let view = compiler.compile("nvforever/surface_buffer_view.wesl", &["VIEW_PT", def]);
         assert!(view.module.entry_points.iter().any(|e| e.name == "view" && e.stage == naga::ShaderStage::Fragment), "{def}");
     }
     let count = compiler.compile("nvforever/surface_buffer_count.wesl", &[]);

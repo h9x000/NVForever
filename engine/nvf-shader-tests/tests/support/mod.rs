@@ -290,6 +290,14 @@ impl Compiler {
         self.register_shader(name, Shader::from_wesl(source, format!("embedded://{name}")));
     }
 
+    /// Compose from now on with `name`'s source as `edit` makes it, its run defs kept.
+    pub fn replace(&mut self, name: &str, edit: impl Fn(&str) -> String) {
+        let shader = self.assets.get(self.shaders[name]).expect("a registered shader");
+        let mut replaced = Shader::from_wesl(edit(shader.source.as_str()), format!("embedded://{name}"));
+        replaced.shader_defs = shader.shader_defs.clone();
+        self.register_shader(name, replaced);
+    }
+
     fn register_shader(&mut self, name: &str, shader: Shader) {
         let id = self.assets.add(shader.clone()).id();
         self.cache.set_shader(id, shader);

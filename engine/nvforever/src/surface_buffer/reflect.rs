@@ -35,7 +35,7 @@
 //!   camera, so a run with the generated sets has a surface to trace.
 
 use bevy::camera::MainPassResolutionOverride;
-use bevy::core_pipeline::core_3d::NvfSurfaceBuffer;
+use bevy::core_pipeline::core_3d::{nvf_surface_buffer_targets, NvfSurfaceBuffer};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::light::EnvironmentMapLight;
@@ -952,7 +952,7 @@ pub(crate) fn add_row_rules(app: &mut App, group: &'static str) {
 
 /// The world camera's size and samples and the adapter's answer for them ([`RowFacts`]). It runs
 /// every frame with the row off too, so the adapter is asked once a sample count: the buffer's
-/// formats are fixed (`NVF_SURFACE_BUFFER_TARGETS`) and so is the adapter, so the answer for a
+/// formats are fixed (`nvf_surface_buffer_targets`) and so is the adapter, so the answer for a
 /// sample count is kept in `answers` and nothing is queried while nothing changed.
 #[allow(clippy::type_complexity)]
 fn follow_facts(
@@ -975,7 +975,7 @@ fn follow_facts(
     let Some((camera, msaa, taa, fsr, dlss, sgsr2)) = cameras.iter().next() else { return };
     let samples = msaa.samples();
     let supported =
-        adapter.map(|a| *answers.entry(samples).or_insert_with(|| super::samples_supported(samples, |format| a.get_texture_format_features(format))));
+        adapter.map(|a| *answers.entry(samples).or_insert_with(|| super::samples_supported(nvf_surface_buffer_targets(), samples, |format| a.get_texture_format_features(format))));
     let upscale = (samples == 1).then(|| crate::upscaler::prep::camera_settings(fsr, dlss, sgsr2, fsr_support.is_some_and(|s| s.0))).flatten();
     // A minimised window's zero size keeps the last size told (#8336).
     let size = camera.physical_target_size().filter(|s| s.x > 0 && s.y > 0).or(facts.size);
