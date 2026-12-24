@@ -962,6 +962,9 @@ pub struct NifSurface {
     pub decal: bool,
     /// An alpha-tested shape whose edges stay hard ([`soft_edges`] is not applied).
     pub hard_edges: bool,
+    /// Alpha-tested at a cut of its own in every pixel (nif_prepass.wesl DITHERED_CUT): hair while
+    /// [`TracedCutouts`] is on, never otherwise.
+    pub dithered: bool,
     /// The shape's sun shadows are those of the shade light (module docs, "Shade light"),
     /// where the view has one.
     pub shade_light: bool,
@@ -1305,6 +1308,7 @@ impl Default for NifSurface {
             refract: false,
             decal: false,
             hard_edges: false,
+            dithered: false,
             shade_light: false,
             depth_write: false,
             first_person: false,
@@ -1350,6 +1354,7 @@ pub struct NifSurfaceKey {
     pub decal: bool,
     pub refract: bool,
     pub hard_edges: bool,
+    pub dithered: bool,
     pub shade_light: bool,
     /// The shape has a FaceGen offset ([`NifSurface::facegen_offset`]).
     pub facegen: bool,
@@ -1399,6 +1404,7 @@ impl NifSurfaceKey {
             decal: surface.decal,
             refract: surface.refract,
             hard_edges: surface.hard_edges,
+            dithered: surface.dithered,
             shade_light: surface.shade_light,
             facegen: surface.facegen_offset.is_some(),
             depth_write: surface.depth_write,
@@ -1463,7 +1469,13 @@ impl MaterialExtension for NifSurface {
         if key.bind_group_data.first_person {
             first_person_depth(descriptor, key.mesh_key);
         }
-        if !key.bind_group_data.hard_edges {
+        let dithered = dithers(key.bind_group_data.dithered, key.mesh_key);
+        if dithered {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("DITHERED_CUT".into());
+            }
+        }
+        if !key.bind_group_data.hard_edges && !dithered {
             // A first-person shape writes its own depth in both passes (below), a
             // refracting one is in no prepass: the edge stays the main pass's.
             if key.bind_group_data.first_person || key.bind_group_data.refract || !prepass_coverage(descriptor, key.mesh_key, NIF_PREPASS_SHADER, None) {
@@ -2102,6 +2114,42 @@ pub fn see_through(m: &NifMaterial) -> bool {
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlendedCutouts(pub bool);
 
+/// Whether the blended shapes that stop the path tracer's rays at a cut are drawn alpha-tested at
+/// that cut (nvforever `path_tracing/scene.rs`, in a run that asked for path tracing alone; absent
+/// in every other) [design]: a blended shape is drawn over the traced picture in raster light,
+/// brighter in the shade than what stands beside it. They are the blended cut-outs
+/// ([`BlendedCutouts`]) and hair. Not the other blends that write their depth: drinking glasses are
+/// among them.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TracedCutouts(pub bool);
+
+/// The alpha from which hair stops a ray, and is drawn under
+/// [`TracedCutouts`] [design]: the solid part of the strands.
+pub const TRACED_CUT: f32 = 0.5;
+
+/// Whether a pipeline cuts by dither: a copy of such a material that a fade blends keeps the mark, and
+/// is drawn by its alpha like any other blend.
+fn dithers(marked: bool, mesh_key: MeshPipelineKey) -> bool {
+    marked && mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+}
+
+/// [`blended_cutout_mode`] for the other shapes of [`TracedCutouts`]: hair with its depth and
+/// the layer over a hair model's core, each in its own state.
+fn traced_cutout_mode(m: &NifMaterial, on: bool) -> Option<AlphaMode> {
+    let (b, x) = (&m.base, &m.extension);
+    let own = x.hair
+        && if x.depth_write { x.alpha_cut == crate::nif_spawn::HAIR_DEPTH_CUT } else { x.alpha_cut <= 0.0 }
+        && x.blended_cutout.is_none()
+        && !x.refract
+        && b.base_color.alpha() >= 1.0
+        && match b.alpha_mode {
+            AlphaMode::Blend => true,
+            AlphaMode::Mask(c) => c == TRACED_CUT,
+            _ => false,
+        };
+    own.then_some(if on { AlphaMode::Mask(TRACED_CUT) } else { AlphaMode::Blend })
+}
+
 /// The alpha mode of a blended cut-out material while [`BlendedCutouts`] is `on`, or
 /// `None` when the material is not one in its own state: copies whose alpha a fade, an
 /// effect or a clip drives (their alpha cut or opacity set) are left as they are.
@@ -2116,21 +2164,25 @@ fn blended_cutout_mode(m: &NifMaterial, on: bool) -> Option<AlphaMode> {
     own.then_some(if on { AlphaMode::Mask(cut) } else { AlphaMode::Blend })
 }
 
-/// Draw the blended cut-outs as [`BlendedCutouts`] says: all of them when it changes, and
-/// each material as it is added (models prepared on worker threads come in later).
+/// Draw the blended cut-outs as [`BlendedCutouts`] and [`TracedCutouts`] say: all of them when
+/// either changes, and each material as it is added (models prepared on worker threads come in later).
 fn apply_blended_cutouts(
-    state: Res<BlendedCutouts>,
+    (state, traced): (Res<BlendedCutouts>, Option<Res<TracedCutouts>>),
     mut added: MessageReader<AssetEvent<NifMaterial>>,
     mut materials: ResMut<Assets<NifMaterial>>,
-    mut applied: Local<bool>,
+    mut applied: Local<(bool, bool)>,
     mut flipped: Local<usize>,
 ) {
-    let on = state.0;
-    let toggled = *applied != on;
+    let traced = traced.is_some_and(|t| t.0);
+    let on = state.0 || traced;
+    // Asked only while they are drawn so, or have just been.
+    let others = traced || applied.1;
+    let mode_of = |m: &NifMaterial| blended_cutout_mode(m, on).or_else(|| traced_cutout_mode(m, traced).filter(|_| others));
+    let toggled = *applied != (on, traced);
     let ids: Vec<AssetId<NifMaterial>> = if toggled {
-        *applied = on;
+        *applied = (on, traced);
         added.clear();
-        materials.iter().filter(|(_, m)| m.extension.blended_cutout.is_some()).map(|(id, _)| id).collect()
+        materials.iter().filter(|(_, m)| mode_of(m).is_some()).map(|(id, _)| id).collect()
     } else {
         added.read().filter_map(|e| match e {
             AssetEvent::Added { id } => Some(*id),
@@ -2140,20 +2192,23 @@ fn apply_blended_cutouts(
     let mut changed = 0;
     for id in ids {
         // Read first: taking the asset mutably marks it changed.
-        let Some(mode) = materials.get(id).and_then(|m| blended_cutout_mode(m, on)) else { continue };
+        let Some(mode) = materials.get(id).and_then(mode_of) else { continue };
         if materials.get(id).is_some_and(|m| m.base.alpha_mode != mode) {
             if let Some(mut m) = materials.get_mut(id) {
                 m.base.alpha_mode = mode;
+                // Hair's tips are soft, a corn leaf's edge is not.
+                m.extension.dithered = m.extension.hair && mode != AlphaMode::Blend;
                 changed += 1;
             }
         }
     }
+    let why = if traced { "drawn alpha-tested for the traced light" } else { "drawn alpha-tested for FSR" };
     if toggled {
         *flipped = 0;
-        info!("blended cut-outs: {} ({changed} materials changed)", if on { "drawn alpha-tested for FSR" } else { "drawn blended" });
+        info!("blended cut-outs: {} ({changed} materials changed)", if on { why } else { "drawn blended" });
     }
     if on && *flipped == 0 && changed > 0 && !toggled {
-        info!("blended cut-outs: models loaded since are drawn alpha-tested for FSR (first {changed})");
+        info!("blended cut-outs: models loaded since are {why} (first {changed})");
     }
     *flipped += changed;
 }
@@ -2470,7 +2525,7 @@ mod tests {
     #[test]
     fn only_opaque_single_sampled_world_skin_takes_the_skin_split() {
         use bevy::render::render_resource::BlendState;
-        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false };
+        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, dithered: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false };
         let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NVF_SKIN_ALBEDO | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
         let main = main_pipeline(1, None);
         assert!(skin_split_applies(true, &main, view, &skin, true), "a face in the world view");
@@ -2756,6 +2811,86 @@ mod tests {
     }
 
     #[test]
+    fn the_traced_light_takes_hair_and_gives_it_back() {
+        let blend = |f: &dyn Fn(&mut NifSurface)| {
+            let mut m = nif_material(StandardMaterial { alpha_mode: AlphaMode::Blend, ..default() });
+            f(&mut m.extension);
+            m
+        };
+        let ours: [&dyn Fn(&mut NifSurface); 2] = [
+            &|x| (x.hair, x.depth_write, x.alpha_cut) = (true, true, crate::nif_spawn::HAIR_DEPTH_CUT),
+            &|x| x.hair = true,
+        ];
+        for f in ours {
+            let mut m = blend(f);
+            assert_eq!(traced_cutout_mode(&m, true), Some(AlphaMode::Mask(TRACED_CUT)));
+            m.base.alpha_mode = AlphaMode::Mask(TRACED_CUT);
+            assert_eq!(traced_cutout_mode(&m, false), Some(AlphaMode::Blend));
+            m.base.base_color = Color::srgba(1.0, 1.0, 1.0, 0.4);
+            assert_eq!(traced_cutout_mode(&m, true), None, "a fade's copy");
+        }
+        // Glass, a drinking glass, a soft edge that is also tested, a hair model's solid core.
+        assert_eq!(traced_cutout_mode(&blend(&|x| (x.depth_write, x.alpha_cut) = (true, crate::nif_spawn::BLEND_DEPTH_CUT)), true), None);
+        assert_eq!(traced_cutout_mode(&blend(&|_| {}), true), None);
+        assert_eq!(traced_cutout_mode(&blend(&|x| x.alpha_cut = 0.3), true), None);
+        let mut core = blend(&|x| x.hair = true);
+        core.base.alpha_mode = AlphaMode::Mask(crate::nif_spawn::HAIR_MODEL_CUT);
+        assert_eq!(traced_cutout_mode(&core, true), None);
+    }
+
+    #[test]
+    fn only_a_traced_run_flips_hair() {
+        let mut app = App::new();
+        app.init_resource::<Assets<NifMaterial>>().init_resource::<BlendedCutouts>().add_message::<AssetEvent<NifMaterial>>().add_systems(PostUpdate, apply_blended_cutouts);
+        let (hair, corn) = {
+            let mut all = app.world_mut().resource_mut::<Assets<NifMaterial>>();
+            let mut add = |f: &dyn Fn(&mut NifSurface)| {
+                let mut m = nif_material(StandardMaterial { alpha_mode: AlphaMode::Blend, ..default() });
+                f(&mut m.extension);
+                all.add(m)
+            };
+            (add(&|x| x.hair = true), add(&|x| x.blended_cutout = Some(0.5)))
+        };
+        let modes = |app: &mut App, upscaler: bool, traced: Option<bool>| {
+            app.world_mut().insert_resource(BlendedCutouts(upscaler));
+            if let Some(on) = traced {
+                app.world_mut().insert_resource(TracedCutouts(on));
+            }
+            app.update();
+            let all = app.world().resource::<Assets<NifMaterial>>();
+            [&hair, &corn].map(|h| all.get(h).unwrap().base.alpha_mode)
+        };
+        let (blend, mask) = (AlphaMode::Blend, AlphaMode::Mask(0.5));
+        assert_eq!(modes(&mut app, false, None), [blend, blend]);
+        assert_eq!(modes(&mut app, true, None), [blend, mask], "a temporal upscaler takes the corn alone");
+        assert_eq!(modes(&mut app, false, Some(true)), [mask, mask]);
+        assert_eq!([&hair, &corn].map(|h| app.world().resource::<Assets<NifMaterial>>().get(h).unwrap().extension.dithered), [true, false], "soft tips, hard leaves");
+        assert_eq!(modes(&mut app, true, Some(true)), [mask, mask]);
+        assert_eq!(modes(&mut app, true, Some(false)), [blend, mask], "path tracing refused");
+        assert!(!app.world().resource::<Assets<NifMaterial>>().get(&hair).unwrap().extension.dithered);
+        assert_eq!(modes(&mut app, false, Some(false)), [blend, blend]);
+        // Switched off and on again in the running game: what came in between is taken too.
+        assert_eq!(modes(&mut app, false, Some(true)), [mask, mask]);
+        assert_eq!(modes(&mut app, false, Some(false)), [blend, blend]);
+        let late = app.world_mut().resource_mut::<Assets<NifMaterial>>().add({
+            let mut m = nif_material(StandardMaterial { alpha_mode: AlphaMode::Blend, ..default() });
+            m.extension.hair = true;
+            m
+        });
+        app.update();
+        modes(&mut app, false, Some(true));
+        let m = app.world().resource::<Assets<NifMaterial>>().get(&late).unwrap();
+        assert_eq!((m.base.alpha_mode, m.extension.dithered), (mask, true));
+    }
+
+    #[test]
+    fn a_faded_copy_of_dithered_hair_is_a_plain_blend() {
+        assert!(dithers(true, MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS));
+        assert!(!dithers(true, MeshPipelineKey::BLEND_ALPHA));
+        assert!(!dithers(false, MeshPipelineKey::MAY_DISCARD));
+    }
+
+    #[test]
     fn sort_first_bias() {
         // Terrain layers: drawn before a blended mesh thousands of units farther away
         // (Bevy sorts by distance + bias, ascending), in rank order among themselves, and
@@ -2802,7 +2937,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // alpha cut are uniforms.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, dithered: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -2812,19 +2947,19 @@ mod tests {
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, surface.emissive_rule);
         assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey::from(&NifSurface::default()));
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, dithered: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, dithered: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, dithered: false, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, dithered: false, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, dithered: false, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         // A FaceGen offset selects the tinting shader and also enables the skin key bit.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, dithered: false, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         assert!(NifSurfaceKey::from(&NifSurface { lod_terrain: true, ..default() }).lod_terrain);
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);

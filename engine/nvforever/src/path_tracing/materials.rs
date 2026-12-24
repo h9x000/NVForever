@@ -379,7 +379,7 @@ fn prepare(mut table: ResMut<MaterialTable>, images: Res<RenderAssets<GpuImage>>
 }
 
 pub(super) fn build(app: &mut App) {
-    app.init_resource::<stands::LampStands>().add_systems(Last, stands::judge.run_if(super::on));
+    app.init_resource::<stands::LampStands>().add_systems(Last, stands::judge.run_if(super::kept));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<MaterialTable>()
@@ -400,7 +400,7 @@ pub(super) fn build(app: &mut App) {
                 ),
                 (extract_emissive_scale, extract_stands),
             )
-                .run_if(super::on),
+                .run_if(super::kept),
         )
         .add_systems(Render, prepare.run_if(super::on).in_set(RenderSystems::PrepareResources).in_set(TablesReady));
 }

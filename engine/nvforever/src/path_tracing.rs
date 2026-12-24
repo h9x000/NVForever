@@ -90,6 +90,13 @@ pub(crate) fn on() -> bool {
     state() == ASKED
 }
 
+/// Whether the traced scene is kept up to date with what loads: whenever path tracing acts, and also
+/// while it is only switched off for now, or what came in meanwhile would be missing afterwards. What
+/// listens for new meshes and materials goes by it, the work of a frame by [`on`].
+pub(crate) fn kept() -> bool {
+    on()
+}
+
 /// The device cannot (scene.rs, once, as the renderer is made): the raster lighting comes back.
 pub(crate) fn refuse() {
     let _ = STATE.compare_exchange(ASKED, REFUSED, Ordering::Relaxed, Ordering::Relaxed);

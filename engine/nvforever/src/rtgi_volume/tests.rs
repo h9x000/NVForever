@@ -407,6 +407,7 @@ fn which_surfaces_read() {
             lod_terrain: false,
             decal: on(6),
             hard_edges: on(7),
+            dithered: false,
             shade_light: on(8),
             facegen: on(9),
             anti_tiling: on(10),

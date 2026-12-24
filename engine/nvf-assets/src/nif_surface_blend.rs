@@ -546,6 +546,8 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             decal: s.decal,
             refract: s.refract,
             hard_edges: s.hard_edges,
+            // Hair alone is, and it does not blend into the ground.
+            dithered: false,
             shade_light: s.shade_light,
             // No FaceGen: slot 53 holds the height atlas (module notes).
             facegen: false,

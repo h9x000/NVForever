@@ -31,6 +31,7 @@ mod view;
 use super::clouds::CloudTable;
 use super::lights::LightTable;
 use super::materials::MaterialTable;
+use nvf_assets::nif_material::TracedCutouts;
 
 /// Render world: contract.wgsl's groups 1 and 2, complete, with this frame's top level structure.
 /// Absent until the scene can be traced; the tracer then leaves the picture as it is.
@@ -76,8 +77,15 @@ pub(super) fn build(app: &mut App) {
             .add_systems(ExtractSchedule, stats::census.after(SceneSystems::Extract).run_if(resource_exists::<stats::Stats>))
             .add_systems(Core3d, record.in_set(super::PtPass::Build).run_if(resource_exists::<structures::Scene>));
     }
-    app.add_systems(Last, widen.run_if(super::on));
+    // Drawn as the rays meet them; a refused device gets its blends back.
+    app.init_resource::<TracedCutouts>()
+        .add_systems(Update, traced_cutouts)
+        .add_systems(Last, widen.run_if(super::kept));
     view::build(app);
+}
+
+fn traced_cutouts(mut cutouts: ResMut<TracedCutouts>) {
+    cutouts.set_if_neq(TracedCutouts(super::on()));
 }
 
 /// Main world, ahead of the extraction: a mesh of 16-bit indices takes 32-bit ones, the only ones the
