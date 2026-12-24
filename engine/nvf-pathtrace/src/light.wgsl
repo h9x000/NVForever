@@ -1,0 +1,49 @@
+// The lamps' falloff and what a ray that leaves the scene sees (contract.wgsl "THE SCENE'S
+// LIBRARY"). The CPU side (nvforever path_tracing/lights.rs) has already put the lamps' colours in
+// post-exposure linear light: PtLamp::light = pi lin(colour x fade) 1.10.
+
+// The Physical raster falloff at a squared distance (nvforever lights/display_shader.rs
+// `PHYSICAL_ATTENUATION`, term by term; a test holds the two together): 1 by the lamp's
+// share of `range`, exactly 0 at it. Not an inverse square.
+fn pt_lamp_falloff(distance_square: f32, range: f32) -> f32 {
+    let u = distance_square / max(range * range, 1e-6);
+    let w = saturate(1.0 - u * u);
+    return (w * w) * (0.22 / (u + 0.09));
+}
+
+// A spot light's cone (bevy_pbr pbr_lighting.wesl `spot_light`): linear in the cosine between the two
+// angles, squared. `to_lamp` is a unit vector.
+fn pt_lamp_cone(lamp: PtLamp, to_lamp: vec3<f32>) -> f32 {
+    if lamp.cos_outer < -1.5 {
+        return 1.0;
+    }
+    let scale = 1.0 / max(lamp.cos_inner - lamp.cos_outer, 1e-4);
+    let a = saturate((dot(-lamp.direction, to_lamp) - lamp.cos_outer) * scale);
+    return a * a;
+}
+
+// Irradiance on a surface at `at` that faces the lamp, unshadowed.
+fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
+    let to = lamp.position - at;
+    let d2 = dot(to, to);
+    if d2 >= lamp.range * lamp.range {
+        return vec3<f32>(0.0);
+    }
+    return lamp.light * pt_lamp_falloff(d2, lamp.range) * pt_lamp_cone(lamp, to * inverseSqrt(max(d2, 1e-6)));
+}
+
+// The interiors' ambient toward `dir`: the raster's indoor cube is ambient x (0.68 + 0.38 t), t the
+// smooth step of the height (nvforever physical_ibl.rs `eval_sky_with_boost`), and
+// pt_info.ambient is its mean over the sphere, x 0.87.
+fn pt_ambient(dir: vec3<f32>) -> vec3<f32> {
+    return pt_info.ambient * ((0.68 + 0.38 * smoothstep(-1.0, 1.0, dir.y)) / 0.87);
+}
+
+// The sky without its disc and without clouds (that cube's z is turned, physical_ibl.rs
+// `cube_to_world`), or the interiors' ambient.
+fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
+    if (pt_info.flags & PT_INFO_SKY) == 0u {
+        return pt_ambient(dir);
+    }
+    return textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
+}
