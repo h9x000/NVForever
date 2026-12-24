@@ -343,6 +343,8 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s:
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
 fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
 fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> { return vec3(0.0); }
+fn pt_position(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
+fn pt_normal(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
 fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }

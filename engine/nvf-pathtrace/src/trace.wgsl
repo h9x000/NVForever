@@ -46,9 +46,13 @@ struct PtVertex {
     bsdf: PtBsdf,
     diffuse_color: vec3<f32>,
     skip: u32,                 // instance masks its rays pass
+    raise: vec3<f32>,          // skin: from the flat triangle to the round face it stands for (scatter.wgsl)
 }
 
 fn pt_start(v: PtVertex, dir: vec3<f32>) -> vec3<f32> {
+    if v.bsdf.round && dot(v.bsdf.n, dir) > 0.0 {
+        return v.position + v.raise + v.bsdf.ng * v.lift;
+    }
     return v.position + v.bsdf.ng * select(-v.lift, v.lift, dot(v.bsdf.ng, dir) >= 0.0);
 }
 
@@ -323,6 +327,12 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var under = PtScattered(v, vec3(1.0));
     if scatters {
         under = pt_scatter(v, scale, p.kind == PT_KIND_FIRST_PERSON);
+        // A few millimetres off, most often on the same triangle.
+        v.raise = under.v.raise;
+        v.bsdf.round = under.v.bsdf.round;
+    } else if p.skin && p.kind != PT_KIND_FIRST_PERSON {
+        v = pt_skin_rounded(v);
+        under.v = v;
     }
     var direct = pt_direct(under.v, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 2u);
     if scatters {
@@ -424,6 +434,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         v.position = s.position;
         v.lift = pt_lift(s.position, width);
         v.skip = 0u;
+        v.raise = vec3(0.0);
         v.diffuse_color = min(s.base * select(1.0, pt_frame.bounce_gain, pt_frame.bounce_gain > 0.0), max(s.base, vec3(0.9))) * (1.0 - s.metallic);
         v.bsdf = pt_bsdf(s.ns, s.ng, -next.dir, s.base, s.metallic, rough, s.reflectance, s.transmission);
         let last = bounce + 1u == pt_frame.bounces;

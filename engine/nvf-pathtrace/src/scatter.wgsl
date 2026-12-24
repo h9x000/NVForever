@@ -101,8 +101,61 @@ fn pt_scatter(v: PtVertex, scale: f32, drawn_apart: bool) -> PtScattered {
     let s = pt_surface(hit, dir, scale);
     let away = select(-1.0, 1.0, hit.front);
     out.v.position = s.position;
+    out.v.raise = pt_skin_raise(hit, s.position, s.ng * away);
+    out.v.bsdf.round = true;
     out.v.bsdf.ng = s.ng * away;
     out.v.bsdf.n = select(s.ns, -s.ns, dot(s.ns, out.v.bsdf.ng) < 0.0);
+    return out;
+}
+
+// A face is a few hundred flat triangles shaded as a round one: where the light grazes it, a ray from
+// the flat triangle meets its neighbours, and whole triangles turn dark. Its start is raised to the round
+// surface the normals describe, J. Hanika, "Hacking the Shadow Terminator" (Ray Tracing Gems II, ch. 4,
+// 2021) [documented]: onto each corner's tangent plane where the point lies under it, weighed as the
+// corners are. A hollow stays as it is.
+fn pt_skin_raise(hit: PtHit, at: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
+    let g = pt_instances[hit.instance].geometry;
+    let tri = pt_triangle(g, hit.primitive);
+    let w = vec3<f32>(1.0 - hit.bary.x - hit.bary.y, hit.bary);
+    var raise = vec3(0.0);
+    for (var k = 0u; k < 3u; k++) {
+        let corner = hit.object_to_world * vec4<f32>(pt_position(g, tri[k]), 1.0);
+        let raw = pt_normal(g, tri[k]) * mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
+        let long = length(raw);
+        if long > 1e-10 {
+            let n = raw / select(long, -long, dot(raw, ng) < 0.0);
+            raise += w[k] * max(-dot(at - corner, n), 0.0) * n;
+        }
+    }
+    return raise;
+}
+
+// How far round the picture's surface its triangle is looked for, in game units: past what the two
+// differ by, short of an ear's other side.
+const PT_SKIN_NEAR: f32 = 0.1;
+
+// The same for a pixel's own surface where nothing scatters: a short ray finds its triangle. None
+// there: as it is.
+fn pt_skin_rounded(v: PtVertex) -> PtVertex {
+    let high = PT_SKIN_NEAR + v.lift;
+    let from_p = v.position + v.bsdf.ng * high;
+    var hit: PtHit;
+    hit.t = -1.0;
+    var nearest = high;
+    var query: ray_query;
+    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, PT_MASK_ALL & ~v.skip, 0.0, 2.0 * high, from_p, -v.bsdf.ng));
+    while rayQueryProceed(&query) {
+        let seen = rayQueryGetCandidateIntersection(&query);
+        if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (pt_instances[seen.instance_custom_data].flags & PT_FLAG_SKIN) != 0u && abs(seen.t - high) < nearest {
+            nearest = abs(seen.t - high);
+            hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, true, seen.object_to_world, seen.world_to_object);
+        }
+    }
+    var out = v;
+    if hit.t >= 0.0 {
+        out.raise = pt_skin_raise(hit, from_p - v.bsdf.ng * hit.t, v.bsdf.ng);
+        out.bsdf.round = true;
+    }
     return out;
 }
 
