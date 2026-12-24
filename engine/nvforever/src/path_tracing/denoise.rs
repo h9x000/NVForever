@@ -72,7 +72,7 @@ fn composite(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures, &ViewTarget)>,
     frame: Option<Res<Frame>>,
     kernels: Res<Kernels>,
-    work: Res<Work>,
+    (work, air): (Res<Work>, Res<super::fog::AirWork>),
     device: Res<RenderDevice>,
     mut said: Local<bool>,
     mut ctx: RenderContext,
@@ -100,7 +100,7 @@ fn composite(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_composite");
-    kernel.record(device.wgpu_device(), ctx.command_encoder(), &frame.uniform, &surfaces, light, target.main_texture_view(), frame.size.to_array(), frame.shown);
+    kernel.record(device.wgpu_device(), ctx.command_encoder(), &frame.uniform, &surfaces, light, air.air(frame.number), target.main_texture_view(), frame.size.to_array(), frame.shown);
     span.end(ctx.command_encoder());
 }
 

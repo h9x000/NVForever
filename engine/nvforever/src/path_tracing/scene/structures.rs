@@ -16,7 +16,7 @@
 use super::gather::{Form, Shape, Shapes};
 use super::judge::{self, Waiting};
 use super::tables::{Ranges, Rows, Slabs, Source, Table};
-use super::{LightTable, MaterialTable, SceneBindings};
+use super::{CloudTable, LightTable, MaterialTable, SceneBindings};
 use bevy::math::{Affine3A, Vec3A};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::asset::UntypedAssetId;
@@ -206,6 +206,7 @@ struct Bound {
     tlas: u32,
     buffers: [wgpu::Buffer; 6],
     sky: (wgpu::TextureView, wgpu::Sampler),
+    cloud: (wgpu::Buffer, wgpu::TextureView, wgpu::Sampler),
 }
 
 #[derive(PartialEq, Default)]
@@ -225,6 +226,7 @@ pub(super) struct Given<'a> {
     pub(super) allocator: &'a MeshAllocator,
     pub(super) materials: &'a MaterialTable,
     pub(super) lights: &'a LightTable,
+    pub(super) clouds: &'a CloudTable,
     pub(super) buffers: &'a RenderAssets<GpuShaderBuffer>,
     pub(super) images: &'a RenderAssets<GpuImage>,
     /// The picture's own time (Bevy's `Globals::time`).
@@ -919,10 +921,12 @@ impl Scene {
         let (materials, lights) = (given.materials, given.lights);
         // Written ahead of this (`TablesReady`), whole from their first frame on.
         let (sky, sampler) = lights.sky()?;
+        let (cloud, cloud_map, cloud_sampler) = given.clouds.bound()?;
         let bound = Bound {
             tlas: self.tlas_made,
             buffers: [lights.info()?, &self.instances.buffer, &self.geometries.buffer, materials.buffer()?, lights.lamps()?, materials.extra()?].map(Clone::clone),
             sky: ((*sky).clone(), (*sampler).clone()),
+            cloud: ((*cloud).clone(), (*cloud_map).clone(), (*cloud_sampler).clone()),
         };
         let or_empty = |slabs: &Slabs| slabs.buffers().map(|b| b.unwrap_or(&self.empty).clone()).collect::<Vec<_>>();
         let mut arrays = BoundArrays {
@@ -955,6 +959,9 @@ impl Scene {
                 entry(6, extra.as_entire_binding()),
                 entry(7, wgpu::BindingResource::TextureView(&bound.sky.0)),
                 entry(8, wgpu::BindingResource::Sampler(&bound.sky.1)),
+                entry(9, bound.cloud.0.as_entire_binding()),
+                entry(10, wgpu::BindingResource::TextureView(&bound.cloud.1)),
+                entry(11, wgpu::BindingResource::Sampler(&bound.cloud.2)),
             ],
         });
         let vertices: Vec<_> = arrays.vertices.iter().map(wgpu::Buffer::as_entire_buffer_binding).collect();

@@ -2,7 +2,7 @@
 
 use nvf_pathtrace::SceneLayouts;
 use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
-use nvf_pathtrace::layout::{self, Geometry, Info, Instance, Lamp, Material, bytes};
+use nvf_pathtrace::layout::{self, Cloud, Geometry, Info, Instance, Lamp, Material, bytes};
 
 pub type V3 = [f32; 3];
 
@@ -192,6 +192,10 @@ impl Scene {
         entries.extend(tables.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() }));
         entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&sky) });
         entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&sampler) });
+        let cloud = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("cloud"), contents: &bytes(&Cloud::default().words()), usage: wgpu::BufferUsages::UNIFORM });
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: cloud.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&white) });
+        entries.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&sampler) });
         let scene = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("check_scene"), layout: &layouts.scene, entries: &entries });
         let arrays = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("check_arrays"),

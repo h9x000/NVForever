@@ -46,6 +46,7 @@ struct PtInfo {
     sky_scale: f32,                  // on the sky cube's texels
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
+const PT_LAMP_QUICK: u32 = 2u;       // it flickers, moves or has just been lit: what is averaged over frames hurries
 const PT_INFO_SKY: u32 = 1u;         // a ray that misses sees the sky cube (exteriors), else `ambient`
 
 // `flags`: its material's (PT_FLAG_*), here so that a ray's candidates need no material row. `tag`:
@@ -92,6 +93,12 @@ struct PtLamp {
     cos_inner: f32, flags: u32, id: u32, spare: u32,
 }
 
+// The clouds' shade (sun_visibility_lookup.wesl `nvf_cloud_image_transmittance`), scene space.
+struct PtCloud {
+    uv: vec4<f32>,                        // a point's xz to the map's uv: scale xy, offset zw
+    plane: vec4<f32>,                     // the clouds' height; how much they shade (0: none); the sine
+}                                         // of the sun's height their shade begins at, and is whole at
+
 struct PtFrame {
     world_from_clip: mat4x4<f32>,         // jittered, scene space (relative to pt_info.origin)
     clip_from_world: mat4x4<f32>,         // unjittered
@@ -116,6 +123,9 @@ const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clam
 @group(1) @binding(6) var<storage, read> pt_extra: array<u32>;
 @group(1) @binding(7) var pt_sky: texture_cube<f32>;
 @group(1) @binding(8) var pt_sky_sampler: sampler;
+@group(1) @binding(9) var<uniform> pt_cloud: PtCloud;
+@group(1) @binding(10) var pt_cloud_map: texture_2d<f32>;       // r: the share of light let through
+@group(1) @binding(11) var pt_cloud_sampler: sampler;           // repeats
 
 // Group 2, binding arrays alone.
 struct PtWords { words: array<u32> }
@@ -139,4 +149,6 @@ struct PtWords { words: array<u32> }
 //     fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool
 //   light.wgsl
 //     fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32>   // irradiance facing it, unshadowed
+//     fn pt_sun_light(at: vec3<f32>) -> vec3<f32>                  // `pt_info.sun_light` less the clouds'
+//                                                                  // shade; the scene's is not in it
 //     fn pt_miss(dir: vec3<f32>) -> vec3<f32>                      // sky or interior ambient

@@ -4655,7 +4655,6 @@ pub fn update_sky(
         if !changed {
             return;
         }
-        let c = |v: [u8; 3]| to_color(v.map(fnv_world::sky::srgb_to_linear));
         if let Ok((_, _, mut t)) = dome.single_mut() {
             t.scale = Vec3::ZERO;
         }
