@@ -203,6 +203,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { kind: MATERIAL_TERRAIN, extra: block, ..plain },
         // 7: a two-channel normal map with y flipped; the mesh's tangent is left-handed.
         Material { normal_tex: 5, flags: FLAG_FLIP_NORMAL_Y, ..plain },
+        // 8: the same surface as 2, but its shape has no highlight: no mask is read.
+        Material { normal_tex: 1, flags: FLAG_DULL, roughness: 0.86, reflectance: 0.32, ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -236,7 +238,13 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let mask = 51.0f32 / 255.0;
     let t = ((mask - 0.10) / 0.75).clamp(0.0, 1.0);
     let s = t * t * (3.0 - 2.0 * t);
-    near([c.out[1][3], c.out[2][3], 0.0], [0.94 + (0.4 - 0.94) * s, 0.5 * mask * 0.5, 0.0], "the mask's roughness and reflectance");
+    let (roughness, reflectance) = (0.94 + (0.4 - 0.94) * s, 0.5 * mask * 0.5);
+    // `pt_m_gloss`.
+    let t = ((reflectance - 0.02) / 0.30).clamp(0.0, 1.0);
+    let m = t * t * (3.0 - 2.0 * t);
+    near([c.out[1][3], c.out[2][3], 0.0], [roughness + (roughness.min(0.5) - roughness) * 0.6 * m, reflectance + (0.5 - reflectance) * m, 0.0], "the mask's roughness and reflectance");
+    near([cases[8].out[1][3], cases[8].out[2][3], 0.0], [0.86, 0.32, 0.0], "a shape without a highlight stays without one");
+    near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
     near(rgb(cases[3].out[3]), times([2.0, 2.0 * 128.0 / 255.0, 0.0], tint), "emission");
     near(rgb(cases[4].out[3]), times([0.5, 1.0, 0.25], tint), "an unlit colour");

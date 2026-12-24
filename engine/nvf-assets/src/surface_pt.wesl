@@ -72,9 +72,10 @@ fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
 // The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
 // nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
 // floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
-// Material sets of their own (F0 0.04 and up) and metals are left as they are.
-fn nvf_pt_gloss(roughness: f32, reflectance: f32, metallic: f32) -> vec2<f32> {
-    let m = smoothstep(0.02, 0.32, reflectance) * f32(metallic < 0.01 && reflectance < 0.45);
+// Only for the surfaces nif_material.wesl calls it for: the landscape, cloth, leaves, material sets of
+// their own and shapes without a highlight are left as they are (as material.wgsl `pt_m_gloss`).
+fn nvf_pt_gloss(roughness: f32, reflectance: f32) -> vec2<f32> {
+    let m = smoothstep(0.02, 0.32, reflectance);
     return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
 }
 
@@ -93,13 +94,12 @@ fn nvf_pt_surface(in: PbrInput, face: vec3<f32>, kind: u32, transmission: f32, k
         roughness = mix(roughness, saturate(in.material.clearcoat_perceptual_roughness), coat);
         f0 = max(f0, 0.04 * in.material.clearcoat);
     }
-    let gloss = nvf_pt_gloss(roughness, sqrt(saturate(f0 / 0.16)), in.material.metallic);
     let white = main_pass_post_lighting_processing(in, vec4(1.0)).rgb;
     let black = main_pass_post_lighting_processing(in, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
     let fog = dot(nvf_surface_fog_share(white, black), vec3(1.0 / 3.0));
     var out: NvfPtSurface;
-    out.s0 = vec4(nvf_surface_encode_normal(n), gloss.x, 0.0);
-    out.s1 = vec4(gloss.y * kept, fog, saturate(transmission), f32(min(kind, 3u)) / 3.0);
+    out.s0 = vec4(nvf_surface_encode_normal(n), roughness, 0.0);
+    out.s1 = vec4(sqrt(saturate(f0 / 0.16)) * kept, fog, saturate(transmission), f32(min(kind, 3u)) / 3.0);
     out.s2 = vec4(saturate(in.material.base_color.rgb) * kept, saturate(in.material.metallic));
     out.s3 = vec4(nvf_surface_encode_normal(face), 0.0, 0.0);
     return out;
