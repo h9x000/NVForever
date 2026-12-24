@@ -14,9 +14,8 @@ use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_P
 /// share; the leaf cards, the distant trees and the placed plants alike].
 pub(crate) const LEAF_TRANSMISSION: f32 = 0.35;
 
-/// The least alpha of blended hair that a ray meets [design]: its cards are drawn blended with depth,
-/// so a ray, which cannot blend, takes the strands' solid part.
-const HAIR_CUT: f32 = 0.5;
+/// The least alpha of blended hair that a ray meets [design], and that is drawn while paths are traced.
+const HAIR_CUT: f32 = nvf_assets::nif_material::TRACED_CUT;
 
 /// What a texture that is not there reads as (slots.rs `STAND_INS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
