@@ -1,6 +1,7 @@
 //! The path tracer's GPU side (docs/design/path-tracing.md) [design]: the layouts shared by its
 //! parts ([`layout`], `contract.wgsl`), the bind groups of the scene ([`SceneLayouts`]), the
-//! integrator ([`trace`]), the denoiser and the composite ([`denoise`]). nvforever's
+//! integrator ([`trace`]), the denoiser and the composite ([`denoise`]), and what DLSS Ray
+//! Reconstruction is given in the denoiser's place ([`guides`]). nvforever's
 //! `path_tracing` keeps the scene and records these passes; `examples/pt-check` runs them on
 //! scenes made in code, with no game and no Bevy.
 //!
@@ -10,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod denoise;
+pub mod guides;
 pub mod layout;
 pub mod trace;
 
