@@ -459,6 +459,23 @@ fn clear_of_glow(plain: &Picture) -> Picture {
     Picture { size: plain.size, texels: texels.collect() }
 }
 
+/// How blotchy `p` is: the root mean square and the largest of its blocks' (16 pixels) difference from
+/// `plain`, over the picture's mean. Blocks `plain` has a hole in are left out.
+fn blotches(p: &Picture, plain: &Picture) -> (f64, f64) {
+    let [w, h] = plain.size.map(|v| v as usize);
+    let level = |t: &[f32; 4]| f64::from(t[0] + t[1] + t[2]) / 3.0;
+    let mut off = Vec::new();
+    for (by, bx) in (0..h / 16).flat_map(|y| (0..w / 16).map(move |x| (y, x))) {
+        let cells: Vec<usize> = (0..256).map(|i| (by * 16 + i / 16) * w + bx * 16 + i % 16).collect();
+        if cells.iter().all(|c| plain.texels[*c][3] > 0.0) {
+            off.push(cells.iter().map(|c| level(&p.texels[*c]) - level(&plain.texels[*c])).sum::<f64>() / 256.0);
+        }
+    }
+    let mean = plain.mean(|_, _| true);
+    let square = off.iter().map(|d| d * d).sum::<f64>() / off.len() as f64;
+    (square.sqrt() / mean, off.iter().fold(0.0, |m: f64, d| m.max(d.abs())) / mean)
+}
+
 /// The light in the air against the plain one: still, walking, and once its lamp is out.
 fn air(rig: &Rig, checks: &mut Checks) {
     let camera = Camera { eye: [0.0, 130.0, 380.0], to: [0.0, 140.0, -100.0], fov: 1.2 };
@@ -527,6 +544,17 @@ fn air(rig: &Rig, checks: &mut Checks) {
     let still = run.picture(&run.main);
     still.write("air-neon.ppm");
     plain.write("air-neon-plain.ppm");
+    // How uneven it is ten frames after a reset and later, and what it was when a ray had to find the
+    // tubes by chance.
+    for (name, list, frames, most) in [("3 frames after a reset", true, 3, f64::MAX), ("10 frames after a reset", true, 10, 0.15), ("settled", true, 64, 0.15), ("settled, the tubes not listed", false, 64, f64::MAX)] {
+        scene.list = list;
+        run.restart();
+        for i in 0..frames {
+            run.frame(&mut scene, NEON, halton(i), way, Light::Raw);
+        }
+        let (usual, largest) = blotches(&masked(&run.picture(&run.main), &plain), &plain);
+        checks.say(usual < most, format!("air, neon, {name}: blotches of {:.1} % of the light, the largest {:.0} %", usual * 100.0, largest * 100.0));
+    }
     checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
