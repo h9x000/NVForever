@@ -120,7 +120,7 @@ pub(crate) struct PhysicalIblState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum IblParams {
+pub(crate) enum IblParams {
     Outdoors {
         zenith: Vec3,
         mid: Vec3,
@@ -205,7 +205,7 @@ struct CompiledEnvironment {
 }
 
 const OUTDOOR_IBL_SCALE: f32 = 0.62;
-const INDOOR_IBL_SCALE: f32 = 0.45;
+pub(crate) const INDOOR_IBL_SCALE: f32 = 0.45;
 
 /// Heights of the sun (the Bevy y of the direction toward it) bounding the outdoor cube's
 /// twilight: below `NIGHT_SUN_Y` the cube holds the night fill in full, from `DAY_FULL_SUN_Y`
@@ -918,6 +918,12 @@ struct CloudIblGpu {
     frames_since_refresh: u32,
     last_cam_xz: Vec2,
     last_amount: f32,
+}
+
+/// Path tracing's sky (path_tracing/lights.rs): the base sky cube (no disc, no clouds; its z is
+/// turned, `cube_to_world`) and its sampler, once the first sky is in it.
+pub(crate) fn traced_sky(world: &World) -> Option<(TextureView, Sampler)> {
+    world.get_resource::<CloudIblGpu>().filter(|g| g.base_ready).map(|g| (g.base_sky_cube_view.clone(), g.cube_sampler.clone()))
 }
 
 fn init_cloud_ibl_gpu(

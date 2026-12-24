@@ -1,5 +1,416 @@
-//! The lamps, the sun or moon, the sky and the interiors' ambient, as the tracer takes them.
+//! The lamps, the sun or moon, the sky and the interiors' ambient, as the tracer takes them [design]:
+//! what the raster lights of this frame are, in the units of contract.wgsl.
+//!
+//! **Lamps.** Bevy's uniform holds colour x intensity / 4 pi, the raster shader takes it times
+//! exposure / pi for a display value and makes that linear, colour and brightness together
+//! (display_shader.rs `nvf_light_colour`, `nvf_srgb_to_linear_hdr`), times 1.10. A Lambert surface
+//! then shows albedo x that x the falloff, so the irradiance on it is pi times as much
+//! ([`lamp_light`]). A flickering lamp is as bright as it is now.
+//!
+//! **The sun or moon, an interior's directional.** Its colour is linear already under Physical
+//! lighting (sky.rs `aim_sun`): the irradiance is colour x illuminance x exposure.
+//!
+//! **Outdoors** a ray that leaves sees the base sky cube, at the share the raster's diffuse cube
+//! takes of it ([`SKY_SHARE`]) and the visual preset's scale. **Indoors** it takes the ambient the
+//! raster's indoor cube holds.
 
+use super::materials::{MaterialTable, TablesReady};
+use super::scene::SceneOrigin;
+use crate::flashlight::PlayerFlashlight;
+use crate::light_shadows::{ShadowSource, SourceKind};
+use crate::physical_ibl::{IblParams, INDOOR_IBL_SCALE};
+use crate::player_body::ArmsShade;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::Exposure;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::render::render_resource::{
+    Buffer, BufferDescriptor, BufferUsages, Extent3d, Sampler, SamplerDescriptor, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+};
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
+use nvf_pathtrace::surface::INFO_SUN_UNSHADOWED;
+use std::f32::consts::PI;
 
-pub(super) fn build(_app: &mut App) {}
+/// The most lamps the tables hold: the nearest and brightest at the eye.
+pub(crate) const MOST_LAMPS: usize = 512;
+
+/// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
+const SKY_SHARE: f32 = 0.85;
+
+/// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
+const AMBIENT_MEAN: f32 = 0.87;
+
+/// The half angle of the sun's and the moon's disc in degrees [design: about twice the real one, for
+/// a desert sky's haze; the raster's soft shadows (sky.rs `physical_sun_pcss_size`) spread by 1.0 to
+/// 1.8], and of an interior's directional light, which stands for no disc.
+const DISC: f32 = 0.5;
+const INDOOR_DISC: f32 = 2.0;
+
+/// The size of the lamps' sources in game units [design: a bulb or a flame of about 6 cm, a
+/// flashlight's glass, a fireball of about 35 cm]: how soft their shadows are.
+const LAMP_RADIUS: f32 = 4.0;
+const FLASHLIGHT_RADIUS: f32 = 2.0;
+const EXPLOSION_RADIUS: f32 = 24.0;
+
+/// `PtLamp::cos_outer` of a light without a cone.
+const POINT: f32 = -2.0;
+
+/// The raster's display values as linear light, a colour brighter than 1 by its brightest channel
+/// (display_shader.rs `nvf_srgb_to_linear_hdr`).
+fn linear_hdr(c: [f32; 3]) -> [f32; 3] {
+    let c = c.map(|v| v.max(0.0));
+    let most = c[0].max(c[1]).max(c[2]).max(1.0);
+    c.map(|v| {
+        let x = v / most;
+        (if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) * most
+    })
+}
+
+/// `PtLamp::light` of a Bevy lamp: the irradiance it would give a facing surface at a falloff of 1.
+fn lamp_light(color: LinearRgba, intensity: f32, exposure: f32) -> [f32; 3] {
+    let display = intensity * exposure / (4.0 * PI * PI);
+    linear_hdr([color.red * display, color.green * display, color.blue * display]).map(|v| v * 1.10 * PI)
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// The lamps the tables take: the [`MOST_LAMPS`] that would be brightest at `eye` were their light
+/// not cut at their range, in the order of their ids.
+fn chosen(mut lamps: Vec<Lamp>, eye: Vec3) -> Vec<Lamp> {
+    if lamps.len() > MOST_LAMPS {
+        let score = |l: &Lamp| {
+            let u = Vec3::from(l.position).distance_squared(eye) / (l.range * l.range).max(1e-6);
+            luma(l.light) * 0.22 / (u + 0.09)
+        };
+        lamps.sort_by(|a, b| score(b).total_cmp(&score(a)).then(a.id.cmp(&b.id)));
+        lamps.truncate(MOST_LAMPS);
+    }
+    lamps.sort_by_key(|l| l.id);
+    lamps
+}
+
+/// The light of the frame in world space, as extracted.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+struct Seen {
+    lamps: Vec<Lamp>,
+    /// Lamps that shone before [`MOST_LAMPS`].
+    shining: usize,
+    info: Info,
+}
+
+type LampParts<'a> = (
+    Entity,
+    &'a GlobalTransform,
+    &'a InheritedVisibility,
+    Option<&'a PointLight>,
+    Option<&'a SpotLight>,
+    Option<&'a RenderLayers>,
+    Option<&'a ShadowSource>,
+    Has<PlayerFlashlight>,
+);
+type AnyLamp = Or<(With<PointLight>, With<SpotLight>)>;
+type SunParts<'a> = (&'a DirectionalLight, &'a GlobalTransform, &'a InheritedVisibility, Option<&'a RenderLayers>);
+
+#[derive(SystemParam)]
+struct Lights<'w, 's> {
+    camera: Query<'w, 's, (&'static GlobalTransform, Option<&'static Exposure>, Option<&'static RenderLayers>), crate::fly::WorldCamera>,
+    lamps: Query<'w, 's, LampParts<'static>, AnyLamp>,
+    suns: Query<'w, 's, SunParts<'static>, Without<ArmsShade>>,
+    sky: Option<Res<'w, crate::sky::SkyState>>,
+    emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
+    preset: Option<Res<'w, crate::environment_light::SkyLight>>,
+}
+
+impl Lights<'_, '_> {
+    fn seen(&self) -> Option<Seen> {
+        let (eye, exposure, layers) = self.camera.single().ok()?;
+        let exposure = exposure.copied().unwrap_or_default().exposure();
+        // The world's lights alone: a terminal's, a menu's or the Pip-Boy's private ones are on layers
+        // the world camera does not draw.
+        let (world, camera) = (RenderLayers::layer(0), layers.cloned().unwrap_or_default());
+        let shines = |shown: &InheritedVisibility, layers: Option<&RenderLayers>| shown.get() && layers.unwrap_or(&world).intersects(&camera);
+
+        let mut lamps = Vec::new();
+        for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
+            if !shines(shown, layers) {
+                continue;
+            }
+            let (color, intensity, range) = match (point, spot) {
+                (Some(p), _) => (p.color, p.intensity, p.range),
+                (None, Some(s)) => (s.color, s.intensity, s.range),
+                (None, None) => continue,
+            };
+            let light = lamp_light(color.to_linear(), intensity, exposure);
+            let position = at.translation();
+            if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let radius = match source.map(|s| s.0) {
+                Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
+                _ if flashlight => FLASHLIGHT_RADIUS,
+                _ => LAMP_RADIUS,
+            };
+            let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
+                Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
+                None => (Vec3::NEG_Y, 1.0, POINT),
+            };
+            lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags: 0, id: entity.index_u32() });
+        }
+
+        let mut info = Info::default();
+        let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
+        // One directional light: the brightest, where a frame has the old place's and the new's.
+        let sun = self
+            .suns
+            .iter()
+            .filter(|(_, _, shown, layers)| shines(shown, *layers))
+            .map(|(d, at, ..)| (d.color.to_linear().to_f32_array_no_alpha().map(|v| v.max(0.0) * d.illuminance * exposure), Vec3::from(at.back())))
+            .filter(|(light, to)| luma(*light) > 0.0 && light.iter().all(|v| v.is_finite()) && to.is_finite())
+            .max_by(|a, b| luma(a.0).total_cmp(&luma(b.0)));
+        if let Some((light, to)) = sun {
+            info.sun_light = light;
+            info.sun_to = to.to_array();
+            info.sun_cos = if interior { INDOOR_DISC } else { DISC }.to_radians().cos();
+        }
+        let preset = self.preset.as_ref().map_or(1.0, |p| p.scale.clamp(0.0, crate::environment_light::UNPAIRED_IBL_SCALE_MAX));
+        if let Some(sky) = self.sky.as_deref() {
+            if interior {
+                let daylight = self.emittance.as_ref().map_or(0.0, |e| e.weather_daylight_luma);
+                if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
+                    info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset)).max(Vec3::ZERO).to_array();
+                }
+                if crate::sky::interior_sun_unshadowed(sky) {
+                    info.flags |= INFO_SUN_UNSHADOWED;
+                }
+            } else {
+                info.flags |= INFO_SKY;
+                info.sky_scale = SKY_SHARE * preset;
+            }
+        }
+        let shining = lamps.len();
+        let lamps = chosen(lamps, eye.translation());
+        Some(Seen { lamps, shining, info })
+    }
+}
+
+/// Render world: `pt_info`, `pt_lamps` and `pt_sky` (contract.wgsl group 1), written in
+/// [`TablesReady`].
+#[derive(Resource, Default)]
+pub(crate) struct LightTable {
+    made: Option<Made>,
+    /// The words the buffers hold.
+    info_words: Vec<u32>,
+    lamp_words: Vec<u32>,
+    generation: u64,
+    spent: std::time::Duration,
+}
+
+struct Made {
+    info: Buffer,
+    lamps: Buffer,
+    /// Black, until the first sky.
+    no_sky: (TextureView, Sampler),
+    sky: Option<(TextureView, Sampler)>,
+}
+
+impl LightTable {
+    pub(crate) fn info(&self) -> Option<&Buffer> {
+        self.made.as_ref().map(|m| &m.info)
+    }
+
+    pub(crate) fn lamps(&self) -> Option<&Buffer> {
+        self.made.as_ref().map(|m| &m.lamps)
+    }
+
+    pub(crate) fn sky(&self) -> Option<(TextureView, Sampler)> {
+        self.made.as_ref().map(|m| m.sky.clone().unwrap_or_else(|| m.no_sky.clone()))
+    }
+
+    /// Goes up when one of the three is another one: group 1 is made again.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// The words of `pt_info` and `pt_lamps` with positions from `origin`.
+fn words(seen: &Seen, origin: Vec3, sky_there: bool) -> (Vec<u32>, Vec<u32>) {
+    let mut info = Info { origin: origin.to_array(), lamp_count: seen.lamps.len() as u32, ..seen.info };
+    if !sky_there {
+        // The black stand-in is read until the sky's first cube.
+        info.sky_scale = 0.0;
+    }
+    let lamps = seen.lamps.iter().flat_map(|l| Lamp { position: (Vec3::from(l.position) - origin).to_array(), ..*l }.words()).collect();
+    (info.words().to_vec(), lamps)
+}
+
+fn make(device: &RenderDevice, queue: &RenderQueue) -> Made {
+    let buffer = |label, words: usize| {
+        device.create_buffer(&BufferDescriptor { label: Some(label), size: words as u64 * 4, usage: BufferUsages::STORAGE | BufferUsages::COPY_DST, mapped_at_creation: false })
+    };
+    let texture = device.create_texture_with_data(
+        queue,
+        &TextureDescriptor {
+            label: Some("pt_no_sky"),
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        Default::default(),
+        &[0; 24],
+    );
+    let view = texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    Made { info: buffer("pt_info", INFO_WORDS), lamps: buffer("pt_lamps", MOST_LAMPS * LAMP_WORDS), no_sky: (view, device.create_sampler(&SamplerDescriptor::default())), sky: None }
+}
+
+fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
+    let started = std::time::Instant::now();
+    *seen = lights.seen().unwrap_or_default();
+    table.spent = started.elapsed();
+}
+
+fn prepare(world: &mut World) {
+    let started = std::time::Instant::now();
+    let sky = crate::physical_ibl::traced_sky(world);
+    let origin = world.get_resource::<SceneOrigin>().copied().unwrap_or_default().0;
+    let (info, lamps) = words(world.resource::<Seen>(), origin, sky.is_some());
+    let (device, queue) = (world.resource::<RenderDevice>().clone(), world.resource::<RenderQueue>().clone());
+    let mut table = world.resource_mut::<LightTable>();
+    let table = &mut *table;
+    if table.made.is_none() {
+        table.generation += 1;
+    }
+    let made = table.made.get_or_insert_with(|| make(&device, &queue));
+    if made.sky.as_ref().map(|s| s.0.id()) != sky.as_ref().map(|s| s.0.id()) {
+        made.sky = sky;
+        table.generation += 1;
+    }
+    if table.info_words != info {
+        queue.write_buffer(&made.info, 0, &layout::bytes(&info));
+        table.info_words = info;
+    }
+    if table.lamp_words != lamps {
+        if !lamps.is_empty() {
+            queue.write_buffer(&made.lamps, 0, &layout::bytes(&lamps));
+        }
+        table.lamp_words = lamps;
+    }
+    table.spent += started.elapsed();
+}
+
+/// The aid's line, every [`SAID_EVERY`] frames: what the tables hold and what they cost.
+fn say(mut materials: ResMut<MaterialTable>, lights: Res<LightTable>, seen: Res<Seen>, raster: Query<(), With<bevy::pbr::ExtractedPointLight>>, mut told: Local<(u32, [std::time::Duration; 4])>) {
+    let (frames, [rows, rows_most, lamps, lamps_most]) = &mut *told;
+    let spent = std::mem::take(&mut materials.spent);
+    (*rows, *rows_most, *lamps, *lamps_most) = (*rows + spent, (*rows_most).max(spent), *lamps + lights.spent, (*lamps_most).max(lights.spent));
+    *frames += 1;
+    if *frames < SAID_EVERY {
+        return;
+    }
+    let (held, shown, waiting) = materials.counts();
+    let lamped = materials.lamped_rows();
+    let i = &seen.info;
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    info!(
+        "path tracing: tables: {held} materials ({lamped} glow for a lamp), {shown} textures ({waiting} waited for), {} lamps of {} (the raster has {} in view), sun {:?} toward {:?}, ambient {:?}, sky {} x {:.2}; CPU a frame: materials {:.3} ms (most {:.3}), lights {:.3} ms (most {:.3})",
+        seen.lamps.len(), seen.shining, raster.iter().len(), i.sun_light, i.sun_to, i.ambient, i.flags & INFO_SKY, i.sky_scale,
+        ms(*rows) / f64::from(*frames), ms(*rows_most), ms(*lamps) / f64::from(*frames), ms(*lamps_most),
+    );
+    *told = default();
+}
+
+const SAID_EVERY: u32 = 300;
+
+pub(super) fn build(app: &mut App) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+    render_app
+        .init_resource::<Seen>()
+        .init_resource::<LightTable>()
+        .add_systems(ExtractSchedule, extract.run_if(super::on))
+        .add_systems(Render, prepare.run_if(super::on).in_set(RenderSystems::PrepareResources).in_set(TablesReady));
+    if super::settings::aid_asks() {
+        render_app.add_systems(Render, say.run_if(super::on).in_set(RenderSystems::Cleanup));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lamp(id: u32, x: f32, light: f32) -> Lamp {
+        Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
+    }
+
+    #[test]
+    fn the_falloff_is_the_rasters() {
+        // Term by term, the names apart.
+        let raster = crate::lights::display_shader::PHYSICAL_ATTENUATION.replace("distanceSquare * inverseRangeSquared", "distance_square / max(range * range, 1e-6)");
+        let light = nvf_pathtrace::surface::LIGHT.replace("\r\n", "\n");
+        for line in raster.lines().map(str::trim) {
+            assert!(light.contains(line), "light.wgsl has no {line:?}");
+        }
+        assert_eq!(raster.lines().count(), 3);
+    }
+
+    #[test]
+    fn a_lamps_light_is_the_rasters() {
+        // A LIGH of colour c and fade f has colour c and lumens 4 pi^2 f light_unit (lights.rs
+        // `lumens`), the exposure x light_unit is 1: the display value is c f.
+        let e = Exposure::default().exposure();
+        let intensity = 4.0 * PI * PI * 1.0 / e;
+        let l = lamp_light(LinearRgba::rgb(1.0, 0.5, 0.0), intensity, e);
+        let half = ((0.5f32 + 0.055) / 1.055).powf(2.4);
+        for (got, want) in l.into_iter().zip([PI * 1.10, PI * 1.10 * half, 0.0]) {
+            assert!((got - want).abs() < 1e-4, "{got} {want}");
+        }
+        // Twice as bright is twice the light where the brightest channel is at 1 or more.
+        let twice = lamp_light(LinearRgba::rgb(1.0, 0.5, 0.0), 2.0 * intensity, e);
+        assert!((twice[1] - 2.0 * l[1]).abs() < 1e-4);
+        assert_eq!(linear_hdr([-1.0, 0.0, 0.04]), [0.0, 0.0, 0.04 / 12.92]);
+    }
+
+    #[test]
+    fn the_nearest_and_brightest_lamps_stay_in_the_order_of_their_ids() {
+        let few = chosen(vec![lamp(9, 1e6, 1.0), lamp(3, 0.0, 1.0)], Vec3::ZERO);
+        assert_eq!(few.iter().map(|l| l.id).collect::<Vec<_>>(), [3, 9], "all of them where they fit");
+        let many: Vec<Lamp> = (0..MOST_LAMPS as u32 + 10).map(|k| lamp(k, k as f32 * 100.0, 1.0)).collect();
+        let mut turned = many.clone();
+        turned.reverse();
+        let kept = chosen(many, Vec3::ZERO);
+        assert_eq!(kept, chosen(turned, Vec3::ZERO), "whatever order they came in");
+        assert_eq!(kept.iter().map(|l| l.id).collect::<Vec<_>>(), (0..MOST_LAMPS as u32).collect::<Vec<_>>());
+        let mut far = (0..MOST_LAMPS as u32 + 1).map(|k| lamp(k, 5000.0, 1.0)).collect::<Vec<_>>();
+        far[MOST_LAMPS].light = [2.0; 3];
+        assert!(chosen(far, Vec3::ZERO).iter().any(|l| l.id == MOST_LAMPS as u32), "a brighter one before an equal distance");
+    }
+
+    #[test]
+    fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() } };
+        let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
+        assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
+        assert_eq!(f32::from_bits(lamps[0]), 904.0);
+        assert_eq!(f32::from_bits(words(&seen, Vec3::ZERO, false).0[15]), 0.0);
+    }
+
+    #[test]
+    fn the_indoor_gradient_has_the_mean_the_kernel_divides_by() {
+        let n = 1000;
+        let mean = (0..n)
+            .map(|k| {
+                let t = (k as f32 + 0.5) / n as f32;
+                0.68 + 0.38 * (t * t * (3.0 - 2.0 * t))
+            })
+            .sum::<f32>()
+            / n as f32;
+        assert!((mean - AMBIENT_MEAN).abs() < 1e-3, "{mean}");
+        assert!(nvf_pathtrace::surface::LIGHT.contains("0.68 + 0.38") && nvf_pathtrace::surface::LIGHT.contains("/ 0.87"));
+    }
+}
