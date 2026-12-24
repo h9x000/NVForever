@@ -301,6 +301,7 @@ mod rtgi_volume;
 mod rtgi_window;
 mod rt_settings;
 mod rt_shadows;
+mod path_tracing;
 mod minimap_render;
 mod refraction;
 mod residents;
@@ -2660,6 +2661,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // before the lighting hooks are installed; the page's rows change the next start's.
     let rt = rt_settings::decide(&graphics, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
     rt_settings::set(rt);
+    // Path tracing (path_tracing.rs): the run's choice, fixed at the same point.
+    path_tracing::set(play.is_some() && path_tracing::settings::aid_asks());
     app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
@@ -3250,6 +3253,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         rtgi_volume::budget::configure();
         // Ray-traced lamp shadows, slice S1a's plumbing: only with its developer aid (rt_shadows.rs).
         rt_shadows::add(&mut app);
+        // Path tracing: only where the run asked for it (path_tracing.rs).
+        app.add_plugins(path_tracing::PathTracingPlugin);
         // Textures scripts swap on references' shapes (texture_swap.rs).
         app.add_plugins(texture_swap::TextureSwapPlugin);
         // Effect shaders and actor alpha scripts and magic effects ask for (effect_shaders.rs).

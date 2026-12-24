@@ -1,0 +1,15 @@
+[package]
+name = "nvf-pathtrace"
+description = "The path tracer's kernels: tracing, denoising and the composite, on a wgpu device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Bevy-independent, as nvf-rtgi-live: the device, the encoder and the scene's tables come from outside.
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+# The kernels' parse and validation; the version engine/vendor/naga patches.
+[dev-dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }

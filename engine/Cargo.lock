@@ -5895,6 +5895,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-pathtrace"
+version = "0.10.1"
+dependencies = [
+ "naga",
+ "wgpu",
+]
+
+[[package]]
 name = "nvf-play"
 version = "0.10.1"
 dependencies = [
@@ -6067,6 +6075,7 @@ dependencies = [
  "nvf-build",
  "nvf-coop",
  "nvf-dlss-files",
+ "nvf-pathtrace",
  "nvf-play",
  "nvf-rtgi",
  "nvf-rtgi-live",
