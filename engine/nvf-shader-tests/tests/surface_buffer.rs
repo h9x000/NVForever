@@ -411,6 +411,27 @@ fn path_traced_materials_write_all_four_targets_and_light_nothing() {
     assert!(nif.contains("out.nvf_surface_0, out.nvf_surface_1, out.nvf_surface_2, out.nvf_surface_3);"), "the arms and weapon pass theirs on");
 }
 
+/// The body of the function `name` in `text`.
+fn body<'a>(text: &'a str, name: &str) -> &'a str {
+    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+    &text[start..][text[start..].find('{').unwrap()..text[start..].find("\n}").unwrap()]
+}
+
+/// A surface in the picture and the same one in a reflection: one rule, in two texts, and the
+/// raster's older ones for the same surfaces gone.
+#[test]
+fn the_picture_and_the_rays_share_the_look_of_a_class() {
+    let (raster, rays) = (source("nvf-assets/src/surface_pt.wesl"), source("nvf-pathtrace/src/material.wgsl"));
+    for name in ["look_bytes", "look", "look_env_mask"] {
+        assert_eq!(body(&raster, &format!("nvf_pt_{name}")).replace("nvf_pt_", "pt_"), body(&rays, &format!("pt_{name}")), "{name}");
+    }
+    let mut compiler = run_compiler(true);
+    for extra in [&[][..], &["NVF_OUTFIT"], &["NIF_SURFACE_BLEND"]] {
+        let text = compiler.compile(NIF, &[extra, &[DEF, PT]].concat()).wgsl.clone();
+        assert!(text.contains("nvf_pt_look") && !text.contains("desert_") && !text.contains("outfit_mask"), "{extra:?}");
+    }
+}
+
 /// The skin's, eyes' and hair's variants of a path traced run (the subsurface row on).
 #[test]
 fn path_traced_skin_eyes_and_hair_compose() {

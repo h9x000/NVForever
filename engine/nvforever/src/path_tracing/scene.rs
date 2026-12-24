@@ -16,6 +16,8 @@ use bevy::render::mesh::allocator::{MeshAllocator, MeshAllocatorSettings};
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue};
+use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::{init_gpu_resource, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 mod gather;
@@ -86,7 +88,7 @@ fn answer(features: wgpu::Features, limits: &wgpu::Limits, info: &wgpu::AdapterI
 
 fn admit(mut commands: Commands, adapter: Res<RenderAdapter>, device: Res<RenderDevice>, queue: Res<RenderQueue>, mut settings: ResMut<MeshAllocatorSettings>) {
     let info = adapter.get_info();
-    let made = answer(device.features(), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
+    let made = answer(crate::rt_settings::ray_features(device.wgpu_device()), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
     match made {
         Ok((scene, anyway)) => {
             if let Some(line) = anyway {
@@ -116,9 +118,10 @@ fn prepare(
     origin: Res<SceneOrigin>,
     (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
     (materials, lights): (Res<MaterialTable>, Res<LightTable>),
+    (buffers, images, time): (Res<RenderAssets<GpuShaderBuffer>>, Res<RenderAssets<GpuImage>>, Res<Time>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
-    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights };
+    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, buffers: &buffers, images: &images, seconds: time.elapsed_secs_wrapped() };
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);

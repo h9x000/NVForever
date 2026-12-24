@@ -1,0 +1,509 @@
+//! What a surface is made of, for path tracing [design]: the game stores a colour picture and a
+//! highlight mask, and no roughness range, reflectance or metal. A shape's class supplies them.
+//!
+//! The class comes only from what a texture replacer leaves alone: the texture's path, the model's
+//! collision material, the shader's kind, the environment map and the glossiness. The installed
+//! pixels are read relative to themselves: a mask against its own mean and spread, a metal's colour
+//! against its own brightness. So a replacer twice as bright gives the same surface, and one with a
+//! flat mask or none gives the class's middle value. An authored set (`crate::authored`) wins over
+//! all of it.
+//!
+//! [`Shape::look`] packs the result into four floats that the G-buffer (surface_pt.wesl
+//! `nvf_pt_look`) and a ray's hit (nvf-pathtrace material.wgsl `pt_look`) read by one rule. Nothing
+//! here runs, and no shape carries a look, unless the run asked for path tracing ([`active`]).
+
+/// Whether this run asked for path tracing (fixed at the start, before the first material).
+pub fn active() -> bool {
+    bevy::core_pipeline::core_3d::nvf_surface_buffer_path_tracing()
+}
+
+/// What a surface is made of. The numbers go into [`Shape::look`]'s last float, for debugging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Class {
+    /// Nothing known: never metal, never a mirror.
+    Plain = 1,
+    /// Stone, concrete, plaster, dirt.
+    Mineral,
+    /// Ceramic, marble, terrazzo, linoleum.
+    Tile,
+    Wood,
+    VarnishedWood,
+    Metal,
+    /// Rust with bare metal where the mask is brightest.
+    RustyMetal,
+    /// Paint with bare metal where the mask is brightest.
+    PaintedMetal,
+    Chrome,
+    Brass,
+    Glass,
+    Plastic,
+    Rubber,
+    Leather,
+    Cloth,
+    Paper,
+    /// Bone, meat, hide.
+    Organic,
+    Foliage,
+    /// A weapon's picture holds its grip and its barrel: metal from the middle of the mask up.
+    Weapon,
+    /// Metal armour, as a weapon.
+    Armour,
+    /// A wall or a door with panes in it.
+    Window,
+}
+
+/// A class's numbers. Roughness runs from `matte` to `smooth` along the normalised mask; a missing
+/// or flat one gives the middle. Metalness runs from `low` to `high` over the mask from `edge` up.
+struct Row {
+    matte: f32,
+    smooth: f32,
+    f0: f32,
+    metal: (f32, f32, f32),
+    /// The mean luminance a metal's colour is lifted to: the game painted its metals dark, their
+    /// shine drawn over them (median 0.07 [observed: the audit's survey of the archives]).
+    luminance: f32,
+}
+
+const NO_METAL: (f32, f32, f32) = (0.0, 0.0, 0.0);
+
+impl Class {
+    fn row(self) -> Row {
+        let row = |matte, smooth, f0| Row { matte, smooth, f0, metal: NO_METAL, luminance: 0.0 };
+        let metal = |matte, smooth, metal, luminance| Row { matte, smooth, f0: 0.04, metal, luminance };
+        match self {
+            Class::Plain => row(0.90, 0.60, 0.035),
+            Class::Mineral => row(0.95, 0.70, 0.03),
+            Class::Tile => row(0.45, 0.12, 0.045),
+            Class::Wood => row(0.88, 0.58, 0.035),
+            Class::VarnishedWood => row(0.50, 0.20, 0.04),
+            Class::Metal => metal(0.62, 0.28, (0.55, 1.0, 0.0), 0.45),
+            Class::RustyMetal => metal(0.92, 0.46, (0.0, 0.8, 0.6), 0.40),
+            Class::PaintedMetal => metal(0.68, 0.32, (0.0, 0.8, 0.7), 0.45),
+            Class::Chrome => metal(0.25, 0.05, (1.0, 1.0, 0.0), 0.60),
+            Class::Brass => metal(0.40, 0.12, (1.0, 1.0, 0.0), 0.55),
+            Class::Glass => row(0.20, 0.04, 0.04),
+            Class::Plastic => row(0.60, 0.30, 0.04),
+            Class::Rubber => row(0.92, 0.65, 0.035),
+            Class::Leather => row(0.75, 0.38, 0.04),
+            Class::Cloth => row(0.97, 0.80, 0.03),
+            Class::Paper => row(0.92, 0.70, 0.035),
+            Class::Organic => row(0.85, 0.45, 0.035),
+            Class::Foliage => row(0.85, 0.60, 0.03),
+            Class::Weapon => metal(0.60, 0.25, (0.0, 0.9, 0.5), 0.30),
+            Class::Armour => metal(0.70, 0.28, (0.0, 0.85, 0.5), 0.35),
+            Class::Window => row(0.60, 0.04, 0.04),
+        }
+    }
+
+    /// Whether the mean brightness of the colour picture is needed ([`Shape::luminance`]).
+    pub fn lifts(self) -> bool {
+        self.row().luminance > 0.0
+    }
+}
+
+/// What the shader, the folder or the engine's own classes already say of a shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// Told by its path and its model.
+    #[default]
+    Thing,
+    Leather,
+    Cloth,
+    Armour,
+    /// It has the window flag and an environment map: the mask tells glass from frame.
+    Window,
+    /// Object LOD: an atlas of buildings and rocks.
+    Distant,
+}
+
+/// The mean and spread of a mask over the installed texture's small level.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mask {
+    pub mean: f32,
+    /// The standard deviation; 0 for none, which reads as the class's middle.
+    pub spread: f32,
+}
+
+/// A shape's facts, and the class they give.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub role: Role,
+    /// The class of the model's collision material ([`family`]).
+    pub family: Option<Class>,
+    /// The shader's specular flag.
+    pub specular: bool,
+    pub glossiness: f32,
+    /// It has an environment map.
+    pub mirrors: bool,
+    /// The mask is the environment map's own, not the normal map's alpha.
+    pub env_mask: bool,
+    pub mask: Mask,
+    pub class: Class,
+    /// The colour picture's mean linear luminance (1: not known).
+    pub luminance: f32,
+}
+
+/// [`Shape::look`]'s flag (the second byte of its last float): the mask is the environment map's.
+pub const LOOK_ENV_MASK: u32 = 1;
+
+/// The most a metal's colour is lifted.
+const MOST_GAIN: f32 = 12.0;
+/// The mask's spread is packed as its inverse over this.
+const MOST_INVERSE: f32 = 100.0;
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Three shares of 0 to 1 in one float: a whole number under 2^24, so exact, and never a NaN.
+fn pack(v: [f32; 3]) -> f32 {
+    let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (byte(v[0]) | byte(v[1]) << 8 | byte(v[2]) << 16) as f32
+}
+
+fn unpack(v: f32) -> [f32; 3] {
+    let w = v as u32;
+    [w & 255, (w >> 8) & 255, w >> 16].map(|b| b as f32 / 255.0)
+}
+
+impl Shape {
+    /// The class for the texture at `path` in place of the one worn before; the mask stays the
+    /// shape's own. `stats`: the texture's texels, asked only of a metal.
+    pub fn wear(&mut self, path: &str, stats: impl FnOnce() -> Option<crate::texture::TexelStats>) {
+        self.class = classify(path, self.role, self.family);
+        self.luminance = if self.class.lifts() { stats().map_or(1.0, |s| s.luminance) } else { 1.0 };
+    }
+
+    /// The look the shaders read: matte, smooth, reflectance | metal low, high, edge | the mask's
+    /// mean, inverse spread, weight | class, flags, the metal colour's gain.
+    pub fn look(&self) -> [f32; 4] {
+        let Row { mut matte, mut smooth, f0, metal: (low, high, mut edge), luminance } = self.class.row();
+        if self.mirrors {
+            smooth -= 0.08;
+            if self.class == Class::PaintedMetal {
+                edge = 0.5;
+            }
+        }
+        if self.glossiness >= 60.0 {
+            matte -= 0.04;
+            smooth -= 0.04;
+        } else if self.glossiness <= 5.0 {
+            matte += 0.04;
+            smooth += 0.04;
+        }
+        // A shape the game gave no highlight.
+        if !self.specular && !self.mirrors {
+            matte += 0.08;
+            smooth += 0.08;
+        }
+        let (matte, smooth) = (matte.clamp(0.04, 0.98), smooth.clamp(0.04, 0.98));
+        let gain = if luminance > 0.0 { (luminance / self.luminance.max(1e-3)).clamp(1.0, MOST_GAIN) } else { 1.0 };
+        let Mask { mean, spread } = self.mask;
+        let weight = smoothstep(0.008, 0.03, spread);
+        let head = self.class as u32 as f32 / 255.0;
+        let flags = if self.env_mask { LOOK_ENV_MASK } else { 0 } as f32 / 255.0;
+        [
+            pack([matte, smooth, (f0 / 0.16f32).sqrt()]),
+            pack([low, high, edge]),
+            pack([mean, 1.0 / (spread.max(0.01) * MOST_INVERSE), weight]),
+            pack([head, flags, (gain - 1.0) / (MOST_GAIN - 1.0)]),
+        ]
+    }
+}
+
+/// The CPU mirror of the shaders' rule (`pt_look`): roughness, reflectance, metalness and the metal
+/// colour's gain of `look` where the mask reads `mask`.
+pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
+    let [surface, metal, read, last] = look.map(unpack);
+    let t = smoothstep(-1.5, 1.5, (mask - read[0]) * read[1] * MOST_INVERSE);
+    let h = 0.5 + (t - 0.5) * read[2];
+    let metallic = metal[0] + (metal[1] - metal[0]) * smoothstep(metal[2], 1.0, h);
+    [surface[0] + (surface[1] - surface[0]) * h, surface[2], metallic, 1.0 + (MOST_GAIN - 1.0) * last[2]]
+}
+
+/// Whether `look` reads the environment map's mask ([`LOOK_ENV_MASK`]).
+pub fn reads_env_mask(look: [f32; 4]) -> bool {
+    (look[3] as u32 >> 8) & LOOK_ENV_MASK != 0
+}
+
+/// `look` for a copy that has no environment mask to read: such a mask weighs nothing in it.
+pub fn without_env_mask(look: [f32; 4]) -> [f32; 4] {
+    let [surface, metal, read, last] = look;
+    if !reads_env_mask(look) {
+        return look;
+    }
+    [surface, metal, (read as u32 & 0xffff) as f32, (last as u32 & !(LOOK_ENV_MASK << 8)) as f32]
+}
+
+/// The class of the surface that wears the texture at `path` (as a NIF or a record names it): by its
+/// role, then the last substance word of its file name, the last object word, the model's collision
+/// material and the last word of its folder. What nothing tells is [`Class::Plain`].
+pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    let path = path.strip_prefix("textures\\").unwrap_or(&path);
+    let (folder, file) = path.rsplit_once('\\').unwrap_or(("", path));
+    let file = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    match role {
+        Role::Leather => return Class::Leather,
+        Role::Cloth => return Class::Cloth,
+        Role::Armour => return Class::Armour,
+        Role::Window => return Class::Window,
+        Role::Distant => return Class::Mineral,
+        Role::Thing => {}
+    }
+    let (file, folder_words) = (words(file), words(folder));
+    let named = |text: &str| last(text, SUBSTANCES).or_else(|| last(text, OBJECTS));
+    let under = |name: &str| folder.split('\\').any(|part| part == name);
+    if under("weapons") {
+        return Class::Weapon;
+    }
+    if under("creatures") {
+        return named(&file).unwrap_or(Class::Organic);
+    }
+    if under("plants") || under("trees") {
+        return named(&file).filter(|c| *c == Class::Wood).unwrap_or(Class::Foliage);
+    }
+    named(&file).or(family).or_else(|| named(&folder_words)).unwrap_or(Class::Plain)
+}
+
+/// The class of a model's collision materials (nif.xml `Fallout3HavokMaterial` [documented]; the
+/// upper half are the stairs' versions), each with how much of the model has it: where most of it
+/// is of one.
+pub fn family(materials: impl IntoIterator<Item = (u32, u32)>) -> Option<Class> {
+    let mut found: Vec<(Option<Class>, u32)> = Vec::new();
+    let mut all = 0;
+    for (material, count) in materials {
+        let class = match material % 32 {
+            0 | 2 | 10 | 14 | 18 | 19 => Some(Class::Mineral),
+            1 => Some(Class::Cloth),
+            3 | 24 => Some(Class::Glass),
+            4 => Some(Class::Foliage),
+            6 | 7 => Some(Class::Organic),
+            8 => None,
+            9 | 12 => Some(Class::Wood),
+            31 => Some(Class::Rubber),
+            _ => Some(Class::PaintedMetal),
+        };
+        all += count;
+        match found.iter_mut().find(|f| f.0 == class) {
+            Some(f) => f.1 += count,
+            None => found.push((class, count)),
+        }
+    }
+    let (class, count) = found.into_iter().max_by_key(|f| f.1)?;
+    if count * 5 >= all * 3 { class } else { None }
+}
+
+/// The class of the word of `table` that ends last in `text`; of two that end together, the longer.
+fn last(text: &str, table: &[(&str, Class)]) -> Option<Class> {
+    table.iter().filter_map(|(word, class)| text.rfind(word).map(|at| (at + word.len(), word.len(), *class))).max_by_key(|f| (f.0, f.1)).map(|f| f.2)
+}
+
+/// `text` without the words that only contain one of the tables' words.
+fn words(text: &str) -> String {
+    let mut out = text.to_string();
+    for (from, to) in TRAPS {
+        if out.contains(from) {
+            out = out.replace(from, to);
+        }
+    }
+    out
+}
+
+/// Words that hide another, and what they are read as ("_": nothing).
+const TRAPS: &[(&str, &str)] = &[
+    ("office", "_"), ("environment", "_"), ("painting", "_"), ("ironsights", "_"), ("rustic", "_"), ("trust", "_"), ("thrust", "_"), ("crust", "_"),
+    ("thousand", "_"), ("sandy", "_"), ("wasteland", "_"), ("casino", "_"), ("candle", "_"), ("candy", "_"), ("cantina", "_"), ("mccarran", "_"),
+    ("caravan", "_"), ("carpet", "rug"), ("cargo", "_"), ("cards", "card"), ("carved", "_"), ("scarf", "cloth"), ("scar", "_"), ("dashboard", "_"),
+    ("ashtray", "glass"), ("lash", "_"), ("splash", "_"), ("trash", "_"), ("crash", "_"), ("wash", "_"), ("flash", "_"), ("smash", "_"),
+    ("goodsprings", "_"), ("golden", "gold"), ("panel", "_"), ("potato", "_"), ("depot", "_"), ("chinese", "_"), ("abandon", "_"), ("sandbag", "cloth"),
+    ("grenade", "_"), ("signal", "_"), ("design", "_"), ("highway", "_"), ("broad", "_"), ("railroad", "rail"), ("trail", "_"), ("lightning", "_"),
+    ("businessman", "_"), ("busted", "_"), ("livingroom", "_"), ("mudcrab", "_"), ("milestone", "_"), ("barkeep", "_"), ("embark", "_"), ("hideout", "_"),
+    ("hider", "_"), ("drugs", "_"), ("rugged", "_"), ("struggle", "_"), ("metalcan", "can"), ("american", "_"), ("mexican", "_"), ("company", "_"),
+    ("hatch", "_"), ("that", "_"), ("latin", "_"), ("platinum", "chrome"), ("testing", "_"), ("meeting", "_"), ("setting", "_"), ("marigold", "_"),
+    ("rocket", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
+    ("bookshel", "bkcase"), ("bushulk", "bus"), ("planter", "stone"),
+];
+
+/// Words that name a substance.
+const SUBSTANCES: &[(&str, Class)] = {
+    use Class::*;
+    &[
+        ("chrome", Chrome), ("stainless", Chrome), ("silver", Chrome), ("brass", Brass), ("bronze", Brass), ("gold", Brass), ("copper", Brass),
+        ("steel", Metal), ("metal", Metal), ("iron", Metal), ("aluminum", Metal), ("razorwire", Metal), ("chainlink", Metal), ("girder", Metal), ("truss", Metal), ("pipe", Metal),
+        ("grate", Metal), ("grating", Metal), ("duct", Metal), ("rust", RustyMetal), ("corrugated", RustyMetal), ("scrap", RustyMetal),
+        ("wood", Wood), ("plank", Wood), ("plywood", Wood), ("lumber", Wood), ("bark", Wood), ("timber", Wood),
+        ("concrete", Mineral), ("cement", Mineral), ("asphalt", Mineral), ("brick", Mineral), ("stone", Mineral), ("rock", Mineral), ("cliff", Mineral),
+        ("plaster", Mineral), ("stucco", Mineral), ("adobe", Mineral), ("dirt", Mineral), ("sand", Mineral), ("gravel", Mineral), ("rubble", Mineral),
+        ("mud", Mineral), ("ground", Mineral), ("cinder", Mineral), ("drywall", Mineral), ("road", Mineral), ("sidewalk", Mineral), ("cave", Mineral),
+        ("canyon", Mineral), ("boulder", Mineral), ("ash", Mineral),
+        ("marble", Tile), ("tile", Tile), ("terrazzo", Tile), ("tarazzo", Tile), ("linoleum", Tile), ("porcelain", Tile), ("ceramic", Tile), ("granite", Tile),
+        ("urinal", Tile), ("toilet", Tile), ("sink", Tile), ("bathtub", Tile),
+        ("glass", Glass), ("window", Glass), ("bottle", Glass), ("mirror", Glass),
+        ("leather", Leather), ("hide", Leather), ("vinyl", Leather), ("saddle", Leather),
+        ("rug", Cloth), ("cloth", Cloth), ("fabric", Cloth), ("curtain", Cloth), ("drape", Cloth), ("canvas", Cloth), ("tarp", Cloth), ("tent", Cloth),
+        ("flag", Cloth), ("banner", Cloth), ("burlap", Cloth), ("mattress", Cloth), ("blanket", Cloth), ("pillow", Cloth), ("bedding", Cloth), ("towel", Cloth),
+        ("plastic", Plastic), ("bakelite", Plastic), ("rubber", Rubber), ("tire", Rubber), ("tyre", Rubber),
+        ("paper", Paper), ("poster", Paper), ("cardboard", Paper), ("book", Paper), ("magazine", Paper), ("billboard", Paper), ("graffiti", Paper),
+        ("card", Paper), ("money", Paper),
+        ("bone", Organic), ("skeleton", Organic), ("skull", Organic), ("meat", Organic), ("gore", Organic), ("flesh", Organic), ("chitin", Organic),
+        ("bush", Foliage), ("cactus", Foliage), ("yucca", Foliage), ("grass", Foliage), ("shrub", Foliage), ("weed", Foliage), ("plant", Foliage),
+        ("leaf", Foliage), ("leaves", Foliage), ("foliage", Foliage), ("agave", Foliage),
+    ]
+};
+
+/// Words that name an object made of one: asked where no substance is named.
+const OBJECTS: &[(&str, Class)] = {
+    use Class::*;
+    &[
+        ("desk", VarnishedWood), ("table", VarnishedWood), ("dresser", VarnishedWood), ("bkcase", VarnishedWood), ("cabinet", VarnishedWood),
+        ("piano", VarnishedWood), ("nightstand", VarnishedWood), ("bench", Wood), ("crate", Wood), ("fence", Wood), ("shack", Wood),
+        ("barrel", PaintedMetal), ("drum", PaintedMetal), ("car", PaintedMetal), ("truck", PaintedMetal), ("bus", PaintedMetal), ("vehicle", PaintedMetal),
+        ("fridge", PaintedMetal), ("refrigerator", PaintedMetal), ("stove", PaintedMetal), ("oven", PaintedMetal), ("locker", PaintedMetal),
+        ("vending", PaintedMetal), ("machine", PaintedMetal), ("console", PaintedMetal), ("generator", PaintedMetal), ("sign", PaintedMetal),
+        ("neon", PaintedMetal), ("lamp", PaintedMetal), ("light", PaintedMetal), ("can", PaintedMetal), ("tin", PaintedMetal), ("ammo", PaintedMetal),
+        ("tank", PaintedMetal), ("vault", PaintedMetal), ("robot", PaintedMetal), ("robobrain", PaintedMetal), ("protectron", PaintedMetal), ("sentry", PaintedMetal),
+        ("securitron", PaintedMetal), ("eyebot", PaintedMetal), ("handy", PaintedMetal), ("gutsy", PaintedMetal), ("turret", PaintedMetal), ("tower", PaintedMetal),
+        ("terminal", Plastic), ("computer", Plastic), ("phone", Plastic), ("radio", Plastic), ("jukebox", Plastic), ("monitor", Plastic), ("screen", Glass),
+        ("sofa", Leather), ("couch", Leather), ("chair", Leather), ("booth", Leather), ("stool", Leather), ("boot", Leather), ("glove", Leather),
+        ("pan", Metal), ("pot", Metal), ("knife", Metal), ("fork", Metal), ("spoon", Metal), ("wrench", Metal), ("hammer", Metal), ("rail", Metal),
+        ("bridge", Metal), ("elevator", Metal),
+        ("bed", Cloth), ("coat", Cloth), ("shirt", Cloth), ("dress", Cloth), ("outfit", Cloth), ("suit", Cloth), ("hat", Cloth),
+        ("wallpaper", Paper), ("ceiling", Mineral),
+    ]
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thing(path: &str) -> Class {
+        classify(path, Role::Thing, None)
+    }
+
+    fn shape(class: Class, mask: Mask) -> Shape {
+        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07 }
+    }
+
+    const ALL: [Class; 21] = [
+        Class::Plain, Class::Mineral, Class::Tile, Class::Wood, Class::VarnishedWood, Class::Metal, Class::RustyMetal, Class::PaintedMetal, Class::Chrome, Class::Brass,
+        Class::Glass, Class::Plastic, Class::Rubber, Class::Leather, Class::Cloth, Class::Paper, Class::Organic, Class::Foliage, Class::Weapon, Class::Armour, Class::Window,
+    ];
+
+    #[test]
+    fn a_path_tells_the_material() {
+        for (path, class) in [
+            (r"textures\dungeons\utility\metalbasequad01.dds", Class::Metal),
+            (r"textures\furniture\desk01.dds", Class::VarnishedWood),
+            (r"textures\dungeons\neoclassical\neoclassicalmaintile01.dds", Class::Tile),
+            (r"clutter\liquorbottles\whiskeybottle01.dds", Class::Glass),
+            (r"Textures/Terminals/Terminal01.dds", Class::Plastic),
+            (r"textures\furniture\stool01.dds", Class::Leather),
+            (r"textures\weapons\1handpistol\9mmpistol.dds", Class::Weapon),
+            (r"textures\creatures\gecko\gecko.dds", Class::Organic),
+            (r"textures\creatures\protectron\protectron.dds", Class::PaintedMetal),
+            (r"textures\plants\creosotebush2.dds", Class::Foliage),
+            (r"textures\clutter\chainlinkfencekit01.dds", Class::Metal),
+            (r"textures\architecture\rustywall02.dds", Class::RustyMetal),
+            // The last word is the head of the name.
+            (r"textures\clutter\metalbox\woodcrate.dds", Class::Wood),
+            (r"textures\x\offices\y.dds", Class::Plain),
+        ] {
+            assert_eq!(thing(path), class, "{path}");
+        }
+        // Words inside other words.
+        for path in ["officewall01.dds", "wastelandwall01.dds", "environment01.dds", "candleholder.dds", "panel01.dds", "casinowall.dds", "streetcorner.dds"] {
+            assert_eq!(thing(path), Class::Plain, "{path}");
+        }
+        assert_eq!(thing(r"textures\clutter\sandbags01.dds"), Class::Cloth);
+    }
+
+    #[test]
+    fn the_model_tells_what_the_name_does_not() {
+        let wood = family([(9, 12), (12, 3), (5, 4)]);
+        assert_eq!(wood, Some(Class::Wood));
+        assert_eq!(classify("textures\\a\\thing07.dds", Role::Thing, wood), Class::Wood);
+        assert_eq!(classify("textures\\a\\steelthing07.dds", Role::Thing, wood), Class::Metal, "the name first");
+        assert_eq!(classify("textures\\a\\steelthing07.dds", Role::Cloth, wood), Class::Cloth, "what the engine knows before both");
+        assert_eq!(family([(9, 1), (5, 1)]), None, "no clear one");
+        assert_eq!(family([]), None);
+        assert_eq!(family([(9 + 32, 1)]), Some(Class::Wood), "a stair's");
+    }
+
+    #[test]
+    fn a_look_reads_back_as_its_class_says() {
+        for class in ALL {
+            let row = class.row();
+            let look = shape(class, Mask { mean: 0.14, spread: 0.09 }).look();
+            assert!(look.iter().all(|v| v.fract() == 0.0 && (0.0..16_777_216.0).contains(v)), "{class:?}: {look:?}");
+            assert_eq!(look[3] as u32 & 255, class as u32);
+            let (dark, bright) = (read_look(look, 0.0), read_look(look, 1.0));
+            let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+            assert!(near(bright[0], row.smooth) && near(bright[2], row.metal.1), "{class:?}: {bright:?}");
+            assert!(dark[0] >= bright[0] && dark[0] <= row.matte + 0.01, "{class:?}: {dark:?}");
+            assert!(near(0.16 * bright[1] * bright[1], row.f0));
+        }
+    }
+
+    /// What an ordinary replacer does to a mask changes the surface little, and no mask makes a
+    /// mirror or a metal of what is none.
+    #[test]
+    fn a_replacers_mask_keeps_the_material() {
+        // A vanilla-like mask, as samples about its mean.
+        let vanilla: Vec<f32> = (0..64).map(|i| 0.14 + 0.09 * 1.414 * (i as f32 * 0.7).sin()).collect();
+        let stats = |v: &[f32]| {
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            Mask { mean, spread: (v.iter().map(|a| (a - mean) * (a - mean)).sum::<f32>() / v.len() as f32).sqrt() }
+        };
+        let mean_of = |class, v: &[f32]| {
+            let look = shape(class, stats(v)).look();
+            let sum = v.iter().map(|a| read_look(look, *a)).fold([0.0; 4], |s, r| std::array::from_fn(|k| s[k] + r[k]));
+            sum.map(|s: f32| s / v.len() as f32)
+        };
+        for class in ALL {
+            let first = mean_of(class, &vanilla);
+            for scale in [0.5, 2.0, 3.0] {
+                let other = mean_of(class, &vanilla.iter().map(|a| (a * scale).min(1.0)).collect::<Vec<_>>());
+                assert!((first[0] - other[0]).abs() < 0.03 && (first[2] - other[2]).abs() < 0.03, "{class:?} x{scale}: {first:?}, {other:?}");
+            }
+            let row = class.row();
+            for flat in [0.0, 0.95, 1.0] {
+                let r = mean_of(class, &[flat; 8]);
+                assert!((r[0] - 0.5 * (row.matte + row.smooth)).abs() < 0.01, "{class:?} flat {flat}: {r:?}");
+            }
+            // None at all: the shaders read a mask of 1 where there is no texture.
+            assert_eq!(read_look(shape(class, Mask::default()).look(), 1.0), read_look(shape(class, Mask::default()).look(), 0.0));
+        }
+        let paint = read_look(shape(Class::PaintedMetal, Mask { mean: 1.0, spread: 0.0 }).look(), 1.0);
+        assert_eq!(paint[2], 0.0, "a flat white mask bares no metal");
+    }
+
+    #[test]
+    fn a_metals_colour_is_lifted_to_one_brightness() {
+        let lifted = |luminance: f32| luminance * read_look(Shape { luminance, ..shape(Class::Chrome, Mask::default()) }.look(), 0.0)[3];
+        for luminance in [0.06, 0.12, 0.3] {
+            assert!((lifted(luminance) - 0.60).abs() < 0.02, "{luminance}: {}", lifted(luminance));
+        }
+        assert!(lifted(0.9) >= 0.9, "never darkened");
+        assert_eq!(read_look(shape(Class::Wood, Mask::default()).look(), 0.0)[3], 1.0);
+    }
+
+    #[test]
+    fn the_shapes_facts_nudge_the_class() {
+        let mask = Mask { mean: 0.2, spread: 0.1 };
+        let of = |s: Shape| read_look(s.look(), 1.0);
+        let plain = of(shape(Class::PaintedMetal, mask));
+        assert!(of(Shape { mirrors: true, ..shape(Class::PaintedMetal, mask) })[0] < plain[0]);
+        assert!(of(Shape { glossiness: 80.0, ..shape(Class::PaintedMetal, mask) })[0] < plain[0]);
+        let dull = Shape { specular: false, ..shape(Class::Tile, Mask::default()) };
+        assert!(of(dull)[0] > of(shape(Class::Tile, Mask::default()))[0]);
+        let env = Shape { env_mask: true, mask, ..dull }.look();
+        assert!(reads_env_mask(env) && !reads_env_mask(dull.look()));
+        let without = without_env_mask(env);
+        assert!(!reads_env_mask(without));
+        assert_eq!(read_look(without, 1.0), read_look(without, 0.0), "the middle, whatever is read");
+        assert_eq!(without_env_mask(dull.look()), dull.look());
+    }
+}
