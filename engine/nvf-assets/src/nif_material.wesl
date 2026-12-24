@@ -105,7 +105,7 @@ import bevy_pbr::{
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
-@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_surface};
+@if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_gloss, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) import nvf_assets::surface_pt::nvf_pt_metal_base;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
@@ -135,6 +135,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
+@if(NVF_PT && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
@@ -1846,6 +1847,17 @@ fn nif_fragment(
         @if(NVF_PT && !PREPASS_PIPELINE) {
             @if(FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_FIRST_PERSON;
             @if(!FIRST_PERSON_DEPTH) let nvf_pt_kind = KIND_SOLID;
+            // The surfaces a ray's row marks PT_FLAG_DULL, with a mask (path_tracing/materials
+            // translate.rs): the gloss is the same on both sides.
+            var nvf_pt_masked = surface.emissive_rule.w < 0.5 && surface.terrain.z < 0.5 && pbr_input.material.metallic < 0.05
+                && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u;
+            @if(!NIF_SURFACE_BLEND) { nvf_pt_masked = nvf_pt_masked && surface.env.x <= 0.0; }
+            if nvf_pt_masked {
+                let nvf_pt_r = sqrt(dot(pbr_input.material.reflectance * pbr_input.material.reflectance, vec3(1.0 / 3.0)));
+                let nvf_pt_glossy = nvf_pt_gloss(pbr_input.material.perceptual_roughness, nvf_pt_r);
+                pbr_input.material.perceptual_roughness = nvf_pt_glossy.x;
+                pbr_input.material.reflectance = vec3(nvf_pt_glossy.y);
+            }
             let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, nvf_pt_kind, 0.0, 1.0 - holes_band);
             out.nvf_surface_0 = nvf_pt.s0;
             out.nvf_surface_1 = nvf_pt.s1;
