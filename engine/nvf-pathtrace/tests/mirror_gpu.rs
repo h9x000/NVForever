@@ -1,0 +1,105 @@
+//! mirror.wgsl on the GPU, with the game's own library: what falls on water or glass, and what it
+//! mirrors. `cargo test -p nvf-pathtrace --test mirror_gpu -- --ignored`.
+
+#[path = "../examples/pt-check/gpu.rs"]
+#[allow(dead_code)]
+mod gpu;
+#[path = "../examples/pt-check/scene.rs"]
+#[allow(dead_code)]
+mod scene;
+
+use gpu::Gpu;
+use nvf_pathtrace::layout::{bytes, Info, INFO_SKY};
+use nvf_pathtrace::mirror::{frame_entries, module, Mirror, GROUPS};
+use nvf_pathtrace::trace::Frame;
+use nvf_pathtrace::SceneLayouts;
+use scene::{lamp, object, paint, Plan, Scene, Shape};
+use std::f32::consts::PI;
+use wgpu::util::DeviceExt;
+
+/// What a level surface at each place gets, and what a mirror there shows along `dir`.
+const KERNEL: &str = "
+struct Ask { place: vec3<f32>, spare: f32, dir: vec3<f32>, spare_1: f32 }
+struct Out { diffuse: vec3<f32>, on: f32, seen: vec3<f32>, distance: f32 }
+@group(0) @binding(0) var<storage, read> asks: array<Ask>;
+@group(0) @binding(1) var<storage, read_write> out: array<Out>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let ask = asks[id.x];
+    let up = vec3(0.0, 1.0, 0.0);
+    let lit = pt_mirror_lit(ask.place, up, up, up, vec3(1.0), 1.0, 0.0, 100.0);
+    let seen = pt_mirror_seen(ask.place, up, normalize(ask.dir), 0.0, 100.0);
+    out[id.x] = Out(lit.diffuse, f32(pt_mirror_on()), seen.light, seen.distance);
+}";
+
+fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+}
+
+fn run(gpu: &Gpu, plan: &Plan, bounces: u32, asks: &[([f32; 3], [f32; 3])]) -> Vec<[f32; 8]> {
+    let Gpu { device, queue, .. } = gpu;
+    let layouts = SceneLayouts::new(device);
+    let mut scene = Scene::new(device, queue, &layouts, plan);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    scene.place(&mut encoder, 0.0);
+    queue.submit([encoder.finish()]);
+    let words: Vec<u32> = asks.iter().flat_map(|(p, d)| [p[0], p[1], p[2], 0.0, d[0], d[1], d[2], 0.0]).map(f32::to_bits).collect();
+    let make = |usage, words: &[u32]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes(words), usage });
+    let (given, frame) = (make(wgpu::BufferUsages::STORAGE, &words), make(wgpu::BufferUsages::UNIFORM, &Frame { bounces, ..Default::default() }.words()));
+    let size = 32 * asks.len() as u64;
+    let out = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+    let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
+    let own = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[storage(0, true), storage(1, false)] });
+    let of_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &frame_entries(wgpu::ShaderStages::COMPUTE) });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&own), None, None, None, Some(&of_frame), Some(&layouts.scene), Some(&layouts.arrays)], immediate_size: 0 });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl((module() + KERNEL).into()) });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: Some(&layout), module: &shader, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+    let own = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &own, entries: &[entry(0, &given), entry(1, &out)] });
+    let of_frame = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &of_frame, entries: &[entry(0, &frame)] });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &own, &[]);
+        for (at, group) in GROUPS.iter().zip([&of_frame, &scene.scene, &scene.arrays]) {
+            pass.set_bind_group(*at, group, &[]);
+        }
+        pass.dispatch_workgroups(asks.len() as u32, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&out, 0, &back, 0, size);
+    queue.submit([encoder.finish()]);
+    back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = back.slice(..).get_mapped_range().unwrap();
+    data.as_chunks::<32>().0.iter().map(|row| std::array::from_fn(|i| f32::from_le_bytes(row[4 * i..4 * i + 4].try_into().unwrap()))).collect()
+}
+
+#[test]
+#[ignore = "needs a GPU with ray queries"]
+fn water_and_glass_take_the_scenes_light_with_its_shadows() {
+    let gpu = Gpu::open().unwrap();
+    // Nothing in the stand-in is refused by the device.
+    Mirror::new(&gpu.device, &gpu.queue).unwrap();
+
+    // A lamp 100 up over the origin; a board 50 up from x = 20 on, which keeps its light from x = 100.
+    let board = Shape::default().quad([20.0, 50.0, -500.0], [0.0, 0.0, 1000.0], [1000.0, 0.0, 0.0]).quad([20.0, 49.0, -500.0], [1000.0, 0.0, 0.0], [0.0, 0.0, 1000.0]);
+    let plan = Plan { objects: vec![object(board.clone(), paint([0.5; 3], 1.0))], lamps: vec![lamp([0.0, 100.0, 0.0], [3.0; 3], 500.0, 1.0)], info: Info { ..Info::default() }, sky: [[0.0; 3]; 6] };
+    let up = [0.0, 1.0, 0.0];
+    let found = run(&gpu, &plan, 3, &[([0.0; 3], up), ([100.0, 0.0, 0.0], up), ([-100.0, 0.0, 0.0], [1.0, 0.4, 0.0])]);
+    let u = 100.0f32 * 100.0 / (500.0 * 500.0);
+    let straight = 3.0 * (1.0 - u * u).powi(2) * 0.22 / (u + 0.09) / PI;
+    assert!((found[0][0] / (straight * 1.13) - 1.0).abs() < 0.02, "under the lamp: {:?}", found[0]);
+    assert!(found[1][0] < 0.1 * straight, "behind the board: {:?}", found[1]);
+    assert_eq!(found[0][3], 1.0);
+    // Up past the board's edge nothing is met; the board's own lower side, unlit but for what bounces.
+    assert_eq!(found[0][7], -1.0);
+    assert!((found[1][7] - 49.0).abs() < 0.1 && found[1][4] < 0.1 * straight, "{:?}", found[1]);
+    assert_eq!(run(&gpu, &plan, 0, &[([0.0; 3], up)])[0][3], 0.0, "a frame of zeros says there is no scene");
+
+    // Under a white sky and a sun: a level mirror shows the sky; the board shades it from the sun.
+    let info = Info { flags: INFO_SKY, sky_scale: 1.0, sun_to: [0.0, 1.0, 0.0], sun_cos: 0.9999, sun_light: [PI; 3], ..Info::default() };
+    let plan = Plan { objects: vec![object(board, paint([0.5; 3], 1.0))], lamps: vec![], info, sky: [[1.0; 3]; 6] };
+    let found = run(&gpu, &plan, 3, &[([0.0; 3], up), ([100.0, 0.0, 0.0], up)]);
+    assert!((found[0][0] - 2.0).abs() < 0.05 && (found[0][4] - 1.0).abs() < 0.01, "{:?}", found[0]);
+    assert!((found[1][0] - 1.0).abs() < 0.05 && found[1][4] < 0.6, "{:?}", found[1]);
+}
