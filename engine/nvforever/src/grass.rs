@@ -556,6 +556,14 @@ pub struct GrassChunk {
     block: Option<Block>,
 }
 
+impl GrassChunk {
+    /// Where its plants stand, for the traced scene (path_tracing/scene): their middle and reach (game
+    /// space), how many there are.
+    pub(crate) fn stand(&self) -> (Vec3, f32, u32) {
+        (self.centre, self.radius, self.plants)
+    }
+}
+
 #[cfg(test)]
 impl GrassChunk {
     pub(crate) fn test_stub() -> Self {

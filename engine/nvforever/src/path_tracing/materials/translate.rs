@@ -285,6 +285,13 @@ impl Traced for crate::tree::BillboardMaterial {
     }
 }
 
+/// The plants' shade, burning and tint are in the vertices the scene grows (nvf-pathtrace grass.wgsl).
+impl Traced for crate::grass::GrassInstancedMaterial {
+    fn draft(&self) -> Option<Draft> {
+        leaves(&self.base)
+    }
+}
+
 impl Traced for crate::tree::BarkMaterial {
     fn draft(&self) -> Option<Draft> {
         standard(&self.base, Blended(None)).map(plain_emission)

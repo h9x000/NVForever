@@ -50,6 +50,7 @@ pub(super) struct Stats {
     built: u64,
     vertices: u64,
     moved: u64,
+    grown: u64,
     tops: u32,
     since: Instant,
 }
@@ -70,7 +71,7 @@ impl Stats {
             }
         });
         let zero = Sum::default();
-        Stats { timer, extraction: zero, preparation: zero, recording: zero, gpu: zero, built: 0, vertices: 0, moved: 0, tops: 0, since: Instant::now() }
+        Stats { timer, extraction: zero, preparation: zero, recording: zero, gpu: zero, built: 0, vertices: 0, moved: 0, grown: 0, tops: 0, since: Instant::now() }
     }
 
     /// The frame's work in an encoder of its own, so that what wgpu does as the encoder ends (it looks
@@ -127,16 +128,17 @@ impl Stats {
         self.built += c.built as u64;
         self.vertices += u64::from(c.built_vertices);
         self.moved += u64::from(c.moved_vertices);
+        self.grown += u64::from(c.grown_vertices);
         self.tops += u32::from(c.top);
         if self.since.elapsed() < EVERY {
             return;
         }
         info!(
-            "path tracing: {} shapes ({} known entities), {} structures and {} skinned, {} meshes waiting, {} left out; ms: extraction {}, preparation {}, recording {}, GPU builds {}; {} meshes of {} vertices built, {} vertices moved, the top level built {} times",
-            c.shapes, shapes.known_entities(), c.structures, c.skinned, c.waiting, c.barred, self.extraction, self.preparation, self.recording, self.gpu, self.built, self.vertices, self.moved, self.tops,
+            "path tracing: {} shapes ({} known entities), {} structures and {} skinned, {} patches of grass ({} vertices, {} grown), {} meshes waiting, {} left out; ms: extraction {}, preparation {}, recording {}, GPU builds {}; {} meshes of {} vertices built, {} vertices moved, the top level built {} times",
+            c.shapes, shapes.known_entities(), c.structures, c.skinned, c.grass, c.grass_vertices, self.grown, c.waiting, c.barred, self.extraction, self.preparation, self.recording, self.gpu, self.built, self.vertices, self.moved, self.tops,
         );
         let timer = self.timer.take();
         let zero = Sum::default();
-        *self = Stats { timer, extraction: zero, preparation: zero, recording: zero, gpu: zero, built: 0, vertices: 0, moved: 0, tops: 0, since: Instant::now() };
+        *self = Stats { timer, extraction: zero, preparation: zero, recording: zero, gpu: zero, built: 0, vertices: 0, moved: 0, grown: 0, tops: 0, since: Instant::now() };
     }
 }
