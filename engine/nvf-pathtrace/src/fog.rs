@@ -44,6 +44,9 @@ pub struct Medium {
     pub phase: f32,
     /// The share scattered every way alike, beside those lobes.
     pub even: f32,
+    /// The share it takes of what comes from every side (sky, room, glowing surfaces): less keeps the
+    /// shafts and halos clear of an even veil.
+    pub room: f32,
     /// It lies at `ground` (scene space) and thins above by e every `height`; 0: the same everywhere.
     pub height: f32,
     pub ground: f32,
@@ -75,6 +78,7 @@ impl Medium {
         out[16] = if reset { RESET } else { 0 };
         out[17] = self.wisps.to_bits();
         out[18] = self.even.to_bits();
+        out[19] = self.room.to_bits();
         out
     }
 }
@@ -239,7 +243,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15,
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15, room: 1.0,
         drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };

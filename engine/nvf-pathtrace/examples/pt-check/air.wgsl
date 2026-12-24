@@ -44,7 +44,7 @@ fn air_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             let to = pt_lamps[k].position - p;
             let d = max(length(to), 1e-3);
             if d < 13.0 || pt_visible(p, to / d, 0.01, d - 12.0, PT_MASK_ALL) {
-                light += pt_lamp_light(pt_lamps[k], p) * air_phase(dot(to / d, view));
+                light += pt_lamp_light(pt_lamps[k], pt_lamps[k].position - to / d * max(d, 48.0)) * air_phase(dot(to / d, view));
             }
         }
         if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && pt_visible(p, pt_info.sun_to, 0.01, 1e6, PT_MASK_ALL) {

@@ -64,6 +64,8 @@ const PT_FOG_FAR: f32 = 1.0e6;
 // The most light one frame's point gives a cell [design]: a ray that happens on a small bright tube
 // must not flash.
 const PT_FOG_MOST: f32 = 12.0;
+// Nor nearer than this [design]: many lamps hang in the air with no fixture, and a hot core would show it.
+const PT_FOG_NEAR: f32 = 48.0;
 // How far the sky's light in the air goes to grey [design]: dust is no blue haze.
 const PT_FOG_SKY_GREY: f32 = 0.7;
 // A shaft's border, as a share of its half width, over which it fades.
@@ -79,13 +81,13 @@ fn pt_fog_phase(cosine: f32) -> f32 {
 
 struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, shaft: bool, quick: bool }
 
-// `half`: half the cell's width. Nearer than that the light is no brighter: a cell beside a bulb would
+// `half_width`: half the cell's width. Nearer than that the light is no brighter: a cell beside a bulb would
 // flash as its point moves.
 fn pt_fog_lamp(lamp: PtLamp, p: vec3<f32>, view: vec3<f32>, half_width: f32) -> PtAirLight {
     var out: PtAirLight;
     let to = lamp.position - p;
     let d = max(length(to), 1e-3);
-    let held = max(d, half_width);
+    let held = max(d, max(half_width, PT_FOG_NEAR));
     if held >= lamp.range {
         return out;
     }
@@ -211,7 +213,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        out.light += min(found, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY);
+        out.light += min(found, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
     }
     return out;
 }
@@ -302,11 +304,21 @@ fn pt_fog_noise(at: vec3<f32>) -> f32 {
     return sum;
 }
 
+// One octave, `wide` units across: its mean where a cell is too long to show it (it would boil as the
+// eye moves).
+fn pt_fog_octave(at: vec3<f32>, wide: f32, cell: f32) -> f32 {
+    let shown = 1.0 - smoothstep(0.35, 0.8, cell / wide);
+    if shown <= 0.0 {
+        return 0.5;
+    }
+    return mix(0.5, pt_fog_noise(at / wide), shown);
+}
+
 // What the air at `p` takes from a ray a unit of its way.
-fn pt_fog_extinction(p: vec3<f32>, depth: f32) -> f32 {
+fn pt_fog_extinction(p: vec3<f32>, depth: f32, cell: f32) -> f32 {
     let world = p + pt_info.origin;
     let drift = pt_fog.drift.xyz;
-    let wisps = 0.65 * pt_fog_noise((world + drift) / 260.0) + 0.35 * pt_fog_noise((world + 1.7 * drift) / 97.0);
+    let wisps = 0.65 * pt_fog_octave(world + drift, 260.0, cell) + 0.35 * pt_fog_octave(world + 1.7 * drift, 97.0, cell);
     let height = exp(-max(p.y - pt_fog.drift.w, 0.0) * pt_fog.air.w);
     let end = 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth);
     return pt_fog.air.y * (1.0 + pt_fog.wisps * (2.0 * wisps - 1.0)) * height * select(1.0, end, pt_fog.curve.w < pt_fog.curve.z);
@@ -337,8 +349,8 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let far = pt_fog_depth(f32(z) + 1.0);
         let middle = pt_fog_depth(f32(z) + 0.5);
-        let e = pt_fog_extinction(pt_frame.eye + way * middle, middle);
         let d = (far - near) * stretch;
+        let e = pt_fog_extinction(pt_frame.eye + way * middle, middle, d);
         let kept = exp(-e * d);
         // The slice's own dimming of its light, exactly (Hillaire).
         let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);

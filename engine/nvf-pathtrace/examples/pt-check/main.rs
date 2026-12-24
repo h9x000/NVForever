@@ -318,7 +318,7 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 
 /// The air of the checks; air.wgsl has the same numbers.
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 1.0, drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 

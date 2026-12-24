@@ -2445,6 +2445,13 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .chain(effect.iter())
         .flat_map(|c| c.materials.iter().filter(|m| m.target == MaterialTarget::Alpha).map(|m| m.shape.clone()))
         .collect();
+    let scrolled_shapes: HashSet<String> = idle
+        .iter()
+        .chain(door.iter().flat_map(|d| [&d.open, &d.close]))
+        .chain(groups.iter())
+        .chain(effect.iter())
+        .flat_map(|c| c.materials.iter().filter(|m| matches!(m.target, MaterialTarget::UvOffset(_) | MaterialTarget::UvScale(_) | MaterialTarget::UvRotate)).map(|m| m.shape.clone()))
+        .collect();
     // Nodes a clip of the rig shows and hides (`NiVisController`): their shapes are
     // built even when the file hides them, and spawn hidden in the rig.
     let vis_nodes: HashSet<String> = idle
@@ -2643,7 +2650,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
-        if let Some(share) = crate::room_rays::beam_share(&props, data) {
+        if let Some(share) = crate::room_rays::beam_share(&props, data, scrolled_shapes.contains(&shape_name)) {
             let c = material.base.base_color.to_linear();
             material.base.base_color = Color::LinearRgba(LinearRgba::new(c.red * share, c.green * share, c.blue * share, c.alpha));
             info!("{path}: the painted beam {shape_name} is drawn at {:.0} % of its brightness", share * 100.0);

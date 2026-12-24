@@ -48,8 +48,8 @@ const ROOM_WAY: f32 = 700.0;
 /// or an overcast sky.
 const DAY: f32 = 8.0e-6;
 const LOW_SUN: f32 = 7.0e-5;
-const NIGHT: f32 = 1.5e-5;
-const STRIP: f32 = 3.0e-5;
+const NIGHT: f32 = 8.0e-6;
+const STRIP: f32 = 2.0e-5;
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -63,6 +63,11 @@ const FOLLOWS: f32 = 4.0;
 const FORWARD: f32 = 0.76;
 const FORWARD_INDOORS: f32 = 0.5;
 const EVEN: f32 = 0.15;
+
+/// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
+/// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
+const ROOM_LIGHT: f32 = 0.2;
+const SKY_LIGHT: f32 = 0.6;
 
 /// The irradiance of a window's daylight in its opening, for a daylight colour of 1.
 const WINDOW: f32 = 3.0;
@@ -189,14 +194,14 @@ impl Place<'_, '_> {
         let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), height: 0.0, ground: 0.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             let extinction = room(cell) * tuned("air-indoors", 1.0) * amount;
-            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
+            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
         } else {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
             let extinction = outdoors([day, dusk, night], sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
-            let medium = Medium { end: 12_000.0, thins: 9000.0, near: 600.0, extinction, phase: tuned("air-forward", FORWARD).min(0.95), height: HEIGHT, ground: kept.ground, ..common };
+            let medium = Medium { end: 12_000.0, thins: 9000.0, near: 600.0, extinction, phase: tuned("air-forward", FORWARD).min(0.95), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT), ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
@@ -222,7 +227,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();

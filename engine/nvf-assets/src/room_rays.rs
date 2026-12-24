@@ -457,17 +457,22 @@ fn read_rays(data: &GameData, path: &str) -> Option<Vec<RayShape>> {
 /// it stands for (nvforever's path tracer, whose air the lamps and the windows light) [design].
 static PAINTED_BEAMS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
+/// The shortest painted beam that stands for light in the air, in game units [design]: muzzle flashes and
+/// laser sights are made of the same cards, 14 to 59 long; the shortest lamp's beam is 174 [observed: every
+/// model of the game's archives].
+const LEAST_BEAM: f32 = 150.0;
+
 /// Set before the first model is read: a material keeps the share it was made with.
 pub fn set_painted_beams(share: f32) {
     PAINTED_BEAMS.store(share.to_bits(), Ordering::Relaxed);
 }
 
 /// The share for this shape, where beams are dimmed and it is one: unlit, added to the frame, moved by
-/// no clip, and cards that fade along one direction from a bright end ([`RayBeam::is_long`]). Never
+/// no clip (`scrolled`: its texture is: flames, waterfalls, smoke), and cards that fade along one direction from a bright end ([`RayBeam::is_long`]). Never
 /// told by a name [design].
-pub(crate) fn beam_share(props: &Props, data: &Struct) -> Option<f32> {
+pub(crate) fn beam_share(props: &Props, data: &Struct, scrolled: bool) -> Option<f32> {
     let share = f32::from_bits(PAINTED_BEAMS.load(Ordering::Relaxed));
-    (share != 1.0 && is_painted_beam(props, data)).then_some(share)
+    (share != 1.0 && !scrolled && is_painted_beam(props, data)).then_some(share)
 }
 
 fn is_painted_beam(props: &Props, data: &Struct) -> bool {
@@ -476,7 +481,7 @@ fn is_painted_beam(props: &Props, data: &Struct) -> bool {
         return false;
     }
     let (verts, tris, alphas) = cards(props, data);
-    ray_beam_why(&verts, &tris, alphas.as_deref()).is_ok_and(|b| b.is_long())
+    ray_beam_why(&verts, &tris, alphas.as_deref()).is_ok_and(|b| b.is_long() && b.length >= LEAST_BEAM)
 }
 
 /// A shape's vertices, triangles and drawn alphas, in its own space, as its mesh (nif_spawn) is.
