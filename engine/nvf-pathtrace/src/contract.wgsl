@@ -32,8 +32,9 @@ const PT_MASK_PLAYER: u32 = 0x04u;   // the player's own body: not for rays that
 const PT_MASK_FIXTURE: u32 = 0x08u;  // a lamp's housing: rays toward lamps pass it
 const PT_MASK_FOLIAGE: u32 = 0x10u;
 const PT_MASK_WATER: u32 = 0x20u;    // `pt_visible` passes it: what lies under it is lit through it
-const PT_MASK_ALL: u32 = 0xffu;
-const PT_MASK_LAMP: u32 = 0xf7u;     // everything but fixtures
+const PT_MASK_GLASS: u32 = 0x40u;    // dims and tints the light that passes it, and stops no ray
+const PT_MASK_ALL: u32 = 0xbfu;      // everything that stops a ray, and water
+const PT_MASK_LAMP: u32 = 0xb7u;     // the same but fixtures
 
 struct PtInfo {
     origin: vec3<f32>,
@@ -86,6 +87,8 @@ const PT_FLAG_DOUBLE_SIDED: u32 = 16u;
 const PT_FLAG_FLIP_NORMAL_Y: u32 = 32u;
 const PT_FLAG_CULL_BACK: u32 = 64u;       // rays pass its back faces
 const PT_FLAG_HAS_LAMP: u32 = 128u;       // a placed lamp stands for its emission
+const PT_FLAG_GLASS: u32 = 1024u;         // light goes through it (`pt_glass`)
+const PT_FLAG_PANE: u32 = 2048u;          // of an instance: glass standing in a window
 
 struct PtLamp {
     position: vec3<f32>, range: f32,
@@ -138,9 +141,11 @@ struct PtWords { words: array<u32> }
 // THE SCENE'S LIBRARY, which the integrator calls:
 //   scene.wgsl
 //     struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool,
-//                    object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }   // t < 0: a miss
+//                    object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32>,    // t < 0: a miss
+//                    through: vec3<f32> }   // the light the glass before it lets through
 //     fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit
 //     fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool
+//     fn pt_light_through(the same) -> vec3<f32>          // pt_visible, times what glass lets through
 //     (alpha-tested candidates are held against their cutoff in both)
 //   material.wgsl
 //     struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>,

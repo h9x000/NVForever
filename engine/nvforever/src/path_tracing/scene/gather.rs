@@ -7,7 +7,7 @@
 //! changed ([`gather`]), and, since not every reason can be watched (a reference's marks, a draw
 //! distance), [`SWEEP`] of the known ones a frame in turn.
 
-use super::judge::{self, Above, Verdict, Waiting};
+use super::judge::{self, Above, Meets, Verdict, Waiting};
 use super::SceneOrigin;
 use crate::grass::{GrassChunk, GrassInstancedMaterial};
 use crate::limbs::ActorRig;
@@ -74,6 +74,8 @@ pub(super) struct Shape {
     pub(super) place: Affine3A,
     /// A patch of grass's middle in the world (elsewhere 0).
     pub(super) middle: Vec3,
+    /// Glass that stands in a window.
+    pub(super) pane: bool,
 }
 
 /// What a grass material's patches are grown with (grass.rs `GrassInstanced`).
@@ -247,7 +249,7 @@ type Drawn<'a> = (
         Option<&'a MeshMaterial3d<StandardMaterial>>,
     ),
     (Has<SkinnedMesh>, Option<&'a LeafOrder>, Has<crate::light_shadows::LightFixture>),
-    (Has<crate::solid_cores::SolidCore>, Has<crate::effect_shaders::Overlay>, Has<crate::fsr::FsrReactive>),
+    (Option<&'static crate::solid_cores::SolidCore>, Has<crate::effect_shaders::Overlay>, Has<crate::fsr::FsrReactive>, Option<&'static bevy::camera::primitives::Aabb>),
 );
 
 type Touched = (
@@ -324,7 +326,7 @@ fn above(world: &MainWorld, e: Entity) -> Above {
 
 impl Shapes {
     fn judge(&mut self, world: &MainWorld, slots: PlaceSlots, e: Entity) {
-        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass, board, water, plain), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
+        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass, board, water, plain), (skinned, orders, fixture), (core, overlay, particles, bounds))) = world.drawn.get(e) else {
             self.forget(e);
             return;
         };
@@ -345,7 +347,8 @@ impl Shapes {
         };
         let shape = material.ok_or("no material a ray knows").and_then(|material| {
             for (is, why) in [
-                (core, "the solid core of a shape that is there itself"),
+                // The blend a lasting core belongs to is left out, and its core stands for it.
+                (core.is_some_and(|c| !c.always()), "a solid core that comes and goes with the light in the air"),
                 (overlay, "an effect over a shape that is there itself"),
                 (particles, "particles"),
                 (!visible.get(), judge::HIDDEN),
@@ -383,7 +386,7 @@ impl Shapes {
                 }
                 form = Form::Grass { first: tag.value, plants };
             }
-            let mut foliage = foliage;
+            let (mut foliage, mut glass, mut pane) = (foliage, false, false);
             if let Some(id) = nif {
                 let held = match self.verdicts.get(&id) {
                     Some(v) => *v,
@@ -393,7 +396,10 @@ impl Shapes {
                         v
                     }
                 };
-                held?;
+                if let Meets::Glass { window } = held? {
+                    glass = true;
+                    pane = window && bounds.is_some_and(|b| judge::flat(b.half_extents.into()));
+                }
                 foliage = false;
             }
             Ok(Shape {
@@ -402,10 +408,15 @@ impl Shapes {
                 // order, so it keeps one.
                 mesh: orders.map_or(mesh.0.id(), |o| o.meshes[0].id()),
                 material,
-                mask: if water.is_some() { MASK_WATER } else { judge::mask(above(world, e), body, fixture, foliage) },
+                mask: match () {
+                    () if water.is_some() => MASK_WATER,
+                    () if glass => judge::glass_mask(above(world, e), body, fixture, skinned)?,
+                    () => judge::mask(above(world, e), body, fixture, foliage),
+                },
                 form,
                 place: place.affine(),
                 middle,
+                pane,
             })
         });
         self.set(e, nif, shape);
@@ -590,7 +601,7 @@ mod tests {
     const OUT: Result<Shape, &str> = Err("out");
 
     fn shape(entity: Entity, form: Form) -> Shape {
-        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO }
+        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO, pane: false }
     }
 
     #[test]

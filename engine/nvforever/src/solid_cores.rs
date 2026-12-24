@@ -134,6 +134,13 @@ pub struct SolidCore {
     always: bool,
 }
 
+impl SolidCore {
+    /// Whether it stands at all times, for a shape that is solid to the eye.
+    pub(crate) fn always(&self) -> bool {
+        self.always
+    }
+}
+
 /// A watched mesh: the material it draws with and its core.
 struct Watched {
     source: AssetId<NifMaterial>,

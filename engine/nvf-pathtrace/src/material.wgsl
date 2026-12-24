@@ -480,3 +480,38 @@ fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
     }
     return alpha >= m.cutoff;
 }
+
+// What one glass surface does to the light that passes it [design]: it keeps its alpha's share, at least
+// what a clean pane reflects and never nearly all, and gives the rest its colour, the more the denser it
+// is. The game's colours are dark, so of the colour only the hue counts.
+const PT_GLASS_CLEAR: f32 = 0.92;
+const PT_GLASS_LEAST: f32 = 0.35;
+// The share of its dirt a window's pane keeps [design]: the light a room is given at its windows is set for
+// how it looks behind them.
+const PT_GLASS_PANE: f32 = 0.35;
+fn pt_glass_factor(alpha: f32, color: vec3<f32>) -> vec3<f32> {
+    let most = max(color.r, max(color.g, color.b));
+    var hue = vec3<f32>(1.0);
+    if most > 1e-4 {
+        hue = max(color, vec3<f32>(0.0)) / most;
+    }
+    return clamp(1.0 - alpha, PT_GLASS_LEAST, PT_GLASS_CLEAR) * mix(vec3<f32>(1.0), hue, saturate(2.0 * alpha));
+}
+
+// The same at a candidate of a PT_FLAG_GLASS shape: material x vertex x texel, as the picture blends it.
+// Below 0 where it is solid (a sheet of cutlery and tumblers holds both).
+fn pt_glass(instance: u32, primitive: u32, bary: vec2<f32>) -> vec3<f32> {
+    let m = pt_materials[pt_instances[instance].material];
+    let v = pt_m_vertices(instance, primitive, bary);
+    let at = v.geometry.uv0_at;
+    let uv0 = pt_m_uv(v, at, 0u) * v.weight.x + pt_m_uv(v, at, 1u) * v.weight.y + pt_m_uv(v, at, 2u) * v.weight.z;
+    var color = m.base * pt_m_vec4(v, v.geometry.color_at, vec4<f32>(1.0));
+    if m.base_tex != PT_NONE {
+        color *= textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], pt_m_uv_of(m, uv0), 0.0);
+    }
+    if color.a >= m.cutoff {
+        return vec3<f32>(-1.0);
+    }
+    let share = select(1.0, PT_GLASS_PANE, (pt_instances[instance].flags & PT_FLAG_PANE) != 0u);
+    return pt_glass_factor(saturate(color.a) * share, color.rgb);
+}
