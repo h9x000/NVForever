@@ -1,0 +1,29 @@
+[[scenario]]
+name = "path-tracing-interior"
+source = "docs/design/path-tracing.md: the row Path tracing on in a room lit by lamps (the Prospector Saloon): the device admitted, the kernels made, frames traced and denoised, and the player's Ambient occlusion named as resting"
+note = "needs a GPU and driver with ray queries: elsewhere the row refuses itself and this fails. FSR at Ultra Performance: the fewest pixels traced, and only with an upscaler does the log say that a frame was traced (path_tracing/rr.rs `decide`)."
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvf-pathtrace/src/**", "engine/nvf-pathtrace/Cargo.toml", "engine/nvforever/src/path_tracing.rs", "engine/nvforever/src/path_tracing/**",
+  "engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/**", "engine/nvf-assets/src/surface_pt.wesl",
+]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--upscaler", "fsr", "--upscaler-quality", "ultra-performance", "--no-voice", "--no-messages", "--graphics-only", "path-tracing,ambient-occlusion"]
+run_seconds = 18
+order = [[
+  "path tracing: on (Physical lighting with it); switched off while it acts: ambient occlusion",
+  { re = 'path tracing: the kernels: [\d.]+ ms on a thread of their own', label = "the kernels made (the saloon)" },
+  { text = "path tracing: the built-in denoiser (DLSS does not draw the camera)", label = "a frame was traced, and the built-in denoiser took it (the saloon)" },
+]]
+expect = [
+  { re = 'path tracing: on \((?!Physical lighting)', count = 1, label = "the device admitted, by its name (the saloon)" },
+  { text = "path tracing: on (Physical lighting with it)", count = 1, label = "the start's line said once (the saloon)" },
+  { re = 'surface buffer: on \(.*readers: .*the path tracer', count = 1, label = "the surfaces written for the path tracer (the saloon)" },
+]
+forbid = [
+  { re = '\sERROR\s', label = "an ERROR line (the saloon)" },
+  { text = "path tracing: refused", label = "the device or the scene refuses it (the saloon)" },
+  { text = "no light is added", label = "the picture's format is not the composite's (the saloon)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the traced passes (the saloon)" },
+  { text = "Shader validation error", label = "a shader that writes the surfaces does not compile (the saloon)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the saloon)" },
+]

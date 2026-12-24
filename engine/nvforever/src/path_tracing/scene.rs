@@ -84,7 +84,7 @@ fn answer(features: wgpu::Features, limits: &wgpu::Limits, info: &wgpu::AdapterI
 
 fn admit(mut commands: Commands, adapter: Res<RenderAdapter>, device: Res<RenderDevice>, queue: Res<RenderQueue>, mut settings: ResMut<MeshAllocatorSettings>) {
     let info = adapter.get_info();
-    let made = answer(device.features(), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
+    let made = answer(crate::rt_settings::ray_features(device.wgpu_device()), &device.limits(), &info).and_then(|anyway| structures::Scene::new(device.wgpu_device(), &queue).map(|scene| (scene, anyway)));
     match made {
         Ok((scene, anyway)) => {
             if let Some(line) = anyway {

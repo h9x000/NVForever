@@ -1,8 +1,8 @@
 // The light in the air [design]: dust and mist that lamps, the sun and the sky shine through, on a grid
 // of cells in the view (froxels), as in S. Hillaire, "Physically Based and Unified Volumetric Rendering
 // in Frostbite", and B. Wronski, "Volumetric Fog" (both SIGGRAPH 2014) [documented], with traced rays
-// in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, lamp_ray.wgsl and
-// fog_grid.wgsl. Three kernels, each with a group 0 of its own:
+// in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, lamp_ray.wgsl,
+// aim.wgsl and fog_grid.wgsl. Three kernels, each with a group 0 of its own:
 //
 //   pt_fog_reach   how far each column of cells is seen;
 //   pt_fog_light   the light each cell's air would send to the eye were it all scattered, from one
@@ -131,9 +131,10 @@ struct PtAir { light: vec3<f32>, quick: bool }
 // The light a unit of scattering at `p` sends to the eye, `view` the way there from the eye.
 fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool) -> PtAir {
     var out: PtAir;
-    // Lamps and shafts: one kept of a few, by the light it would bring unshadowed (as `pt_direct`).
+    // Lamps in reach and shafts: one kept of a few, by the light it would bring unshadowed (as `pt_direct`).
     let pick = pt_random2();
-    let lamps = pt_info.lamp_count;
+    var near = pt_lamps_near(p);
+    let lamps = near.count;
     let tries = min(lamps, u32(pt_fog.rates.z));
     let every = f32(lamps) / f32(max(tries, 1u));
     let shafts = u32(pt_fog.rates.w);
@@ -148,7 +149,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         var scale = 1.0;
         if i < tries {
             let index = min(select(u32((f32(i) + pick.x) * every), i, tries == lamps), lamps - 1u);
-            way = pt_fog_lamp(pt_lamps[index], p, view, half_width);
+            way = pt_fog_lamp(pt_lamps[pt_lamp_nth(&near, index)], p, view, half_width);
             scale = every;
         } else {
             way = pt_fog_shaft(pt_shafts[i - tries], p, view);

@@ -35,7 +35,7 @@ pub const FRAME_REFERENCE: u32 = 2;
 pub const INFO_WORDS: usize = 16;
 pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
-pub const MATERIAL_WORDS: usize = 32;
+pub const MATERIAL_WORDS: usize = 36;
 pub const LAMP_WORDS: usize = 16;
 pub const FRAME_WORDS: usize = 84;
 pub const CLOUD_WORDS: usize = 8;
@@ -125,6 +125,7 @@ pub struct Material {
     pub metallic: f32,
     pub transmission: f32,
     pub spare: [f32; 6],
+    pub look: [f32; 4],
 }
 
 impl Default for Material {
@@ -149,6 +150,7 @@ impl Default for Material {
             metallic: 0.0,
             transmission: 0.0,
             spare: [0.0; 6],
+            look: [0.0; 4],
         }
     }
 }
@@ -166,7 +168,8 @@ impl Material {
             .chain([self.roughness])
             .chain(self.uv_y)
             .chain([self.reflectance, self.metallic, self.transmission])
-            .chain(self.spare);
+            .chain(self.spare)
+            .chain(self.look);
         for (word, value) in out[8..].iter_mut().zip(floats) {
             *word = value.to_bits();
         }

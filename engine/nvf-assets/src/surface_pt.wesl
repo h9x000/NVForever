@@ -64,19 +64,35 @@ fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
         return e;
     }
     let shines = smoothstep(0.25, 0.9, most);
-    let pure = mix(vec3(1.0), e / most, 0.8 * shines);
-    let lit = e * pure * mix(1.0, 3.0, shines);
+    // Purer only where it has a colour: the grey rim of a dirty pane would turn green.
+    let coloured = smoothstep(0.25, 0.7, 1.0 - min(e.r, min(e.g, e.b)) / most);
+    let pure = mix(vec3(1.0), e / most, 0.6 * shines * coloured);
+    let lit = e * pure * mix(1.0, 6.0, shines);
     return lit * min(1.0, 16.0 / max(max(lit.r, max(lit.g, lit.b)), 1e-4));
 }
 
-// The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
-// nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
-// floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
-// Only for the surfaces nif_material.wesl calls it for: the landscape, cloth, leaves, material sets of
-// their own and shapes without a highlight are left as they are (as material.wgsl `pt_m_gloss`).
-fn nvf_pt_gloss(roughness: f32, reflectance: f32) -> vec2<f32> {
-    let m = smoothstep(0.02, 0.32, reflectance);
-    return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
+// The look of a surface's class (nvf-assets surface_class.rs packs it, three bytes a float) where its
+// mask reads `mask`: x roughness, y reflectance, z metallic, w the gain of a metal's colour. The mask
+// is taken against the mean and the spread of its own texture; a flat one weighs nothing and gives
+// the class's middle.
+fn nvf_pt_look_bytes(v: f32) -> vec3<f32> {
+    let w = u32(v);
+    return vec3<f32>(f32(w & 255u), f32((w >> 8u) & 255u), f32(w >> 16u)) / 255.0;
+}
+
+fn nvf_pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
+    let surface = nvf_pt_look_bytes(look.x);
+    let metal = nvf_pt_look_bytes(look.y);
+    let read = nvf_pt_look_bytes(look.z);
+    let t = smoothstep(-1.5, 1.5, (mask - read.x) * read.y * 100.0);
+    let h = 0.5 + (t - 0.5) * read.z;
+    let metallic = mix(metal.x, metal.y, smoothstep(metal.z, 1.0, h));
+    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * nvf_pt_look_bytes(look.w).z);
+}
+
+// Whether that mask is the environment map's own, not the normal map's alpha.
+fn nvf_pt_look_env_mask(look: vec4<f32>) -> bool {
+    return ((u32(look.w) >> 8u) & 1u) != 0u;
 }
 
 // The four targets for the surface `in`, as the lighting call would have taken it. `face`: the
@@ -115,7 +131,7 @@ fn nvf_pt_foliage(in: PbrInput, kind: u32) -> NvfPtSurface {
     return nvf_pt_surface(in, nvf_pt_facing(leant, in.V), kind, PT_FOLIAGE_TRANSMISSION, 1.0);
 }
 
-// The base colour of an authored metal, lifted by its set's gain: nif_material.wesl
+// The base colour of a metal, lifted by its authored set's gain or its class's: nif_material.wesl
 // `nvf_metal_base`, which is compiled only in a view with a cube of its own.
 fn nvf_pt_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     let brightest = max(max(base.r, base.g), max(base.b, 1e-4));

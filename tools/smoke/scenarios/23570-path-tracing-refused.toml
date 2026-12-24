@@ -1,0 +1,28 @@
+[[scenario]]
+name = "path-tracing-refused"
+source = "docs/design/path-tracing.md \"Refusal\": the row Path tracing on and a device without ray queries (test aid NVF_PLAY_DEBUG_NO_RAY_QUERIES): refused with why, and the player's own Ambient occlusion, Sun shafts and Cloud shadows draw in the same run"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch); any GPU."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/path_tracing.rs", "engine/nvforever/src/path_tracing/scene.rs", "engine/nvforever/src/path_tracing/settings.rs", "engine/nvforever/src/rt_settings.rs", "engine/nvf-pathtrace/src/lib.rs"]
+env = { NVF_PLAY_DEBUG_NO_RAY_QUERIES = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "Goodsprings", "--play", "--size", "960x540", "--hour", "12", "--no-voice", "--no-messages", "--graphics-only", "path-tracing,ambient-occlusion,light-shafts,cloud-shadows"]
+run_seconds = 16
+order = [[
+  { re = 'graphics: .*path tracing', label = "the row is on at the start" },
+  "path tracing: refused: the device has no ray queries. The rows' own lighting draws instead; Physical lighting stays on",
+  { re = 'graphics: (?!.*path tracing)(?=.*ambient occlusion)(?=.*sun shafts)(?=.*cloud shadows)', label = "the player's own rows act again" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "Ambient occlusion drawn after the refusal" },
+]]
+expect = [
+  { text = "ray-traced lighting: no ray queries on this device; the rows are greyed", count = 1, label = "the rows say so too" },
+  { text = "surface buffer: off: path tracing was refused", count = 1, label = "the surfaces are no longer written" },
+]
+forbid = [
+  { re = 'path tracing: on \((?!Physical lighting)', label = "the device admitted all the same" },
+  { text = "path tracing: the built-in denoiser", label = "a frame traced after the refusal" },
+  { re = '\sERROR\s', label = "an ERROR line (refused)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (refused)" },
+  { text = "Shader validation error", label = "a shader that does not compile (refused)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (refused)" },
+]

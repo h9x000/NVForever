@@ -574,6 +574,7 @@ impl SourceStamp {
         hash_vec4(&mut h, e.soft);
         e.skin.hash(&mut h);
         e.foliage.hash(&mut h);
+        hash_vec4(&mut h, e.look);
         Self(h.finish())
     }
 }
@@ -2245,6 +2246,7 @@ mod tests {
             extension.anti_tiling => !e.anti_tiling,
             extension.skin => !e.skin,
             extension.foliage => !e.foliage,
+            extension.look => Vec4::splat(0.371),
         }
     }
 

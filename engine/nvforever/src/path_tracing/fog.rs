@@ -270,7 +270,7 @@ fn record(
         *air = AirWork::default();
         return;
     };
-    let (Some(bindings), Some(fogger), Some(no_motion)) = (bindings, kernels.fogger(), work.no_motion()) else { return };
+    let (Some(bindings), Some(fogger), Some(tracer), Some(no_motion)) = (bindings, kernels.fogger(), kernels.tracer(), work.no_motion()) else { return };
     let Some(surfaces) = surfaces(buffer, prepass, &no_motion) else { return };
     let device = device.wgpu_device();
     let AirWork { fog, of } = &mut *air;
@@ -282,7 +282,7 @@ fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_fog");
-    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, [&bindings.scene, &bindings.arrays], fog);
+    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, [&bindings.scene, &bindings.arrays], tracer.aim(), fog);
     span.end(ctx.command_encoder());
     *of = Some((frame.number, seen.place));
 }

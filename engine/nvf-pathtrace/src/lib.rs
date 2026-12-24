@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aim;
 pub mod denoise;
 pub mod fog;
 pub mod guides;
@@ -52,8 +53,8 @@ pub fn supported(features: wgpu::Features, limits: &wgpu::Limits) -> Result<(), 
     if limits.max_binding_array_sampler_elements_per_shader_stage < SAMPLERS {
         return Err("the device binds too few samplers in an array".into());
     }
-    if limits.max_bind_groups < 3 {
-        return Err("the device binds fewer than 3 groups".into());
+    if limits.max_bind_groups < 4 {
+        return Err("the device binds fewer than 4 groups".into());
     }
     Ok(())
 }

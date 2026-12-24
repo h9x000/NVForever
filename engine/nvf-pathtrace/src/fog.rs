@@ -2,6 +2,7 @@
 //! daylight throws through windows ([`Shaft`]), and the passes that fill it, between the trace and the
 //! composite.
 
+use crate::aim::{self, AIM, Aim};
 use crate::layout::{bytes, kernel};
 use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, group, texture};
 use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, TextureView};
@@ -24,7 +25,7 @@ const RESET: u32 = 1;
 
 pub fn fog_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, LAMP_RAY, GRID, FOG]);
+    parts.extend([COMMON, LAMP_RAY, AIM, GRID, FOG]);
     kernel(&parts)
 }
 
@@ -201,17 +202,18 @@ pub struct Fogger {
 impl Fogger {
     /// As [`crate::trace::Tracer::new`].
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Fogger, String> {
+        let aimed = aim::layout(device);
         let rows = || Entries::new(ShaderStages::COMPUTE).uniform();
         let reach = rows().textures(1, TextureSampleType::Depth).outputs(&[REACH_FORMAT]);
-        let light = rows().rows().floats(1).volume().sampler().volume_output(FORMAT);
+        let light = rows().read().floats(1).volume().sampler().volume_output(FORMAT);
         let sum = rows().volume().volume_output(FORMAT);
-        let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays], cache);
+        let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
         Ok(Fogger { reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
     }
 
-    /// The frame's light in the air, after [`Fog::write`]. `depth`: the surfaces'. A frame left out must
+    /// The frame's light in the air, after [`Fog::write`] and the tracer, whose `aim` it takes. `depth`: the surfaces'. A frame left out must
     /// be followed by one that is written with `reset`.
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: [&wgpu::BindGroup; 2], fog: &mut Fog) {
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: [&wgpu::BindGroup; 2], aim: &Aim, fog: &mut Fog) {
         let view = BindingResource::TextureView;
         let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
@@ -219,7 +221,7 @@ impl Fogger {
             let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(kernel.label), timestamp_writes: None });
             pass.set_pipeline(&kernel.pipeline);
-            for (i, group) in [&own, scene[0], scene[1]].into_iter().enumerate() {
+            for (i, group) in [&own, scene[0], scene[1], aim.group()].into_iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);
             }
             let [x, y, z] = groups;

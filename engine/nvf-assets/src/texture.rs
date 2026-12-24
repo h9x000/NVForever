@@ -247,6 +247,8 @@ pub struct WorkerTextures {
     opaques: Mutex<HashMap<String, bool>>,
     /// Whether a texture has a solid texel, by resolved path ([`Self::solid_texels`]).
     solids: Mutex<HashMap<String, SolidTexels>>,
+    /// The mean and spread of a texture's texels, by resolved path ([`Self::texel_stats`]).
+    stats: Mutex<HashMap<String, Option<TexelStats>>>,
     /// Authored material sets' scalar files and warnings (`crate::authored::find`), shared
     /// by the main thread and the workers.
     pub(crate) authored: crate::authored::Memo,
@@ -2674,6 +2676,81 @@ impl WorkerTextures {
         let path = resolved_path(raw_path, |p| data.vfs.exists(p));
         remembered(&self.solids, path, |path| data.read(path).and_then(|bytes| alpha_solidity(&bytes)).unwrap_or(SolidTexels::None))
     }
+
+    /// The texels of the texture at a NIF texture path ([`texel_stats`]), of a small level; `None`
+    /// for a file that is missing, does not parse or cannot be decoded here (BC7). Asked only in a
+    /// path traced run (`crate::surface_class`). Read once per file and remembered, as
+    /// [`Self::alpha_is_mask`].
+    pub fn texel_stats(&self, raw_path: &str, data: &GameData) -> Option<TexelStats> {
+        let path = resolved_path(raw_path, |p| data.vfs.exists(p));
+        remembered(&self.stats, path, |path| read_texel_stats(data, path))
+    }
+}
+
+/// A texture's texels, all shares of 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexelStats {
+    /// The mean luminance, linear.
+    pub luminance: f32,
+    pub alpha: crate::surface_class::Mask,
+    /// Of the red channel as stored (an environment mask's).
+    pub red: crate::surface_class::Mask,
+}
+
+/// The longest side of the level [`texel_stats`] reads: small enough to be quick, large enough that
+/// a mask's painted spots still show in its spread [design].
+const STATS_SIDE: u32 = 128;
+
+fn stats_level(header: &DdsHeader) -> u32 {
+    (0..header.levels()).find(|&m| { let (w, h) = header.level_dims(m); w.max(h) <= STATS_SIDE }).unwrap_or(header.levels().saturating_sub(1))
+}
+
+/// [`texel_stats`] of a file: of an archive's compressed one whole, of any other only the level.
+fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
+    let ranged = || {
+        let (head, _) = data.read_range(path, 0, fnv_dds::HEADER_FETCH_LEN)?.ok()?;
+        let layout = fnv_dds::DdsLayout::from_header(&head, None).ok()?;
+        let m = stats_level(&layout.header);
+        let level = layout.levels.first()?.get(m as usize)?;
+        let (texels, _) = data.read_range(path, level.start, usize::try_from(level.end - level.start).ok()?)?.ok()?;
+        let (w, h) = layout.header.level_dims(m);
+        texel_stats(layout.format, w, h, &texels)
+    };
+    if data.vfs.source_kind(path)? != fnv_vfs::SourceKind::Compressed {
+        if let Some(stats) = ranged() {
+            return Some(stats);
+        }
+    }
+    let bytes = data.read(path)?;
+    let bytes = fnv_dds::normalize_dds(&bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
+    let m = stats_level(&dds.header);
+    let (w, h) = dds.header.level_dims(m);
+    texel_stats(dds.format, w, h, dds.levels.first()?.get(m as usize)?)
+}
+
+/// The mean luminance, and the mean and spread of the alpha and the red, of one level. A format
+/// without alpha has a flat one.
+fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStats> {
+    let rgba = fnv_dds::decode_blocks(format, w, h, level).or_else(|| to_rgba8(format, level))?;
+    let texels = rgba.as_chunks::<4>().0;
+    let linear: [f64; 256] = std::array::from_fn(|v| f64::from(Color::srgb_u8(v as u8, 0, 0).to_linear().red));
+    let n = texels.len().max(1) as f64;
+    let mut luminance = 0.0;
+    let mut sums = [[0.0f64; 2]; 2];
+    for t in texels {
+        luminance += 0.2126 * linear[t[0] as usize] + 0.7152 * linear[t[1] as usize] + 0.0722 * linear[t[2] as usize];
+        for (sum, v) in sums.iter_mut().zip([t[3], t[0]]) {
+            let v = f64::from(v) / 255.0;
+            sum[0] += v;
+            sum[1] += v * v;
+        }
+    }
+    let [alpha, red] = sums.map(|[sum, squares]| {
+        let mean = sum / n;
+        crate::surface_class::Mask { mean: mean as f32, spread: (squares / n - mean * mean).max(0.0).sqrt() as f32 }
+    });
+    Some(TexelStats { luminance: (luminance / n) as f32, alpha, red })
 }
 
 /// `compute`'s answer for `key`, worked out the first time only. The map is not held while

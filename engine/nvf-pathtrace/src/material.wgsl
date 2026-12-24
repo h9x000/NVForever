@@ -12,11 +12,10 @@ const PT_EXTRA_GLOW: u32 = 1u;
 // Material flags of this part, above contract.wgsl's.
 const PT_FLAG_EMISSIVE_PLAIN: u32 = 256u;  // the emissive scale does not touch it
 const PT_FLAG_AUTHORED: u32 = 512u;        // shaded from an authored set: spare_0 is its metal gain
-const PT_FLAG_DULL: u32 = 1024u;           // unauthored and plain: the raster's dry-surface cap
 const PT_FLAG_HOLES_INSIDE: u32 = 4096u;   // the holes test is turned round
 const PT_FLAG_EMISSIVE_ALONE: u32 = 8192u; // emission is not multiplied by the surface's colour
 
-// Of a NIF row: spare_0 the metal gain; spare_1 the outfit class (1 leather, 2 cloth, 3 metal);
+// Of a NIF row: spare_0 an authored set's metal gain; look the class (`pt_look`);
 // spare_2: textures as slot + 1 (0: none) x FaceGen's offsets, y the holes, z the environment mask;
 // w the holes' threshold in 0..255.
 // Of a glTF row (extra not 0): four 2x3 matrices of the slots' own coordinates (pt_m_slot_uv).
@@ -109,10 +108,6 @@ fn pt_m_to_display(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
 }
 
-fn pt_m_luma(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
 // The level of `slot` for a footprint: `footprint` is log2 of the cone's width on the surface over
 // the surface's length for one unit of texture coordinate.
 fn pt_m_texel(slot: u32, sampler_at: u32, uv: vec2<f32>, footprint: f32) -> vec4<f32> {
@@ -182,40 +177,6 @@ fn pt_m_hole(m: PtMaterial, uv: vec2<f32>, level: f32) -> bool {
     return select(h >= m.spare_2.w, h < m.spare_2.w, (m.flags & PT_FLAG_HOLES_INSIDE) != 0u);
 }
 
-// ---- The unauthored outfit classes (nif_material.wesl "NVF_OUTFIT") without its screen-space
-// parts: grain, weave, sheen, cavity occlusion. ----
-
-fn pt_m_outfit(s: ptr<function, PtSurface>, class_: f32, mask: f32, env: f32, has_env: bool) {
-    let rgb = (*s).base;
-    let most = max(rgb.r, max(rgb.g, rgb.b));
-    let least = min(rgb.r, min(rgb.g, rgb.b));
-    let saturation = select(0.0, (most - least) / max(most, 1e-4), most > 1e-4);
-    var r = 0.0;
-    var f0 = 0.04;
-    var metal = 0.0;
-    if class_ < 1.5 {
-        let m = smoothstep(0.08, 0.85, mask);
-        metal = smoothstep(0.55, 0.82, mask) * (1.0 - smoothstep(0.08, 0.18, saturation)) * smoothstep(0.10, 0.22, pt_m_luma(rgb)) * 0.65;
-        r = mix(mix(0.84, 0.38, m), mix(0.46, 0.24, m), metal);
-        f0 = mix(0.032, 0.046, m);
-    } else if class_ < 2.5 {
-        let m = smoothstep(0.06, 0.75, mask);
-        if has_env {
-            metal = smoothstep(0.30, 0.75, env) * 0.70;
-        }
-        r = mix(mix(0.94, 0.70, m), mix(0.44, 0.28, m), metal);
-        f0 = mix(0.024, 0.038, m);
-    } else {
-        let m = select(smoothstep(0.25, 0.72, mask), smoothstep(0.12, 0.70, env), has_env);
-        metal = m * 0.85;
-        r = mix(0.76, 0.28, m);
-        (*s).base = mix(rgb, max(rgb, vec3<f32>(0.14)), metal * 0.65);
-    }
-    (*s).roughness = clamp(r, 0.08, 0.98);
-    (*s).metallic = metal;
-    (*s).reflectance = sqrt(f0 / 0.16);
-}
-
 // ---- The landscape (terrain.wesl's plain path): the base and up to six layers laid over one
 // another by the vertices' opacities, colours and normals alike. ----
 // Words at `extra`: the layer count; world units a repeat where the coordinates are worked out from
@@ -265,13 +226,34 @@ fn pt_m_ground(m: PtMaterial, uv: vec2<f32>, footprint: f32, colour: vec4<f32>, 
     return out;
 }
 
-// The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
-// nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
-// floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
-// As surface_pt.wesl `nvf_pt_gloss`, for the same surfaces: with a mask, and none of their own rules.
-fn pt_m_gloss(roughness: f32, reflectance: f32) -> vec2<f32> {
-    let m = smoothstep(0.02, 0.32, reflectance);
-    return vec2(mix(roughness, min(roughness, 0.5), 0.6 * m), mix(reflectance, 0.5, m));
+// As surface_pt.wesl `nvf_pt_look`, word for word: the look of a surface's class (nvf-assets
+// surface_class.rs packs it, three bytes a float) where its mask reads `mask`: x roughness, y
+// reflectance, z metallic, w the gain of a metal's colour. The mask is taken against the mean and the
+// spread of its own texture; a flat one weighs nothing and gives the class's middle.
+fn pt_look_bytes(v: f32) -> vec3<f32> {
+    let w = u32(v);
+    return vec3<f32>(f32(w & 255u), f32((w >> 8u) & 255u), f32(w >> 16u)) / 255.0;
+}
+
+fn pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
+    let surface = pt_look_bytes(look.x);
+    let metal = pt_look_bytes(look.y);
+    let read = pt_look_bytes(look.z);
+    let t = smoothstep(-1.5, 1.5, (mask - read.x) * read.y * 100.0);
+    let h = 0.5 + (t - 0.5) * read.z;
+    let metallic = mix(metal.x, metal.y, smoothstep(metal.z, 1.0, h));
+    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * pt_look_bytes(look.w).z);
+}
+
+// Whether that mask is the environment map's own, not the normal map's alpha.
+fn pt_look_env_mask(look: vec4<f32>) -> bool {
+    return ((u32(look.w) >> 8u) & 1u) != 0u;
+}
+
+// nif_material.wesl `nvf_metal_base`.
+fn pt_m_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
+    let most = max(base.r, max(base.g, max(base.b, 1e-4)));
+    return mix(base, base * max(min(gain, 1.0 / most), 1.0), metallic);
 }
 
 // A glowing surface as a ray sees it: `gain` times as bright, and of a purer colour, as a neon tube
@@ -458,34 +440,23 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
     s.roughness = saturate(s.roughness);
     s.metallic = saturate(s.metallic);
     if (m.flags & PT_FLAG_AUTHORED) != 0u {
-        // nif_material.wesl `nvf_metal_base`.
-        let most = max(s.base.r, max(s.base.g, max(s.base.b, 1e-4)));
-        s.base = mix(s.base, s.base * max(min(m.spare_0, 1.0 / most), 1.0), s.metallic);
+        s.base = pt_m_metal_base(s.base, m.spare_0, s.metallic);
         return s;
     }
-    if m.kind == PT_MATERIAL_NIF && m.extra == 0u && m.spare_1 > 0.5 {
-        var env = mask;
-        if m.spare_2.z > 0.5 {
-            env = pt_m_texel(u32(m.spare_2.z) - 1u, m.sampler_at, uv, footprint).r;
+    if m.look.w > 0.0 {
+        if pt_look_env_mask(m.look) && m.spare_2.z > 0.5 {
+            mask = pt_m_texel(u32(m.spare_2.z) - 1u, m.sampler_at, uv, footprint).r;
         }
-        pt_m_outfit(&s, m.spare_1, select(0.25, mask, masked), env, m.spare_2.z > 0.5);
+        let look = pt_look(m.look, mask);
+        s.roughness = look.x;
+        s.reflectance = look.y;
+        s.metallic = look.z;
+        s.base = pt_m_metal_base(s.base, look.w, s.metallic);
         return s;
     }
     if masked {
         // KHR_materials_specular's factor (bevy_pbr pbr_fragment.wesl).
         s.reflectance = s.reflectance * mask * 0.5;
-    }
-    if (m.flags & PT_FLAG_DULL) != 0u {
-        if masked {
-            s.roughness = max(s.roughness, mix(0.94, s.roughness, smoothstep(0.10, 0.85, mask)));
-        }
-        s.roughness = min(s.roughness, 0.98);
-        s.reflectance = min(s.reflectance, 0.38);
-        if masked {
-            let gloss = pt_m_gloss(s.roughness, s.reflectance);
-            s.roughness = gloss.x;
-            s.reflectance = gloss.y;
-        }
     }
     return s;
 }

@@ -1421,6 +1421,9 @@ impl TextureSource for Stores<'_> {
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.textures.solid_texels(raw_path)
     }
+    fn texel_stats(&self, raw_path: &str) -> Option<crate::texture::TexelStats> {
+        self.textures.texel_stats(raw_path)
+    }
     fn resolve(&self, raw_path: &str) -> String {
         self.textures.resolve(raw_path)
     }
@@ -1512,6 +1515,9 @@ impl TextureSource for Deferred {
     }
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.workers.solid_texels(raw_path, &self.data)
+    }
+    fn texel_stats(&self, raw_path: &str) -> Option<crate::texture::TexelStats> {
+        self.workers.texel_stats(raw_path, &self.data)
     }
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
@@ -2562,6 +2568,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // for models small enough to be a door.
     let mut handle_points: Vec<Vec3> = Vec::new();
     let mut drawn_over: Vec<String> = Vec::new();
+    let family = if crate::surface_class::active() { crate::nif_spawn::collision_family(&file, &dec) } else { None };
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -2606,6 +2613,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // Object LOD (the landscape's LOD chunks and blocks, nvforever lod.rs) takes no
         // authored set (#2981): its atlases are not the textures a pack's sets name.
         props.no_authored = is_lod_model(path);
+        props.family = family;
         props.animated_emissive = emissive_shapes.contains(&shape_name)
             || crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
         props.animated_alpha = alpha_shapes.contains(&shape_name);

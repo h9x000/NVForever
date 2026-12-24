@@ -2,7 +2,7 @@
 //! numbers the raster rules give. Passes with a line of its own where there is no such GPU (CI).
 
 use nvf_pathtrace::layout::{self, Geometry, Info, Instance, Lamp, Material, FLAG_ALPHA_TEST, FLAG_DISPLAY_COLORS, FLAG_FLIP_NORMAL_Y, FLAG_SPECULAR_MASK, FLAG_UNLIT, INFO_SKY, MATERIAL_TERRAIN, NONE};
-use nvf_pathtrace::surface::{lamp_cone, lamp_falloff, EXTRA_HEADER, FLAG_AUTHORED, FLAG_DULL, LIGHT, MATERIAL};
+use nvf_pathtrace::surface::{lamp_cone, lamp_falloff, EXTRA_HEADER, read_look, FLAG_AUTHORED, LIGHT, MATERIAL};
 use std::future::Future;
 
 const HIT: &str = "struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }";
@@ -26,6 +26,10 @@ const MAIN: &str = "@group(0) @binding(0) var<storage, read_write> out: array<ve
 }";
 
 const STRIDE: u32 = 18;
+
+/// A look as nvf-assets surface_class.rs packs one: roughness 153 to 51, reflectance 128; metal 0 to
+/// 230 from 64 up; the mask's mean 64, inverse spread 20, full weight; class 1, a gain of about 4.
+const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 16) as f32, (64 | 20 << 8 | 255 << 16) as f32, (1 | 70 << 16) as f32];
 
 struct Case {
     row: Material,
@@ -190,8 +194,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { base_tex: 0, flags: FLAG_ALPHA_TEST, cutoff: 0.3, ..plain },
         // 1: display vertex colours, the cut below the alpha 0.4 x 0.5.
         Material { base_tex: 0, flags: FLAG_ALPHA_TEST | FLAG_DISPLAY_COLORS, cutoff: 0.19, ..plain },
-        // 2: a normal map, its alpha the mask, on a plain surface.
-        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK | FLAG_DULL, ..plain },
+        // 2: a normal map, its alpha the mask, on a surface without a class.
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, ..plain },
         // 3: emission x glow x colour x the scale 2.
         Material { glow_tex: 2, emissive: [1.0, 1.0, 1.0], ..plain },
         // 4: an unlit surface without emission is its colour.
@@ -203,8 +207,12 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { kind: MATERIAL_TERRAIN, extra: block, ..plain },
         // 7: a two-channel normal map with y flipped; the mesh's tangent is left-handed.
         Material { normal_tex: 5, flags: FLAG_FLIP_NORMAL_Y, ..plain },
-        // 8: the same surface as 2, but its shape has no highlight: no mask is read.
-        Material { normal_tex: 1, flags: FLAG_DULL, roughness: 0.86, reflectance: 0.32, ..plain },
+        // 8: a class of metal, its mask the normal map's alpha.
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.1, 0.05, 1.0], ..plain },
+        // 9: the same class with the environment map's mask, slot 1's red.
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
+        // 10: an authored set on a shape that still names a class: the set wins.
+        Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -236,14 +244,15 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     // Tangent +x stays, z up is the scene's y; the left-handed bitangent -y is the scene's +z.
     near(rgb(c.out[1]), [n[0] / l, n[2] / l, n[1] / l], "the normal map");
     let mask = 51.0f32 / 255.0;
-    let t = ((mask - 0.10) / 0.75).clamp(0.0, 1.0);
-    let s = t * t * (3.0 - 2.0 * t);
-    let (roughness, reflectance) = (0.94 + (0.4 - 0.94) * s, 0.5 * mask * 0.5);
-    // `pt_m_gloss`.
-    let t = ((reflectance - 0.02) / 0.30).clamp(0.0, 1.0);
-    let m = t * t * (3.0 - 2.0 * t);
-    near([c.out[1][3], c.out[2][3], 0.0], [roughness + (roughness.min(0.5) - roughness) * 0.6 * m, reflectance + (0.5 - reflectance) * m, 0.0], "the mask's roughness and reflectance");
-    near([cases[8].out[1][3], cases[8].out[2][3], 0.0], [0.86, 0.32, 0.0], "a shape without a highlight stays without one");
+    near([c.out[1][3], c.out[2][3], 0.0], [0.4, 0.5 * mask * 0.5, 0.0], "the mask scales the reflectance");
+    for (case, mask) in [(8, mask), (9, 204.0 / 255.0)] {
+        let c = &cases[case];
+        let look = read_look(METAL, mask);
+        near([c.out[1][3], c.out[2][3], c.out[0][3]], [look[0], look[1], look[2]], "a class's roughness, reflectance and metal");
+    }
+    let (dark, look) = (times([0.2, 0.1, 0.05], tint), read_look(METAL, mask));
+    near(rgb(cases[8].out[0]), dark.map(|v| v + (v * look[3].min(10.0) - v) * look[2]), "and its colour's gain");
+    near([cases[10].out[1][3], cases[10].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
     near(rgb(cases[3].out[3]), times([2.0, 2.0 * 128.0 / 255.0, 0.0], tint), "emission");
