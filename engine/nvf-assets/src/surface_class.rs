@@ -51,6 +51,11 @@ pub enum Class {
     Armour,
     /// A wall or a door with panes in it.
     Window,
+    /// A person's: its oil is in the mask.
+    Skin,
+    /// The wet front of an eye.
+    Eye,
+    Hair,
 }
 
 /// A class's numbers. Roughness runs from `matte` to `smooth` along the normalised mask; a missing
@@ -68,9 +73,10 @@ struct Row {
 const NO_METAL: (f32, f32, f32) = (0.0, 0.0, 0.0);
 
 impl Class {
-    const ALL: [Class; 21] = [
+    const ALL: [Class; 24] = [
         Class::Plain, Class::Mineral, Class::Tile, Class::Wood, Class::VarnishedWood, Class::Metal, Class::RustyMetal, Class::PaintedMetal, Class::Chrome, Class::Brass,
         Class::Glass, Class::Plastic, Class::Rubber, Class::Leather, Class::Cloth, Class::Paper, Class::Organic, Class::Foliage, Class::Weapon, Class::Armour, Class::Window,
+        Class::Skin, Class::Eye, Class::Hair,
     ];
 
     fn row(self) -> Row {
@@ -98,6 +104,11 @@ impl Class {
             Class::Weapon => metal(0.60, 0.25, (0.0, 0.9, 0.5), 0.30),
             Class::Armour => metal(0.70, 0.28, (0.0, 0.85, 0.5), 0.35),
             Class::Window => row(0.60, 0.04, 0.04),
+            // Measured F0: skin 0.028, tear film 0.025, a hair's cuticle 0.046; the roughness as games
+            // that trace people have it, for catch lights and a sheen without scattering [design].
+            Class::Skin => row(0.52, 0.42, 0.028),
+            Class::Eye => row(0.07, 0.07, 0.025),
+            Class::Hair => row(0.45, 0.35, 0.046),
         }
     }
 
@@ -118,6 +129,10 @@ pub enum Role {
     Armour,
     /// It has the window flag and an environment map: the mask tells glass from frame.
     Window,
+    /// Skin by its shader, a person's or a creature's.
+    Skin,
+    Eye,
+    Hair,
     /// Object LOD: an atlas of buildings and rocks.
     Distant,
 }
@@ -185,21 +200,24 @@ impl Shape {
     /// mean, inverse spread, weight | class, flags, the metal colour's gain.
     pub fn look(&self) -> [f32; 4] {
         let Row { mut matte, mut smooth, f0, metal: (low, high, mut edge), luminance } = self.class.row();
-        if self.mirrors {
+        if self.mirrors && !matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
             smooth -= 0.08;
             if self.class == Class::PaintedMetal {
                 edge = 0.5;
             }
         }
-        if self.glossiness >= 60.0 {
+        if matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
+            // Their files' glossiness is no measure of them.
+        } else if self.glossiness >= 60.0 {
             matte -= 0.04;
             smooth -= 0.04;
         } else if self.glossiness <= 5.0 {
             matte += 0.04;
             smooth += 0.04;
         }
-        // A shape the game gave no highlight.
-        if !self.specular && !self.mirrors {
+        // A shape the game gave no highlight; people's are what they are either way.
+        let person = matches!(self.class, Class::Skin | Class::Eye | Class::Hair);
+        if !self.specular && !self.mirrors && !person {
             matte += 0.08;
             smooth += 0.08;
         }
@@ -256,7 +274,10 @@ pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
         Role::Armour => return Class::Armour,
         Role::Window => return Class::Window,
         Role::Distant => return Class::Mineral,
-        Role::Thing => {}
+        Role::Eye => return Class::Eye,
+        Role::Hair => return Class::Hair,
+        Role::Skin if !folder.split('\\').any(|part| part == "creatures") => return Class::Skin,
+        Role::Skin | Role::Thing => {}
     }
     if let Some(class) = overridden(path) {
         return class;
@@ -417,7 +438,7 @@ mod tests {
             (r"textures\furniture\desk02.dds", Class::VarnishedWood),
             (r"textures\dungeons\neoclassical\neoclassicalmaintile01.dds", Class::Tile),
             (r"clutter\liquorbottles\whiskeybottle01.dds", Class::Glass),
-            (r"Textures/Terminals/Terminal01.dds", Class::Plastic),
+            (r"Textures/Terminals/Terminal02.dds", Class::Plastic),
             (r"textures\furniture\stool01.dds", Class::Leather),
             (r"textures\weapons\1handpistol\9mmpistol.dds", Class::Weapon),
             (r"textures\creatures\gecko\gecko.dds", Class::Organic),
@@ -522,6 +543,21 @@ mod tests {
         }
         assert!(lifted(0.9) >= 0.9, "never darkened");
         assert_eq!(read_look(shape(Class::Wood, Mask::default()).look(), 0.0)[3], 1.0);
+    }
+
+    #[test]
+    fn people_have_skin_eyes_and_hair() {
+        let head = r"textures\characters\male\headhuman.dds";
+        assert_eq!(classify(head, Role::Skin, None), Class::Skin);
+        assert_eq!(classify(r"textures\characters\eyes\eyebrown.dds", Role::Eye, None), Class::Eye);
+        assert_eq!(classify(r"textures\characters\hair\hairshort.dds", Role::Hair, None), Class::Hair);
+        assert_eq!(classify(r"textures\creatures\brahmin\brahmin.dds", Role::Skin, None), Class::Organic);
+        for (specular, mirrors, glossiness) in [(true, true, 100.0), (false, false, 2.0)] {
+            let eye = read_look(Shape { specular, mirrors, glossiness, ..shape(Class::Eye, Mask::default()) }.look(), 1.0);
+            assert!((0.05..=0.10).contains(&eye[0]) && eye[2] == 0.0, "{eye:?}");
+            let skin = read_look(Shape { specular, mirrors, glossiness, ..shape(Class::Skin, Mask::default()) }.look(), 1.0);
+            assert!((0.42..=0.50).contains(&skin[0]) && skin[2] == 0.0, "{skin:?}");
+        }
     }
 
     #[test]
