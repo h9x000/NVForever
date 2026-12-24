@@ -114,10 +114,13 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if bounce == 0u {
             first_distance = clamp(way, 0.01, PT_FAR_HIT);
         }
-        var found = vec3(0.0);
         if next.specular && next.density > 0.0 && pt_shares(v.bsdf.alpha) {
-            found += pt_met_lights(v, start, next.dir, next.density, way);
+            // Each less the glass before it, which need not be all the ray passed.
+            let met = carried * pt_met_lights(v, start, next.dir, next.density, way, hit.through);
+            if bounce == 0u { seen += met; } else { bounced += met; }
         }
+        carried *= hit.through;
+        var found = vec3(0.0);
         if missed {
             if ambient || !indoors {
                 found += pt_escape(next.dir);

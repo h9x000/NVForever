@@ -3,7 +3,7 @@
 
 struct PtHit {
     t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool,
-    object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32>,
+    object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32>, through: vec3<f32>,
 }
 struct PtSurface {
     position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>,
@@ -30,6 +30,7 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     hit.front = i.front_face;
     hit.object_to_world = i.object_to_world;
     hit.world_to_object = i.world_to_object;
+    hit.through = vec3(1.0);
     return hit;
 }
 
@@ -38,6 +39,10 @@ fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, tmin, tmax, origin, dir));
     while rayQueryProceed(&query) {}
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
+fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> {
+    return vec3(f32(pt_visible(origin, dir, tmin, tmax, mask)));
 }
 
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {

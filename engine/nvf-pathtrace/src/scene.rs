@@ -215,11 +215,12 @@ mod tests {
     use super::*;
     use crate::layout::kernel;
 
-    /// material.wgsl's one function the scene's library calls.
+    /// material.wgsl's functions the scene's library calls.
     const SOLID: &str = "fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
         let g = pt_instances[instance].geometry;
         return pt_blend2(g, pt_triangle(g, primitive), pt_geometries[g].uv0_at, pt_weights(bary)).x > 0.5;
-    }";
+    }
+    fn pt_glass(instance: u32, primitive: u32, bary: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.5); }";
     const ENTRY: &str = "@group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>>;
     @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let hit = pt_closest(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), 0.0, 100.0, PT_MASK_ALL);

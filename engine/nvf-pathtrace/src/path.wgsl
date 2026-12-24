@@ -151,18 +151,18 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
             continue;
         }
         let start = pt_start(v, k.dir);
-        var open = false;
+        var through = vec3(0.0);
         if k.glow {
-            open = pt_glow_open(start, v.position + k.dir * k.reach, 0.5 * v.lift, v.skip);
+            through = pt_glow_through(start, v.position + k.dir * k.reach, 0.5 * v.lift, v.skip);
         } else {
-            open = pt_lamp_open(start, k.dir, 0.5 * v.lift, k.reach, v.skip);
+            through = pt_lamp_through(start, k.dir, 0.5 * v.lift, k.reach, v.skip);
         }
-        let through = select(pt_frame.shadow_leak, 1.0, open);
-        if through > 0.0 {
+        through = max(through, vec3(pt_frame.shadow_leak));
+        if any(through > vec3(0.0)) {
             let scale = through * k.total / (k.wanted * f32(sent));
             out.diffuse += k.diffuse * scale;
             out.specular += k.specular * scale;
-            let shine = pt_luminance(k.specular) * scale;
+            let shine = pt_luminance(k.specular * scale);
             if shine >= brightest {
                 brightest = shine;
                 out.reach = max(k.reach, 0.01);
@@ -178,9 +178,8 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            let open = pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip);
-            let through = select(pt_frame.shadow_leak, 1.0, open);
-            if through > 0.0 {
+            let through = max(pt_light_through(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip), vec3(pt_frame.shadow_leak));
+            if any(through > vec3(0.0)) {
                 let light = pt_sun_light(v.position) * (through * 2.0 / (1.0 + pt_info.sun_cos));
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
@@ -192,7 +191,8 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
 }
 
 // The lamps and the sun's disc a specular ray meets before `reach`, less the direct rays' part.
-fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hit_at: f32) -> vec3<f32> {
+// `glass`: what the glass up to the ray's hit lets through.
+fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hit_at: f32, glass: vec3<f32>) -> vec3<f32> {
     var sum = vec3(0.0);
     var lamps = pt_lamps_near(v.position);
     for (var i = 0u; i < lamps.count; i++) {
@@ -209,15 +209,16 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
         let theirs = (1.0 + sqrt(1.0 - sin2)) / (2.0 * PT_PI * sin2);
         let at = along - sqrt(r2 - off2);
         // Its own housing may be what the ray hit.
-        if at > hit_at && !pt_lamp_open(start, dir, 0.5 * v.lift, at, v.skip) {
-            continue;
+        var through = vec3(1.0);
+        if at > hit_at || any(glass < vec3(1.0)) {
+            through = pt_lamp_through(start, dir, 0.5 * v.lift, at, v.skip);
         }
-        sum += pt_lamp_light(lamp, v.position) / (PT_PI * sin2) * (density / (density + theirs));
+        sum += through * pt_lamp_light(lamp, v.position) / (PT_PI * sin2) * (density / (density + theirs));
     }
     let rise = 1.0 - pt_info.sun_cos;
     if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
-        sum += pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
+        sum += glass * pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
     return sum;
 }

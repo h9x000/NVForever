@@ -4,10 +4,13 @@
 use bevy::pbr::{ExtendedMaterial, StandardMaterial};
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
+use nvf_assets::nif_material::{Falloff, NifSurface};
+use nvf_assets::nif_spawn::BLEND_DEPTH_CUT;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
+use nvf_assets::texture::SOLID_ALPHA;
 use nvf_assets::surface_class::{is_skin, read_look, reads_env_mask};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
+use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_GLASS, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
 use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
 
 /// The share of the light on a leaf that comes out on its other side [design: a thin leaf's rough
@@ -75,6 +78,27 @@ pub(super) trait Traced {
     /// Its row; none where rays pass it.
     fn draft(&self) -> Option<Draft>;
 }
+
+/// Whether a shape is solid glass, which dims and tints the light that passes it (material.wgsl
+/// `pt_glass`), by its material's data [design]: lit, blended over what lies behind it, and with an
+/// environment map, which the game gives what is polished and never its smoke, webs or stains. Not what
+/// lies on a surface or fades into one, glows, refracts, or thins with the angle it is seen at.
+pub(crate) fn glass(b: &StandardMaterial, x: &NifSurface) -> bool {
+    let whole = if x.depth_write { x.alpha_cut == BLEND_DEPTH_CUT } else { x.alpha_cut <= 0.0 };
+    matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied)
+        && x.env.x > 0.0
+        && whole
+        && !b.unlit
+        && (b.emissive.red, b.emissive.green, b.emissive.blue) == (0.0, 0.0, 0.0)
+        && b.depth_bias == 0.0
+        && x.blended_cutout.is_none()
+        && x.falloff == Falloff::NONE.params
+        && x.soft == Vec4::ZERO
+        && !(x.decal || x.refract || x.first_person || x.pipboy_screen || x.add_linear || x.skin || x.eye || x.hair || x.foliage)
+}
+
+/// The cut of glass that is solid nowhere: a label on a bottle leaves no black shadow either.
+const NEVER_SOLID: f32 = 2.0;
 
 /// The cut a ray holds a blended surface to; none: it passes.
 struct Blended(Option<f32>);
@@ -206,6 +230,14 @@ impl Nif<'_> {
 impl Traced for NifMaterial {
     fn draft(&self) -> Option<Draft> {
         let x = &self.extension;
+        if glass(&self.base, x) {
+            // Never opaque to the structure: its texture says what it lets through. A sheet nearly all
+            // of which is solid, which the raster has write its depth, stops a ray where it is.
+            let solid = if x.depth_write { f32::from(SOLID_ALPHA) / 255.0 } else { NEVER_SOLID };
+            let mut out = standard(&self.base, Blended(Some(solid)))?;
+            out.row.flags |= FLAG_GLASS;
+            return Some(out);
+        }
         Nif {
             base: &self.base,
             alpha_cut: x.alpha_cut,
@@ -401,6 +433,20 @@ mod tests {
         let mut glass = nif(default());
         glass.extension.refract = true;
         assert_eq!(glass.draft(), None);
+    }
+
+    #[test]
+    fn glass_is_told_to_the_structure_and_solid_only_on_a_sheet_that_is() {
+        let of = |depth_write, alpha_cut| {
+            let mut m = nif(StandardMaterial { alpha_mode: AlphaMode::Blend, ..default() });
+            m.extension.env.x = 1.0;
+            (m.extension.depth_write, m.extension.alpha_cut) = (depth_write, alpha_cut);
+            m.draft().map(|d| (d.row.flags & (FLAG_GLASS | FLAG_ALPHA_TEST), d.row.cutoff))
+        };
+        let both = FLAG_GLASS | FLAG_ALPHA_TEST;
+        assert_eq!(of(false, 0.0), Some((both, NEVER_SOLID)));
+        assert_eq!(of(true, BLEND_DEPTH_CUT), Some((both, f32::from(SOLID_ALPHA) / 255.0)));
+        assert_eq!(of(false, 0.3), Some((FLAG_ALPHA_TEST, 0.3)), "a cut is a cut");
     }
 
     #[test]

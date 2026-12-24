@@ -12,12 +12,15 @@ use wgpu::util::DeviceExt;
 
 const KERNEL: &str = "
 struct Ray { origin: vec3<f32>, mask: u32, dir: vec3<f32>, tmax: f32 }
-struct Out { t: f32, instance: u32, front: u32, visible: u32, normal: vec3<f32>, spare: f32 }
+struct Out { t: f32, instance: u32, front: u32, visible: u32, normal: vec3<f32>, through: f32, light: vec3<f32>, spare: f32 }
 @group(0) @binding(0) var<storage, read> rays: array<Ray>;
 @group(0) @binding(1) var<storage, read_write> out: array<Out>;
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
     let g = pt_instances[instance].geometry;
     return pt_blend2(g, pt_triangle(g, primitive), pt_geometries[g].uv0_at, pt_weights(bary)).x > 0.5;
+}
+fn pt_glass(instance: u32, primitive: u32, bary: vec2<f32>) -> vec3<f32> {
+    return select(vec3<f32>(0.5, 0.8, 1.0), vec3<f32>(-1.0), pt_alpha_solid(instance, primitive, bary));
 }
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let ray = rays[id.x];
@@ -27,7 +30,7 @@ fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
         let g = pt_instances[hit.instance].geometry;
         normal = normalize(pt_normal(g, pt_triangle(g, hit.primitive).x) * mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]));
     }
-    out[id.x] = Out(hit.t, hit.instance, u32(hit.front), u32(pt_visible(ray.origin, ray.dir, 0.0, ray.tmax, ray.mask)), normal, 0.0);
+    out[id.x] = Out(hit.t, hit.instance, u32(hit.front), u32(pt_visible(ray.origin, ray.dir, 0.0, ray.tmax, ray.mask)), normal, hit.through.x, pt_light_through(ray.origin, ray.dir, 0.0, ray.tmax, ray.mask), 0.0);
 }";
 
 /// A square of 2 by 2 in z = 0 whose corners go counter-clockwise seen from +z, its u 0 on the left
@@ -87,7 +90,7 @@ fn rays_meet_what_the_picture_draws() {
     let cut = blas(wgpu::AccelerationStructureGeometryFlags::empty());
     let skinned = blas(wgpu::AccelerationStructureGeometryFlags::OPAQUE);
 
-    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: 8, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: 18, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
     // Ten units apart along x: one-sided, two-sided, mirrored and one-sided, cut out, skinned.
     tlas[0] = Some(wgpu::TlasInstance::new(&opaque.0, place(1.0, [0.0; 3]), 0, layout::MASK_WORLD));
     tlas[2] = Some(wgpu::TlasInstance::new(&opaque.0, place(1.0, [10.0, 0.0, 0.0]), 1, layout::MASK_FIXTURE));
@@ -95,18 +98,30 @@ fn rays_meet_what_the_picture_draws() {
     tlas[5] = Some(wgpu::TlasInstance::new(&cut.0, place(1.0, [30.0, 0.0, 0.0]), 3, layout::MASK_WORLD));
     tlas[7] = Some(wgpu::TlasInstance::new(&skinned.0, place(1.0, [0.0; 3]), 4, layout::MASK_ACTOR));
 
+    // Two panes over nothing, and a wall with a pane before it and one behind it.
+    for (slot, at) in [(8, [50.0, 0.0, 0.0]), (9, [50.0, 0.0, 2.0]), (10, [60.0, 0.0, 2.0]), (11, [60.0, 0.0, -2.0])] {
+        tlas[slot] = Some(wgpu::TlasInstance::new(&cut.0, place(1.0, at), 5, layout::MASK_GLASS));
+    }
+    tlas[12] = Some(wgpu::TlasInstance::new(&opaque.0, place(1.0, [60.0, 0.0, 0.0]), 1, layout::MASK_WORLD));
+
+    // More panes than a ray keeps the places of; and one behind an opaque square's back, which is passed.
+    for (slot, at) in [(13, [70.0, 0.0, 0.0]), (14, [70.0, 0.0, 1.0]), (15, [70.0, 0.0, 2.0]), (16, [80.0, 0.0, 2.0])] {
+        tlas[slot] = Some(wgpu::TlasInstance::new(&cut.0, place(1.0, at), 5, layout::MASK_GLASS));
+    }
+    tlas[17] = Some(wgpu::TlasInstance::new(&opaque.0, place(1.0, [80.0, 0.0, 0.0]), 0, layout::MASK_WORLD));
+
     let mesh = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 1, first_index: 3, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: NONE, tangent_at: NONE, color_at: NONE, deformed_slab: NONE, deformed_first: 0 };
     let geometries = make(storage, &[mesh.words(), Geometry { deformed_slab: 1, deformed_first: DEFORMED_WORDS, ..mesh }.words()].concat());
     let row = |geometry, flags| Instance { geometry, material: 0, flags, tag: 0 }.words();
-    let instances = make(storage, &[row(0, layout::FLAG_CULL_BACK), row(0, 0), row(0, layout::FLAG_CULL_BACK), row(0, layout::FLAG_ALPHA_TEST), row(1, 0)].concat());
+    let instances = make(storage, &[row(0, layout::FLAG_CULL_BACK), row(0, 0), row(0, layout::FLAG_CULL_BACK), row(0, layout::FLAG_ALPHA_TEST), row(1, 0), row(0, layout::FLAG_ALPHA_TEST | layout::FLAG_GLASS)].concat());
 
     // Down (-z) and up (+z) through each, beside its diagonal; the cut-out's two halves.
-    let down = |x: f32| ([x, 0.3, 5.0], [0.0f32, 0.0, -1.0], 0xffu32);
-    let up = |x: f32| ([x, 0.3, -5.0], [0.0, 0.0, 1.0], 0xffu32);
-    let rays = [down(0.5), up(0.5), down(10.5), up(10.5), down(20.5), up(20.5), down(30.6), down(29.4), down(40.5), up(40.5), ([10.5, 0.3, 5.0], [0.0, 0.0, -1.0], 0xf7)];
+    let down = |x: f32| ([x, 0.3, 5.0], [0.0f32, 0.0, -1.0], 0xbfu32);
+    let up = |x: f32| ([x, 0.3, -5.0], [0.0, 0.0, 1.0], 0xbfu32);
+    let rays = [down(0.5), up(0.5), down(10.5), up(10.5), down(20.5), up(20.5), down(30.6), down(29.4), down(40.5), up(40.5), ([10.5, 0.3, 5.0], [0.0, 0.0, -1.0], 0xb7), down(49.4), down(59.4), down(50.6), down(69.4), up(79.4)];
     let words: Vec<u32> = rays.iter().flat_map(|(o, d, mask)| [o[0].to_bits(), o[1].to_bits(), o[2].to_bits(), *mask, d[0].to_bits(), d[1].to_bits(), d[2].to_bits(), 100.0f32.to_bits()]).collect();
     let asked = make(storage, &words);
-    let answers = 32 * rays.len() as u64;
+    let answers = 48 * rays.len() as u64;
     let out = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: answers, usage: storage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: answers, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
 
@@ -117,6 +132,7 @@ fn rays_meet_what_the_picture_draws() {
     let flat = flat.create_view(&Default::default());
     let sampler = device.create_sampler(&Default::default());
     let none = make(storage, &[0; 32]);
+    let clear = make(wgpu::BufferUsages::UNIFORM, &[0; layout::CLOUD_WORDS]);
     let scene = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &layouts.scene,
@@ -130,6 +146,9 @@ fn rays_meet_what_the_picture_draws() {
             entry(6, none.as_entire_binding()),
             entry(7, wgpu::BindingResource::TextureView(&sky)),
             entry(8, wgpu::BindingResource::Sampler(&sampler)),
+            entry(9, clear.as_entire_binding()),
+            entry(10, wgpu::BindingResource::TextureView(&flat)),
+            entry(11, wgpu::BindingResource::Sampler(&sampler)),
         ],
     });
     let arrays = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -175,7 +194,7 @@ fn rays_meet_what_the_picture_draws() {
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let data: Vec<u32> = read.slice(..).get_mapped_range().unwrap().as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     // (distance or a miss, instance, front, visible, normal's z)
-    let got: Vec<(f32, u32, bool, bool, f32)> = data.as_chunks::<8>().0.iter().map(|w| (f32::from_bits(w[0]), w[1], w[2] == 1, w[3] == 1, f32::from_bits(w[6]))).collect();
+    let got: Vec<(f32, u32, bool, bool, f32)> = data.as_chunks::<12>().0.iter().map(|w| (f32::from_bits(w[0]), w[1], w[2] == 1, w[3] == 1, f32::from_bits(w[6]))).collect();
     let miss = |visible| (-1.0, NONE, false, visible, 0.0);
     let want = [
         (5.0, 0, true, false, 1.0),
@@ -189,9 +208,22 @@ fn rays_meet_what_the_picture_draws() {
         (2.0, 4, false, false, -1.0),
         (8.0, 4, true, false, -1.0),
         miss(true), // a fixture, from a lamp's ray
+        miss(true), // glass stops nothing
+        (5.0, 1, true, false, 1.0),
+        (3.0, 5, true, true, 1.0), // but where its texture is solid (`pt_visible` knows no glass)
+        miss(true),
+        miss(false),
     ];
     for (i, (got, want)) in got.iter().zip(&want).enumerate() {
         assert!((got.0 - want.0).abs() < 1e-3 && (got.1, got.2, got.3) == (want.1, want.2, want.3) && (got.4 - want.4).abs() < 1e-4, "ray {i}: {got:?}, not {want:?}");
     }
     assert_eq!(got.len(), want.len());
+    // What the glass on the way lets through: to the hit, and to the ray's end.
+    let glass: Vec<[f32; 4]> = data.as_chunks::<12>().0.iter().map(|w| [w[7], w[8], w[9], w[10]].map(f32::from_bits)).collect();
+    let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-4);
+    assert!(near(glass[0], [1.0, 0.0, 0.0, 0.0]) && near(glass[7], [1.0; 4]), "no glass: {glass:?}");
+    assert!(near(glass[11], [0.25, 0.25, 0.64, 1.0]), "a factor for each pane: {:?}", glass[11]);
+    assert!(near(glass[12], [0.5, 0.0, 0.0, 0.0]), "only the pane before the wall, and no light past it: {:?}", glass[12]);
+    assert!(near(glass[14], [0.125, 0.125, 0.512, 1.0]), "three panes: {:?}", glass[14]);
+    assert!(near(glass[15], [0.5, 0.0, 0.0, 0.0]), "once, though the ray goes on from the back it passed: {:?}", glass[15]);
 }

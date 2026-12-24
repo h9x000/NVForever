@@ -198,7 +198,7 @@ fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, from_water: b
     let lift = pt_mirror_lift(p, distance);
     let hit = pt_closest(pt_mirror_start(p, ng, dir, lift), dir, 0.5 * lift, PT_MIRROR_FAR, select(PT_MASK_ALL, PT_MASK_ALL & ~PT_MASK_WATER, from_water));
     if hit.t < 0.0 {
-        return PtMirrorSeen(pt_scrub(pt_mirror_sky(dir)), -1.0);
+        return PtMirrorSeen(pt_scrub(hit.through * pt_mirror_sky(dir)), -1.0);
     }
     let width = pt_frame.pixel_cone * (distance + hit.t) + spread * hit.t;
     var s = pt_surface(hit, dir, width);
@@ -213,7 +213,7 @@ fn pt_mirror_seen(world: vec3<f32>, ng: vec3<f32>, dir: vec3<f32>, from_water: b
         let around = pt_mirror_ambient(b.n) * PT_MIRROR_OPEN + bounce;
         light += direct.diffuse * color + direct.specular + around * (color * b.diffuse + b.weight);
     }
-    return PtMirrorSeen(pt_mirror_tame(pt_scrub(light), spread), hit.t);
+    return PtMirrorSeen(pt_mirror_tame(pt_scrub(hit.through * light), spread), hit.t);
 }
 
 // The light in the air (fog.wgsl's sum, which the composite laid over the opaque picture) before a place

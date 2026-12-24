@@ -376,10 +376,11 @@ pub(crate) mod tests {
     /// The scene's library as contract.wgsl declares it, with nothing in it: what holds the kernels'
     /// calls to the contract while the library's parts are made elsewhere.
     pub(crate) const EMPTY_LIBRARY: &str = "
-struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }
+struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32>, through: vec3<f32> }
 struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, reflectance: f32, transmission: f32, emissive: vec3<f32>, unlit: bool, has_lamp: bool }
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
+fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> { return vec3(1.0); }
 fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
 fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }

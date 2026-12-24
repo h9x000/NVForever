@@ -28,6 +28,7 @@ use nvf_pathtrace::layout::{self, FLAG_HAS_LAMP, MATERIAL_WORDS, NONE};
 use nvf_pathtrace::surface::{EXTRA_EMISSIVE, EXTRA_GLOW, EXTRA_HEADER};
 use slots::Slots;
 use std::collections::{HashMap, HashSet};
+pub(super) use translate::glass;
 use translate::{Draft, Place, Traced};
 
 /// The tables of materials and of lights are written: whoever binds them runs after.

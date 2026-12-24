@@ -190,19 +190,17 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         }
     }
     if kept_target > 0.0 {
-        var open = false;
+        var through = vec3(0.0);
         if kept.shaft {
             // Up to the window, whose own glass and frame are in the opening.
             let window = kept.reach - PT_HOUSING;
-            open = window <= 0.01 || pt_visible(p, kept.dir, 0.01, window, PT_MASK_ALL);
+            through = select(vec3(0.0), vec3(1.0), window <= 0.01 || pt_visible(p, kept.dir, 0.01, window, PT_MASK_ALL));
         } else if kept.glow {
-            open = pt_glow_open(p, p + kept.dir * kept.reach, 0.01, 0u);
+            through = pt_glow_through(p, p + kept.dir * kept.reach, 0.01, 0u);
         } else {
-            open = pt_lamp_open(p, kept.dir, 0.01, kept.reach, 0u);
+            through = pt_lamp_through(p, kept.dir, 0.01, kept.reach, 0u);
         }
-        if open {
-            out.light += kept.light * (kept_scale * total / kept_target);
-        }
+        out.light += through * kept.light * (kept_scale * total / kept_target);
         out.quick = quick > 0.2 * total;
     }
 
@@ -210,8 +208,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         let to = normalize(pt_info.sun_to);
         let light = pt_sun_light(p) * pt_fog_phase(dot(to, view));
         let dir = pt_cone_direction(to, 1.0 - pt_info.sun_cos, pt_random2());
-        if pt_luminance(light) > 0.0 && pt_visible(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL) {
-            out.light += light;
+        if pt_luminance(light) > 0.0 {
+            out.light += light * pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
         }
     }
 
@@ -236,7 +234,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        out.light += min(found, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
+        out.light += min(found * hit.through, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
     }
     return out;
 }

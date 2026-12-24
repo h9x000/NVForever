@@ -103,7 +103,7 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         if hit.t < 0.0 {
             // Indoors the room's ambient light is its reader's to add.
             if !indoors {
-                found[i] += pt_escape(next.dir);
+                found[i] += hit.through * pt_escape(next.dir);
             }
             break;
         }
@@ -112,13 +112,13 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         s.ng = select(s.ng, -s.ng, dot(s.ng, next.dir) > 0.0);
         s.ns = select(s.ns, -s.ns, dot(s.ns, s.ng) < 0.0);
         if !s.has_lamp {
-            found[i] += s.emissive * (pt_path_part(v, s, hit, next, points) * pt_glow_gain());
+            found[i] += hit.through * s.emissive * (pt_path_part(v, s, hit, next, points) * pt_glow_gain());
         }
         if s.unlit {
             break;
         }
         let made = pt_bsdf(s.ns, s.ng, -next.dir, s.base, s.metallic, s.roughness, s.reflectance, s.transmission);
-        let color = pt_sent_on(s.base, PT_CACHE_BRIGHT) * (1.0 - s.metallic) * made.diffuse + made.weight;
+        let color = hit.through * (pt_sent_on(s.base, PT_CACHE_BRIGHT) * (1.0 - s.metallic) * made.diffuse + made.weight);
         let known = pt_cache_light_near(s.position, s.ng, pt_random2());
         if known.w > 0.0 {
             found[i] += color * known.rgb;

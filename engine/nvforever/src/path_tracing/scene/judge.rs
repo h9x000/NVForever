@@ -6,10 +6,18 @@ use crate::rooms::RoomHidden;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::prelude::*;
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{MASK_ACTOR, MASK_FIXTURE, MASK_FOLIAGE, MASK_PLAYER, MASK_WORLD};
+use nvf_pathtrace::layout::{MASK_ACTOR, MASK_FIXTURE, MASK_FOLIAGE, MASK_GLASS, MASK_PLAYER, MASK_WORLD};
 
-/// Whether a ray stops at a NIF material (at its whole triangles or its cut-out ones), or why not.
-pub(super) type Verdict = Result<(), &'static str>;
+/// What a NIF material is to a ray, or why it is nothing.
+pub(super) type Verdict = Result<Meets, &'static str>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Meets {
+    /// The ray stops at its whole triangles or its cut-out ones.
+    Solid,
+    /// It goes on, dimmed. `window`: the file gives it the game's window reflections.
+    Glass { window: bool },
+}
 
 /// Reasons that say a shape is not in the picture either.
 pub(super) const HIDDEN: &str = "hidden";
@@ -17,11 +25,14 @@ pub(super) const ELSEWHERE: &str = "of another place or view";
 
 /// Solid nearly by the bounce light's rule (rtgi_collect/capture.rs `material`): added, multiplied,
 /// plainly blended and refracting shapes are passed; blended shapes with a cut stop a ray at it, blended
-/// cut-outs (corn) and hair too, as the material table cuts them. Left out besides: blended decals (they lie in the surface
+/// cut-outs (corn) and hair too, as the material table cuts them. Glass lets a share of the light through. Left out besides: blended decals (they lie in the surface
 /// under them, which holds their place; the roads are cut-out decal shapes with a height of their own,
 /// [observed: Goodsprings' road against the raster depth, 2026-12-24]), the first person's own copies, and the Pip-Boy's screen.
 pub(super) fn verdict(m: &NifMaterial) -> Verdict {
     let (b, x) = (&m.base, &m.extension);
+    if super::super::materials::glass(b, x) {
+        return Ok(Meets::Glass { window: x.env_how.z > 0.5 });
+    }
     let blended = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
     let out = [
         (x.first_person, "the first person's own"),
@@ -31,7 +42,25 @@ pub(super) fn verdict(m: &NifMaterial) -> Verdict {
         (x.decal && blended, "a blended decal"),
         (blended && x.alpha_cut <= 0.0 && x.blended_cutout.is_none() && !x.hair, "blended without a cut"),
     ];
-    out.iter().find(|o| o.0).map_or(Ok(()), |o| Err(o.1))
+    out.iter().find(|o| o.0).map_or(Ok(Meets::Solid), |o| Err(o.1))
+}
+
+/// Whether a mesh of this size (half of it, along its axes) is a flat pane: a beer bottle has the game's
+/// window reflections too [observed: the saloon's].
+pub(super) fn flat(half: Vec3) -> bool {
+    half.min_element() < 0.05 * half.max_element()
+}
+
+/// Glass in the scene, on a mask of its own: not what an actor wears or has in its mouth, nor the shade
+/// or bulb of a lamp, whose light is told as it leaves them.
+pub(super) fn glass_mask(above: Above, body: bool, fixture: bool, skinned: bool) -> Result<u8, &'static str> {
+    if body || above.player || above.actor || skinned {
+        Err("glass on an actor")
+    } else if fixture {
+        Err("a lamp's own glass")
+    } else {
+        Ok(MASK_GLASS)
+    }
 }
 
 /// The layers an entity would be drawn on if no room or occlusion plane hid it: light comes round the
@@ -152,11 +181,47 @@ mod tests {
     use crate::rooms::CULL_LAYER;
 
     #[test]
+    fn glass_dims_the_light_and_what_only_looks_like_it_is_left_out() {
+        let of = |mode, f: fn(&mut NifMaterial)| {
+            let mut m = NifMaterial { base: StandardMaterial { alpha_mode: mode, emissive: LinearRgba::BLACK, ..default() }, extension: default() };
+            m.extension.env.x = 1.0;
+            f(&mut m);
+            verdict(&m)
+        };
+        let glass = Ok(Meets::Glass { window: false });
+        assert_eq!(of(AlphaMode::Blend, |_| {}), glass, "a bottle");
+        assert_eq!(of(AlphaMode::Premultiplied, |m| m.extension.env_how.z = 1.0), Ok(Meets::Glass { window: true }), "a window's pane");
+        assert_eq!(of(AlphaMode::Blend, |m| (m.extension.depth_write, m.extension.alpha_cut) = (true, nvf_assets::nif_spawn::BLEND_DEPTH_CUT)), glass, "a tumbler");
+        let not: [(&str, fn(&mut NifMaterial)); 9] = [
+            ("smoke, webs", |m| m.extension.env.x = 0.0),
+            ("a glow", |m| m.base.unlit = true),
+            ("a tube", |m| m.base.emissive = LinearRgba::RED),
+            ("a stain", |m| m.extension.decal = true),
+            ("a heat haze", |m| m.extension.refract = true),
+            ("a beam", |m| m.extension.falloff = Vec4::new(0.9, 0.1, 1.0, 0.0)),
+            ("dust", |m| m.extension.soft.x = 20.0),
+            ("an eye", |m| m.extension.eye = true),
+            ("the player's own", |m| m.extension.first_person = true),
+        ];
+        for (what, f) in not {
+            assert_ne!(of(AlphaMode::Blend, f), glass, "{what}");
+        }
+        assert_ne!(of(AlphaMode::Add, |_| {}), glass);
+        assert_ne!(of(AlphaMode::Multiply, |_| {}), glass);
+        assert_eq!(of(AlphaMode::Opaque, |_| {}), Ok(Meets::Solid));
+
+        assert!(flat(Vec3::new(40.0, 0.5, 60.0)) && !flat(Vec3::new(3.0, 3.0, 11.0)), "a pane, a bottle");
+        let (nobody, actor) = (Above::default(), Above { actor: true, player: false });
+        assert_eq!(glass_mask(nobody, false, false, false), Ok(MASK_GLASS));
+        assert!(glass_mask(actor, false, false, false).is_err() && glass_mask(nobody, false, true, false).is_err() && glass_mask(nobody, false, false, true).is_err());
+    }
+
+    #[test]
     fn a_ray_passes_what_is_blended_and_stops_at_what_is_cut_out() {
         let of = |mode, f: fn(&mut NifMaterial)| {
             let mut m = NifMaterial { base: StandardMaterial { alpha_mode: mode, ..default() }, extension: default() };
             f(&mut m);
-            verdict(&m).is_ok()
+            verdict(&m) == Ok(Meets::Solid)
         };
         assert!(of(AlphaMode::Opaque, |_| {}) && of(AlphaMode::Mask(0.5), |_| {}));
         assert!(of(AlphaMode::Blend, |m| m.extension.alpha_cut = 0.5));

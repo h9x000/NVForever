@@ -88,7 +88,7 @@ fn pt_scatter(v: PtVertex, scale: f32, drawn_apart: bool) -> PtScattered {
         if choose < chance {
             choose /= chance;
             kept = share;
-            hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, pt_skin_front(seen.front_face, seen.object_to_world), seen.object_to_world, seen.world_to_object);
+            hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, pt_skin_front(seen.front_face, seen.object_to_world), seen.object_to_world, seen.world_to_object, vec3(1.0));
         } else {
             choose = (choose - chance) / (1.0 - chance);
         }
@@ -148,7 +148,7 @@ fn pt_skin_rounded(v: PtVertex) -> PtVertex {
         let seen = rayQueryGetCandidateIntersection(&query);
         if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (pt_instances[seen.instance_custom_data].flags & PT_FLAG_SKIN) != 0u && abs(seen.t - high) < nearest {
             nearest = abs(seen.t - high);
-            hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, true, seen.object_to_world, seen.world_to_object);
+            hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, true, seen.object_to_world, seen.world_to_object, vec3(1.0));
         }
     }
     var out = v;

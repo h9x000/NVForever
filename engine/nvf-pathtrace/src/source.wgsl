@@ -3,7 +3,7 @@
 //
 // FOR THE AIR, a place without a surface:
 //   let s = pt_air_source(at, 8u, 4u);
-//   if s.reach > 0.0 && pt_source_open(s, at, 0.0, 0u) { sum += s.light * phase(dot(s.dir, view)); }
+//   if s.reach > 0.0 { sum += s.light * pt_source_through(s, at, 0.0, 0u) * phase(dot(s.dir, view)); }
 // `s.light` is radiance x solid angle and already divided by the chance it was taken with, so the sum
 // over frames is the light of every lamp and every listed glowing surface.
 
@@ -55,14 +55,17 @@ fn pt_glow_gain() -> f32 {
     return select(1.0, pt_frame.glow_gain, pt_frame.glow_gain > 0.0);
 }
 
-// Whether nothing stands between `start` and a point of a glowing surface. The ray is aimed anew: one
+// The light that gets from a point of a glowing surface to `start`: 0 where something stands between. The ray is aimed anew: one
 // lifted off its surface that kept its direction would end behind the point.
-fn pt_glow_open(start: vec3<f32>, point: vec3<f32>, tmin: f32, skip: u32) -> bool {
+fn pt_glow_through(start: vec3<f32>, point: vec3<f32>, tmin: f32, skip: u32) -> vec3<f32> {
     let to = point - start;
     let reach = length(to);
     // Short of it by the rounding alone: more would see the hidden side of a thin tube.
     let end = reach - max(0.02, 1e-4 * reach);
-    return end <= tmin || pt_visible(start, to / reach, tmin, end, PT_MASK_ALL & ~skip);
+    if end <= tmin {
+        return vec3(1.0);
+    }
+    return pt_light_through(start, to / reach, tmin, end, PT_MASK_ALL & ~skip);
 }
 
 struct PtSource { dir: vec3<f32>, reach: f32, light: vec3<f32>, glow: bool, point: vec3<f32> }
@@ -111,9 +114,9 @@ fn pt_air_source(at: vec3<f32>, lamps: u32, points: u32) -> PtSource {
     return out;
 }
 
-fn pt_source_open(s: PtSource, start: vec3<f32>, tmin: f32, skip: u32) -> bool {
+fn pt_source_through(s: PtSource, start: vec3<f32>, tmin: f32, skip: u32) -> vec3<f32> {
     if s.glow {
-        return pt_glow_open(start, s.point, tmin, skip);
+        return pt_glow_through(start, s.point, tmin, skip);
     }
-    return pt_lamp_open(start, s.dir, tmin, s.reach, skip);
+    return pt_lamp_through(start, s.dir, tmin, s.reach, skip);
 }

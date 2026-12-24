@@ -16,13 +16,14 @@ const MAIN: &str = "@group(0) @binding(0) var<storage, read_write> out: array<ve
     hit.object_to_world = mat4x3<f32>(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 100.0, 0.0, 0.0);
     hit.world_to_object = mat4x3<f32>(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -100.0, 0.0, 0.0);
     let s = pt_surface(hit, vec3<f32>(0.0, -1.0, 0.0), 0.01);
-    let at = 6u * id.x;
+    let at = 7u * id.x;
     out[at] = vec4<f32>(s.base, s.metallic);
     out[at + 1u] = vec4<f32>(s.ns, s.roughness);
     out[at + 2u] = vec4<f32>(s.ng, s.reflectance);
     out[at + 3u] = vec4<f32>(s.emissive, f32(pt_alpha_solid(id.x, 0u, hit.bary)));
     out[at + 4u] = vec4<f32>(s.position, pt_lamp_light(pt_lamps[0], s.position).x);
     out[at + 5u] = vec4<f32>(pt_miss(s.ns), pt_lamp_light(pt_lamps[1], s.position).x);
+    out[at + 6u] = vec4<f32>(pt_glass(id.x, 0u, hit.bary), 0.0);
 }";
 
 const STRIDE: u32 = 18;
@@ -34,7 +35,7 @@ const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 1
 
 struct Case {
     row: Material,
-    out: [[f32; 4]; 6],
+    out: [[f32; 4]; 7],
 }
 
 fn near(got: [f32; 3], want: [f32; 3], what: &str) {
@@ -126,8 +127,8 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
         t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
     };
     let geometry = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 0, first_index: 0, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: 8, tangent_at: 10, color_at: 14, deformed_slab: NONE, deformed_first: 0 };
-    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: 0, tag: 0 }.words()).collect();
-    let out = buffer(&vec![0; rows.len() * 24]);
+    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: if material == 16 { layout::FLAG_PANE } else { 0 }, tag: 0 }.words()).collect();
+    let out = buffer(&vec![0; rows.len() * 28]);
     let tables = [
         buffer(&info.words()),
         buffer(&instances),
@@ -175,7 +176,7 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is done");
     let bytes = read.slice(..).get_mapped_range().expect("mapped").to_vec();
     let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    Some(rows.iter().zip(floats.as_chunks::<24>().0).map(|(&row, f)| Case { row, out: std::array::from_fn(|k| std::array::from_fn(|c| f[4 * k + c])) }).collect())
+    Some(rows.iter().zip(floats.as_chunks::<28>().0).map(|(&row, f)| Case { row, out: std::array::from_fn(|k| std::array::from_fn(|c| f[4 * k + c])) }).collect())
 }
 
 /// The sRGB curve.
@@ -220,6 +221,13 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
         // 13: a coat that levels 4/7 of the same normal map.
         Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (4 << 5) << 8) as f32], ..plain },
+        // 14: a clean pane, 15: a brown bottle, 16 and 17: glass its texture draws nearly solid, 16 in a window,
+        // 18: a textured one. All with a cut no alpha reaches; row 1 is at its cut and so solid.
+        Material { base: [1.0, 1.0, 1.0, 0.04], cutoff: 2.0, ..plain },
+        Material { base: [0.2, 0.1, 0.05, 1.0], cutoff: 2.0, ..plain },
+        Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
+        Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
+        Material { base_tex: 0, cutoff: 2.0, ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -285,6 +293,16 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let y: f32 = 204.0 / 255.0 * 2.0 - 1.0;
     // +v flipped is -v; -v along the left-handed bitangent -y is +y, the scene's -z.
     near(rgb(cases[7].out[1]), [0.0, (1.0 - y * y).sqrt(), -y], "a two-channel map");
+
+    // The vertices' alpha halves the row's, and their colour is (0.5, 0.5, 1).
+    let through = |a: f32, c: [f32; 3]| c.map(|v| (1.0 - a).clamp(0.35, 0.92) * (1.0 + (v / c[0].max(c[1]).max(c[2]) - 1.0) * (2.0 * a).min(1.0)));
+    assert!(cases[1].out[6][0] < 0.0, "solid: {:?}", cases[1].out[6]);
+    near(rgb(cases[18].out[6]), through(0.2, times(texel, tint)), "the texture's alpha and colour");
+    near(rgb(cases[14].out[6]), through(0.02, tint), "a clean pane keeps what it reflects");
+    assert!(cases[14].out[6][2] > 0.9, "and no more");
+    near(rgb(cases[15].out[6]), through(0.5, times([0.2, 0.1, 0.05], tint)), "a coloured bottle tints");
+    near(rgb(cases[16].out[6]), through(0.95 * 0.35, times([0.5, 0.5, 0.25], tint)), "a dirty window darkens no room");
+    near(rgb(cases[17].out[6]), through(0.95, times([0.5, 0.5, 0.25], tint)), "never a black shadow");
 
     for c in &cases {
         let d2 = 100.0f32 * 100.0;
