@@ -1366,7 +1366,7 @@ fn nif_fragment(
             let nvf_pt_size = vec2<f32>(base_color_size(in.instance_index));
             let nvf_pt_across = max(length(dpdx(nvf_pt_uv) * nvf_pt_size), length(dpdy(nvf_pt_uv) * nvf_pt_size));
             let nvf_pt_deep = nvf_pt_look_relief(surface.pipboy_b);
-            if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 && nvf_pt_deep.x > 0.0 {
+            if surface.pipboy_b.w > 0.0 && surface.emissive_rule.w < 0.5 && nvf_pt_deep.x != 0.0 {
                 var nvf_pt_slope = vec2(0.0);
                 if nvf_pt_deep.y > 0.0 {
                     let level = nvf_pt_relief_level(log2(max(nvf_pt_across, 1e-6)), nvf_pt_size);

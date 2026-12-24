@@ -113,7 +113,10 @@ fn nvf_pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
 // map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
 fn nvf_pt_look_relief(look: vec4<f32>) -> vec2<f32> {
     let flags = (u32(look.w) >> 8u) & 255u;
-    return vec2<f32>(f32((flags >> 1u) & 15u) * 2.0 / 15.0, f32(flags >> 5u) / 7.0);
+    let strength = f32((flags >> 1u) & 15u) * 2.0 / 15.0;
+    let share = f32(flags >> 5u) / 7.0;
+    // A share without a strength: a coat that levels the normal map by it.
+    return select(vec2<f32>(strength, share), vec2<f32>(-2.0 * share, 0.0), strength == 0.0);
 }
 
 // The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to
