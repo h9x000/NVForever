@@ -40,8 +40,8 @@ pub(crate) const MOST_LAMPS: usize = 512;
 const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
-/// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-pub(super) const SKY_GAIN: f32 = 4.5;
+/// 20 times as much as that cube does; at this a place in the sun stands out from one that has only the sky.
+pub(super) const SKY_GAIN: f32 = 2.8;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
 pub(super) const NIGHT_SKY_GAIN: f32 = 1.5;

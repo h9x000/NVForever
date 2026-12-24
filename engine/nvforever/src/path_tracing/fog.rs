@@ -48,12 +48,12 @@ const ROOM_SHARE: f32 = 0.2;
 const ROOM_WAY: f32 = 700.0;
 
 /// Outdoors, at the ground: at noon (the street clear, the far hills soft), with the sun low (what
-/// stands 100 m off half hidden), at night; on the Strip at night; and how many times more under rain
+/// stands 100 m off a third hidden), at night; on the Strip at night; and how many times more under rain
 /// or an overcast sky.
-pub(super) const DAY: f32 = 8.0e-6;
-pub(super) const LOW_SUN: f32 = 7.0e-5;
-pub(super) const NIGHT: f32 = 8.0e-6;
-pub(super) const STRIP: f32 = 1.0e-5;
+pub(super) const DAY: f32 = 6.0e-6;
+pub(super) const LOW_SUN: f32 = 5.2e-5;
+pub(super) const NIGHT: f32 = 6.0e-6;
+pub(super) const STRIP: f32 = 7.5e-6;
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -76,7 +76,7 @@ pub(super) const SKY_LIGHT: f32 = 0.6;
 /// Desert dust, at the ground: by day under the game's usual wind, the share of it at night, how many
 /// times more in a weather whose own fog stands near (a dust storm, haze), and in a room, as a share of
 /// what the room has: enough to show in a shaft.
-const DUST: f32 = 1.4e-5;
+const DUST: f32 = 1.05e-5;
 const DUST_NIGHT: f32 = 0.35;
 pub(super) const DUST_STORM: f32 = 6.0;
 const DUST_INDOORS: f32 = 0.35;
