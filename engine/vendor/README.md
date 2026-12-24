@@ -2267,6 +2267,13 @@ fallbacks (an empty list, e.g. capabilities not read); upstream panics there (`u
 FIFO is the one present mode every Vulkan surface must offer [documented: Vulkan spec,
 `VkPresentModeKHR`]. Nothing else changes.
 
+Bind groups of a pass (marked `NVForever pass bind groups`, path tracing): `src/render_phase/mod.rs`
+gets the resource `NvfPassBindGroups`, bind groups past the four of a mesh's pipeline, which
+`SortedRenderPhase::render_range` sets ahead of a sorted phase's first draw: one view's own, and
+others for every other view. Water and glass read the traced scene through them (nvforever
+`path_tracing/mirror.rs`). Without the resource, as in every run without path tracing, nothing is
+set and nothing changes. Drop it with path tracing.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).

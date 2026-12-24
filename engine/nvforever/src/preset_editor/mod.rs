@@ -35,7 +35,7 @@
 //!   <file>; read back: <summary>`, `... save refused (<why>)`, `... reverted <name>`.
 
 mod aid;
-mod draft;
+pub(crate) mod draft;
 mod panel;
 
 use crate::sky::SkyState;
@@ -241,7 +241,7 @@ fn drop_clean_draft(p: &mut impl std::ops::DerefMut<Target = TonePresets>) {
 
 /// What holds the screen, as the editor's open test sees it.
 #[derive(SystemParam)]
-struct Screen<'w> {
+pub(crate) struct Screen<'w> {
     state: Option<Res<'w, State<PlayState>>>,
     console: Option<Res<'w, nvf_play::console::Console>>,
     paused: Option<Res<'w, nvf_play::pause::Paused>>,
@@ -261,14 +261,14 @@ struct Screen<'w> {
 /// screen: only in the world, for what the player may not see at once (a fight, photo
 /// mode, a camera of its own), and not while a text field has the keys [our choice].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Taken {
-    why: &'static str,
-    tell: bool,
+pub(crate) struct Taken {
+    pub(crate) why: &'static str,
+    pub(crate) tell: bool,
 }
 
 impl Screen<'_> {
-    /// What has the screen instead of the editor, or `None`: it may be open.
-    fn taken_by(&self, live: &LiveTool) -> Option<Taken> {
+    /// What has the screen instead of the tool `who`, or `None`: it may be open.
+    pub(crate) fn taken_by(&self, live: &LiveTool, who: &str, in_fights: bool) -> Option<Taken> {
         let quiet = |why| Some(Taken { why, tell: false });
         let told = |why| Some(Taken { why, tell: !self.capture.as_deref().is_some_and(|c| c.0) });
         if self.state.as_deref().is_none_or(|s| *s.get() != PlayState::Playing) {
@@ -287,9 +287,9 @@ impl Screen<'_> {
             told("a camera of its own")
         } else if self.photo.as_deref().is_some_and(|p| p.on) {
             told("photo mode")
-        } else if self.combat.as_deref().is_some_and(|c| c.fighting) {
+        } else if !in_fights && self.combat.as_deref().is_some_and(|c| c.fighting) {
             told("a fight")
-        } else if live.who().is_some_and(|w| w != WHO) {
+        } else if live.who().is_some_and(|w| w != who) {
             quiet("another tool")
         } else {
             None
@@ -355,7 +355,7 @@ fn toggle(
             _ => true,
         });
     }
-    let taken = screen.taken_by(&live);
+    let taken = screen.taken_by(&live, WHO, false);
     let active = presets.as_deref().map_or("", |p| p.active.as_str());
     if !editor.open {
         if !(pressed || asked_open) {
@@ -871,15 +871,16 @@ mod tests {
         world.insert_resource(nvf_play::after_combat::AfterCombat { fighting: true, quiet: 0.0 });
         let mut sys = SystemState::<Screen>::new(&mut world);
         let live = LiveTool::default();
-        assert_eq!(sys.get(&world).unwrap().taken_by(&live), Some(Taken { why: "a fight", tell: true }));
+        assert_eq!(sys.get(&world).unwrap().taken_by(&live, WHO, false), Some(Taken { why: "a fight", tell: true }));
+        assert_eq!(sys.get(&world).unwrap().taken_by(&live, "another tool", true), None, "a tool that opens in fights");
         world.insert_resource(nvf_play::bindings::KeyboardCapture(true));
-        assert!(sys.get(&world).unwrap().taken_by(&live).is_some_and(|t| !t.tell), "a text field has the keys");
+        assert!(sys.get(&world).unwrap().taken_by(&live, WHO, false).is_some_and(|t| !t.tell), "a text field has the keys");
         world.insert_resource(nvf_play::bindings::KeyboardCapture(false));
         world.insert_resource(State::new(PlayState::Dialogue));
-        assert!(sys.get(&world).unwrap().taken_by(&live).is_some_and(|t| !t.tell), "a conversation");
+        assert!(sys.get(&world).unwrap().taken_by(&live, WHO, false).is_some_and(|t| !t.tell), "a conversation");
         world.insert_resource(State::new(PlayState::Playing));
         world.insert_resource(nvf_play::after_combat::AfterCombat::default());
-        assert_eq!(sys.get(&world).unwrap().taken_by(&live), None);
+        assert_eq!(sys.get(&world).unwrap().taken_by(&live, WHO, false), None);
     }
 
     #[test]

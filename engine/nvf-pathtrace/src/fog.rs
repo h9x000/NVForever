@@ -2,9 +2,9 @@
 //! daylight throws through windows ([`Shaft`]), and the passes that fill it, between the trace and the
 //! composite.
 
-use crate::aim::{self, AIM, Aim};
+use crate::aim::{self, AIM, SOURCE};
 use crate::layout::{bytes, kernel};
-use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, Traced, group, texture};
+use crate::trace::{COMMON, Entries, Kernel, LAMP_RAY, group, texture};
 use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, TextureView};
 
 /// fog_grid.wgsl: how the grid lies in the view, for its kernels and the composite.
@@ -18,14 +18,14 @@ pub const MOST_SHAFTS: usize = 64;
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const REACH_FORMAT: TextureFormat = TextureFormat::R32Float;
 
-const MEDIUM_WORDS: usize = 20;
+const MEDIUM_WORDS: usize = 28;
 const SHAFT_WORDS: usize = 24;
 /// `PtFog::flags`: nothing of the frame before is taken.
 const RESET: u32 = 1;
 
 pub fn fog_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, LAMP_RAY, AIM, GRID, FOG]);
+    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, GRID, FOG]);
     kernel(&parts)
 }
 
@@ -53,6 +53,12 @@ pub struct Medium {
     pub ground: f32,
     /// How uneven it is, 0 to 1.
     pub wisps: f32,
+    /// Dust in it: what a unit of the way takes at `ground`, the height over which it thins by e (0: none),
+    /// how patchy it lies (0 to 1) and the share of the light met that it scatters on, by colour.
+    pub dust: f32,
+    pub dust_height: f32,
+    pub patches: f32,
+    pub dust_albedo: [f32; 3],
     /// How far the wind has carried it.
     pub drift: [f32; 3],
     /// The new frame's share of the average, and near a light that changes.
@@ -76,10 +82,14 @@ impl Medium {
         for (word, value) in out.iter_mut().zip(floats) {
             *word = value.to_bits();
         }
-        out[16] = if reset { RESET } else { 0 };
-        out[17] = self.wisps.to_bits();
-        out[18] = self.even.to_bits();
-        out[19] = self.room.to_bits();
+        let [r, g, b] = self.dust_albedo;
+        for (word, value) in out[16..].iter_mut().zip([self.dust, if self.dust_height > 0.0 { 1.0 / self.dust_height } else { 0.0 }, self.patches, 0.0, r, g, b, 0.0]) {
+            *word = value.to_bits();
+        }
+        out[24] = if reset { RESET } else { 0 };
+        out[25] = self.wisps.to_bits();
+        out[26] = self.even.to_bits();
+        out[27] = self.room.to_bits();
         out
     }
 }
@@ -145,7 +155,7 @@ impl Air {
     }
 
     /// None at all: a row of zeros says the grid ends at the eye.
-    pub(crate) fn clear(device: &wgpu::Device) -> Air {
+    pub fn clear(device: &wgpu::Device) -> Air {
         Air::new(device, [1; 3])
     }
 
@@ -211,10 +221,11 @@ impl Fogger {
         Ok(Fogger { reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
     }
 
-    /// The frame's light in the air, after [`Fog::write`] and the tracer, whose `aim` it takes. `depth`: the surfaces'. A frame left out must
-    /// be followed by one that is written with `reset`.
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, scene: Traced, aim: &Aim, fog: &mut Fog) {
-        let aimed = aim.group(device, scene.listed);
+    /// The frame's light in the air, after [`Fog::write`] and the tracer. `depth`: the surfaces'; `groups`:
+    /// the scene's, its arrays' and [`crate::aim::Aim::group`]'s. A frame left out must be followed by one
+    /// that is written with `reset`.
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, groups: [&wgpu::BindGroup; 3], fog: &mut Fog) {
+        let [scene, arrays, aimed] = groups;
         let view = BindingResource::TextureView;
         let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
@@ -222,7 +233,7 @@ impl Fogger {
             let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(kernel.label), timestamp_writes: None });
             pass.set_pipeline(&kernel.pipeline);
-            for (i, group) in [&own, scene.groups[0], scene.groups[1], &aimed].into_iter().enumerate() {
+            for (i, group) in [&own, scene, arrays, aimed].into_iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);
             }
             let [x, y, z] = groups;
@@ -246,7 +257,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15, room: 1.0,
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15, room: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
         drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };
@@ -268,7 +279,7 @@ mod tests {
         let depth = |slice: f32| w[0] * ((w[1] * slice).exp() - 1.0);
         assert!((depth(CELLS[2] as f32) - ROOM.end).abs() < 0.5);
         assert!(depth(1.0) < 15.0, "{}", depth(1.0));
-        assert_eq!((w[15], ROOM.words(0, true)[16], ROOM.words(0, false)[16]), (3.0, RESET, 0));
+        assert_eq!((w[15], ROOM.words(0, true)[24], ROOM.words(0, false)[24]), (3.0, RESET, 0));
     }
 
     /// The design's rule: dust, not haze.

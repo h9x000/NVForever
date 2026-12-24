@@ -34,6 +34,8 @@ pub const FLAG_PANE: u32 = 2048;
 /// Its emission is not black: with no placed lamp to stand for it, its triangles are asked for light
 /// directly ([`crate::aim::Emitters`]). For the CPU side alone.
 pub const FLAG_GLOWS: u32 = 1 << 16;
+/// A person's skin, in which light scatters (scatter.wgsl).
+pub const FLAG_SKIN: u32 = 1 << 17;
 
 pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;
@@ -42,7 +44,7 @@ pub const FRAME_REFERENCE: u32 = 2;
 pub const INFO_WORDS: usize = 16;
 pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
-pub const MATERIAL_WORDS: usize = 36;
+pub const MATERIAL_WORDS: usize = 40;
 pub const LAMP_WORDS: usize = 16;
 pub const FRAME_WORDS: usize = 84;
 pub const CLOUD_WORDS: usize = 8;
@@ -133,6 +135,7 @@ pub struct Material {
     pub transmission: f32,
     pub spare: [f32; 6],
     pub look: [f32; 4],
+    pub albedo: [f32; 4],
 }
 
 impl Default for Material {
@@ -158,6 +161,7 @@ impl Default for Material {
             transmission: 0.0,
             spare: [0.0; 6],
             look: [0.0; 4],
+            albedo: [0.0; 4],
         }
     }
 }
@@ -176,7 +180,8 @@ impl Material {
             .chain(self.uv_y)
             .chain([self.reflectance, self.metallic, self.transmission])
             .chain(self.spare)
-            .chain(self.look);
+            .chain(self.look)
+            .chain(self.albedo);
         for (word, value) in out[8..].iter_mut().zip(floats) {
             *word = value.to_bits();
         }

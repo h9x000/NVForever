@@ -502,6 +502,7 @@ pub struct NifSurfaceBlendColour {
     pub foliage: bool,
     /// The ordinary type's `look`; this one has no environment mask to read for it.
     pub look: Vec4,
+    pub albedo: Vec4,
 }
 
 #[derive(Clone, Default, ShaderType)]
@@ -528,7 +529,7 @@ pub struct NifSurfaceBlendUniform {
 
 impl From<&NifSurfaceBlendColour> for NifSurfaceBlendUniform {
     fn from(s: &NifSurfaceBlendColour) -> Self {
-        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths }
+        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_a } else { s.albedo }, pipboy_b: if s.pipboy_screen || s.look == Vec4::ZERO { s.pipboy_b } else { s.look }, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths }
     }
 }
 
@@ -722,6 +723,7 @@ impl NifSurfaceBlendColour {
             skin: source.skin,
             foliage: source.foliage,
             look: crate::surface_class::without_env_mask(source.look.to_array()).into(),
+            albedo: source.albedo,
         }
     }
 }

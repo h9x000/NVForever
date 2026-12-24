@@ -422,7 +422,7 @@ fn body<'a>(text: &'a str, name: &str) -> &'a str {
 #[test]
 fn the_picture_and_the_rays_share_the_look_of_a_class() {
     let (raster, rays) = (source("nvf-assets/src/surface_pt.wesl"), source("nvf-pathtrace/src/material.wgsl"));
-    for name in ["look_bytes", "look", "look_env_mask"] {
+    for name in ["look_bytes", "look", "look_env_mask", "albedo"] {
         assert_eq!(body(&raster, &format!("nvf_pt_{name}")).replace("nvf_pt_", "pt_"), body(&rays, &format!("pt_{name}")), "{name}");
     }
     let mut compiler = run_compiler(true);
@@ -451,8 +451,27 @@ fn path_traced_skin_eyes_and_hair_compose() {
             defs.extend([DEF, PT]);
             let on = compiler.compile(NIF, &defs);
             assert_eq!(stored_members(&on).len(), 4, "{defs:?}");
+            // The class alone marks skin, with the subsurface row on or off, and no one reads that mark
+            // as the cube's.
+            assert!(called_by_the_fragment(&on).iter().any(|n| n.ends_with("nvf_pt_look_skin")), "{defs:?}");
         }
     }
+}
+
+/// The first target's two spare bits mean the cube's mark in the raster's picture and skin in the
+/// traced one: the step that reads them as the mark is not there under path tracing.
+#[test]
+fn the_skin_mark_is_not_read_as_the_cubes() {
+    let nif = source("nvf-assets/src/nif_material.wesl");
+    let readers: Vec<&str> = nif.lines().filter(|l| l.contains("nvf_surface_0.a >")).collect();
+    assert_eq!(readers.len(), 1);
+    assert!(readers[0].contains("!NVF_PT"), "{}", readers[0]);
+    let mut compiler = run_compiler(true);
+    let pbr = ["NVF_PBR_REFLECT", "ENVIRONMENT_MAP", DEF];
+    let traced = compiler.compile(NIF, &[&pbr[..], &[PT]].concat()).wgsl.clone();
+    let raster = compiler.compile(NIF, &pbr).wgsl.clone();
+    assert!(traced.contains("nvf_pt_look_skin") && !traced.contains("nvf_fog_white"));
+    assert!(!raster.contains("nvf_pt_look_skin") && !raster.contains("MARK_PT_SKIN"));
 }
 
 #[test]

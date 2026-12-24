@@ -8,9 +8,9 @@ use nvf_assets::nif_material::{Falloff, NifSurface};
 use nvf_assets::nif_spawn::BLEND_DEPTH_CUT;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
 use nvf_assets::texture::SOLID_ALPHA;
-use nvf_assets::surface_class::{read_look, reads_env_mask};
+use nvf_assets::surface_class::{is_skin, read_look, reads_env_mask};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_GLASS, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
+use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_GLASS, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
 use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
 
 /// The share of the light on a leaf that comes out on its other side [design: a thin leaf's rough
@@ -163,6 +163,7 @@ struct Nif<'a> {
     metal_gain: f32,
     foliage: bool,
     look: Vec4,
+    albedo: Vec4,
     env_mask: Option<&'a Handle<Image>>,
     facegen: Option<&'a Handle<Image>>,
     holes: Vec4,
@@ -199,10 +200,14 @@ impl Nif<'_> {
             row.flags |= FLAG_AUTHORED;
             row.spare[0] = self.metal_gain;
         } else if self.look.w > 0.0 {
-            row.look = self.look.to_array();
+            (row.look, row.albedo) = (self.look.to_array(), self.albedo.to_array());
             // Its middle, for who asks how rough the surface is before a texture is read.
             let [roughness, reflectance, ..] = read_look([row.look[0], row.look[1], 0.0, row.look[3]], 0.0);
             (row.roughness, row.reflectance) = (roughness, reflectance);
+        }
+        if is_skin(self.look.to_array()) {
+            // An authored set keeps it: its numbers are of the surface, not of what lies under it.
+            row.flags |= FLAG_SKIN;
         }
         if self.foliage {
             row.kind = MATERIAL_FOLIAGE;
@@ -244,6 +249,7 @@ impl Traced for NifMaterial {
             metal_gain: x.metal_gain,
             foliage: x.foliage,
             look: x.look,
+            albedo: x.albedo,
             env_mask: x.env_mask.as_ref(),
             facegen: x.facegen_offset.as_ref(),
             holes: x.holes,
@@ -268,6 +274,7 @@ impl Traced for NifBlendMaterial {
             metal_gain: x.metal_gain,
             foliage: x.foliage,
             look: x.look,
+            albedo: x.albedo,
             env_mask: None,
             facegen: None,
             holes: Vec4::NEG_ONE,
@@ -285,6 +292,7 @@ impl Traced for crate::terrain::TerrainMaterial {
         }
         let mut out = standard(&self.base, Blended(None))?;
         out.row.kind = MATERIAL_TERRAIN;
+        out.row.spare[0] = x.traced_relief();
         out.extra = vec![NONE; TERRAIN_WORDS];
         let most = if x.tile > 0.0 { crate::terrain::FOLDED_LAYERS } else { crate::terrain::FOLDED_LAYERS_WITH_UV };
         out.extra[0] = x.count.min(most as u32);
@@ -482,12 +490,12 @@ mod tests {
     #[test]
     fn a_class_reaches_the_row_and_an_authored_set_wins() {
         use nvf_assets::surface_class::{Class, Mask, Role, Shape};
-        let class = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: true, env_mask: true, mask: Mask { mean: 0.3, spread: 0.1 }, class: Class::Chrome, luminance: 0.1 };
+        let class = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: true, env_mask: true, mask: Mask { mean: 0.3, spread: 0.1 }, class: Class::Chrome, luminance: 0.1, glows: false, flat: None, picture: false, albedo: Vec4::new(1.2, 1.1, 1.0, 77.0) };
         let mut m = nif(StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.2, ..default() });
-        m.extension.look = class.look().into();
+        (m.extension.look, m.extension.albedo) = (class.look().into(), class.albedo);
         m.extension.env_mask = Some(image(5));
         let d = m.draft().expect("solid");
-        assert_eq!(d.row.look, class.look());
+        assert_eq!((d.row.look, d.row.albedo), (class.look(), class.albedo.to_array()));
         assert_eq!(at(&d, Place::Spare(4)), Some(image(5).id()));
         // Half way between 0.25 and 0.04, the smooth end of a chrome that mirrors.
         assert!((d.row.roughness - 0.145).abs() < 0.005, "{}", d.row.roughness);
@@ -495,12 +503,34 @@ mod tests {
         for mask in [0.0, 0.2, 0.31, 0.5, 1.0] {
             assert_eq!(read_look(class.look(), mask), nvf_pathtrace::surface::read_look(class.look(), mask));
         }
-        // The uniform the raster reads has the same four numbers.
+        // The uniform the raster reads has the same numbers.
         assert_eq!(nvf_assets::nif_material::NifSurfaceUniform::from(&m.extension).pipboy_b, Vec4::from(class.look()));
+        assert_eq!(nvf_assets::nif_material::NifSurfaceUniform::from(&m.extension).pipboy_a, class.albedo);
         m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
         let d = m.draft().expect("solid");
-        assert_eq!((d.row.look, d.row.roughness, d.row.reflectance), ([0.0; 4], 0.9, 0.2));
+        assert_eq!((d.row.look, d.row.albedo, d.row.roughness, d.row.reflectance), ([0.0; 4], [0.0; 4], 0.9, 0.2));
         assert_eq!(at(&d, Place::Spare(4)), None);
+    }
+
+    /// Only a person's skin is marked for scattering, with an authored set too; a creature's is hide.
+    #[test]
+    fn a_persons_skin_is_marked_and_nothing_else() {
+        use nvf_assets::surface_class::{classify, Class, Mask, Role, Shape};
+        let marked = |class: Class, authored: bool| {
+            let shape = Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask: Mask::default(), class, luminance: 1.0, glows: false, flat: Some(1.0), picture: false, albedo: Vec4::ZERO };
+            let mut m = nif(default());
+            m.extension.look = shape.look().into();
+            if authored {
+                m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
+            }
+            m.draft().expect("solid").row.flags & FLAG_SKIN != 0
+        };
+        assert!(marked(classify("textures\\characters\\female\\headhuman.dds", Role::Skin, None), false));
+        assert!(marked(Class::Skin, true));
+        for class in [classify("textures\\creatures\\brahmin\\brahmin.dds", Role::Skin, None), Class::Plain, Class::Eye, Class::Hair, Class::Leather, Class::Cloth, Class::Window] {
+            assert!(!marked(class, false), "{class:?}");
+        }
+        assert_eq!(nif(default()).draft().expect("solid").row.flags & FLAG_SKIN, 0, "no class");
     }
 
     #[test]

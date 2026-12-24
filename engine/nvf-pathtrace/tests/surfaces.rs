@@ -30,6 +30,7 @@ const STRIDE: u32 = 18;
 
 /// A look as nvf-assets surface_class.rs packs one: roughness 153 to 51, reflectance 128; metal 0 to
 /// 230 from 64 up; the mask's mean 64, inverse spread 20, full weight; class 1, a gain of about 4.
+const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 204 << 16) as f32];
 const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 16) as f32, (64 | 20 << 8 | 255 << 16) as f32, (1 | 70 << 16) as f32];
 
 struct Case {
@@ -126,7 +127,7 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
         t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
     };
     let geometry = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 0, first_index: 0, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: 8, tangent_at: 10, color_at: 14, deformed_slab: NONE, deformed_first: 0 };
-    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: if material == 13 { layout::FLAG_PANE } else { 0 }, tag: 0 }.words()).collect();
+    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: if material == 16 { layout::FLAG_PANE } else { 0 }, tag: 0 }.words()).collect();
     let out = buffer(&vec![0; rows.len() * 28]);
     let tables = [
         buffer(&info.words()),
@@ -212,10 +213,16 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.1, 0.05, 1.0], ..plain },
         // 9: the same class with the environment map's mask, slot 1's red.
         Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
-        // 10: an authored set on a shape that still names a class: the set wins.
+        // 10: a class's texture corrected: factors 1.5, 1.2 and 1.1, a mean of 0.25, saturation 0.8, contrast 0.8.
+        Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: FIX, base: [0.2, 0.1, 0.05, 1.0], ..plain },
+        // 11: relief of strength 1.07 from an even colour and a tilted normal map.
+        Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (8 << 1 | 7 << 5) << 8) as f32], ..plain },
+        // 12: an authored set on a shape that still names a class: the set wins.
         Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
-        // 11: a clean pane, 12: a brown bottle, 13 and 14: glass its texture draws nearly solid, 13 in a window,
-        // 15: a textured one. All with a cut no alpha reaches; row 1 is at its cut and so solid.
+        // 13: a coat that levels 4/7 of the same normal map.
+        Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (4 << 5) << 8) as f32], ..plain },
+        // 14: a clean pane, 15: a brown bottle, 16 and 17: glass its texture draws nearly solid, 16 in a window,
+        // 18: a textured one. All with a cut no alpha reaches; row 1 is at its cut and so solid.
         Material { base: [1.0, 1.0, 1.0, 0.04], cutoff: 2.0, ..plain },
         Material { base: [0.2, 0.1, 0.05, 1.0], cutoff: 2.0, ..plain },
         Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
@@ -251,6 +258,13 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     // Tangent +x stays, z up is the scene's y; the left-handed bitangent -y is the scene's +z.
     near(rgb(c.out[1]), [n[0] / l, n[2] / l, n[1] / l], "the normal map");
+    let gain = 1.0 + 0.5 * 16.0 / 15.0;
+    let (x, y, z) = (n[0] * gain, n[1] * gain, n[2]);
+    let m = (x * x + y * y + z * z).sqrt();
+    near(rgb(cases[11].out[1]), [x / m, z / m, y / m], "relief: the map's slopes deepened, none from an even colour");
+    let (x, y) = (n[0] * 3.0 / 7.0, n[1] * 3.0 / 7.0);
+    let m = (x * x + y * y + z * z).sqrt();
+    near(rgb(cases[13].out[1]), [x / m, z / m, y / m], "a coat levels the map's slopes");
     let mask = 51.0f32 / 255.0;
     near([c.out[1][3], c.out[2][3], 0.0], [0.4, 0.5 * mask * 0.5, 0.0], "the mask scales the reflectance");
     for (case, mask) in [(8, mask), (9, 204.0 / 255.0)] {
@@ -260,7 +274,12 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     }
     let (dark, look) = (times([0.2, 0.1, 0.05], tint), read_look(METAL, mask));
     near(rgb(cases[8].out[0]), dark.map(|v| v + (v * look[3].min(10.0) - v) * look[2]), "and its colour's gain");
-    near([cases[10].out[1][3], cases[10].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
+    let before = times([0.2, 0.1, 0.05], tint);
+    let l = 0.2126 * before[0] + 0.7152 * before[1] + 0.0722 * before[2];
+    let part = 204.0 / 255.0;
+    let lift = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(part - 1.0).clamp(0.6, 1.6);
+    near(rgb(cases[10].out[0]), std::array::from_fn(|i| (l + (before[i] - l) * part) * lift * FIX[i]), "a texture's correction");
+    near([cases[12].out[1][3], cases[12].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
     near(rgb(cases[3].out[3]), times([2.0, 2.0 * 128.0 / 255.0, 0.0], tint), "emission");
@@ -278,12 +297,12 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     // The vertices' alpha halves the row's, and their colour is (0.5, 0.5, 1).
     let through = |a: f32, c: [f32; 3]| c.map(|v| (1.0 - a).clamp(0.35, 0.92) * (1.0 + (v / c[0].max(c[1]).max(c[2]) - 1.0) * (2.0 * a).min(1.0)));
     assert!(cases[1].out[6][0] < 0.0, "solid: {:?}", cases[1].out[6]);
-    near(rgb(cases[15].out[6]), through(0.2, times(texel, tint)), "the texture's alpha and colour");
-    near(rgb(cases[11].out[6]), through(0.02, tint), "a clean pane keeps what it reflects");
-    assert!(cases[11].out[6][2] > 0.9, "and no more");
-    near(rgb(cases[12].out[6]), through(0.5, times([0.2, 0.1, 0.05], tint)), "a coloured bottle tints");
-    near(rgb(cases[13].out[6]), through(0.95 * 0.35, times([0.5, 0.5, 0.25], tint)), "a dirty window darkens no room");
-    near(rgb(cases[14].out[6]), through(0.95, times([0.5, 0.5, 0.25], tint)), "never a black shadow");
+    near(rgb(cases[18].out[6]), through(0.2, times(texel, tint)), "the texture's alpha and colour");
+    near(rgb(cases[14].out[6]), through(0.02, tint), "a clean pane keeps what it reflects");
+    assert!(cases[14].out[6][2] > 0.9, "and no more");
+    near(rgb(cases[15].out[6]), through(0.5, times([0.2, 0.1, 0.05], tint)), "a coloured bottle tints");
+    near(rgb(cases[16].out[6]), through(0.95 * 0.35, times([0.5, 0.5, 0.25], tint)), "a dirty window darkens no room");
+    near(rgb(cases[17].out[6]), through(0.95, times([0.5, 0.5, 0.25], tint)), "never a black shadow");
 
     for c in &cases {
         let d2 = 100.0f32 * 100.0;

@@ -3,6 +3,8 @@
 //! of traced light. The game's own Colour grade rests meanwhile (sky.rs `graded`). A preset the player
 //! picked is left as it is, and Toggle Visual Preset still shows the plain picture.
 
+use super::settings::tuned;
+use crate::preset_editor::draft::field_mut;
 use crate::tone_presets::{AtmosphereOverride, AtmospherePreset, BloomPreset, ExposurePeriods, PresetCurve, SectionGrading, TonePreset};
 
 /// The developer aid: a preset file (docs/design/tonemapping-presets.md) in the look's place.
@@ -19,8 +21,31 @@ pub(crate) fn look() -> TonePreset {
     }
 }
 
+/// Before the look's numbers in the window's table: `look-contrast` is the preset's `contrast`.
+pub(super) const PREFIX: &str = "look-";
+/// The numbers of the look the window has, by their key in a preset file. `exposure` counts on top of the
+/// look's own of the hour.
+pub(super) const KEYS: [&str; 9] = ["exposure", "contrast", "grade.shadows.gamma", "highlights", "post_saturation", "temperature", "bloom.intensity", "bloom.halation", "post.vignette"];
+
+/// The look with the numbers given (settings.rs `tuned`).
+pub(super) fn given() -> TonePreset {
+    let mut look = look();
+    for key in KEYS {
+        let Some((value, (least, most))) = field_mut(&mut look, key) else { continue };
+        *value = tuned(&format!("{PREFIX}{key}"), *value).clamp(least, most);
+    }
+    let more = look.exposure;
+    let by = &mut look.exposure_periods;
+    for period in [&mut by.day, &mut by.sunset, &mut by.night, &mut by.interior].into_iter().flatten() {
+        *period += more;
+    }
+    look
+}
+
 fn own() -> TonePreset {
     TonePreset {
+        // Its own: a file may not take the name Default.
+        name: "Path tracing".into(),
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
         exposure: 0.0,

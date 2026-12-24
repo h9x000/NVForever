@@ -6,7 +6,8 @@
 // mesh.rs `NVF_PT_DEF`). Every target is cleared to 0 each frame, and kind 0 means "nothing here":
 // the sky and unlit shapes, whose colour in the picture is all there is.
 //
-// Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a 0.
+// Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a the
+//   mark / 3: surface_buffer.wesl `MARK_PT_SKIN` on a person's skin, else 0.
 // Target 1 (Rgba8Unorm): r the reflectance (F0 = 0.16 r^2 (1 - metallic) + base x metallic); g the
 //   fog's share of light added to this pixel; b the share of the diffuse light that goes through
 //   (foliage); a the kind / 3 (surface_buffer.wesl `KIND_*`).
@@ -90,9 +91,76 @@ fn nvf_pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
     return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * nvf_pt_look_bytes(look.w).z);
 }
 
+// Whether the class is a person's skin (surface_class.rs `Class::Skin`).
+fn nvf_pt_look_skin(look: vec4<f32>) -> bool {
+    return (u32(look.w) & 255u) == 22u;
+}
+
 // Whether that mask is the environment map's own, not the normal map's alpha.
 fn nvf_pt_look_env_mask(look: vec4<f32>) -> bool {
     return ((u32(look.w) >> 8u) & 1u) != 0u;
+}
+
+// A texture's colour corrected toward what the surface is made of (nvf-assets surface_albedo.rs
+// `correction`, all zero for none): x to z each channel's factor; w the root of the texture's mean
+// luminance, a saturation and a contrast about that mean, in three bytes. Nothing gets brighter than
+// 0.9 that was not.
+fn nvf_pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
+    if fix.w <= 0.0 {
+        return colour;
+    }
+    let read = nvf_pt_look_bytes(fix.w);
+    let l = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lift = clamp(pow(max(l, 1e-4) / max(read.x * read.x, 1e-4), read.z - 1.0), 0.6, 1.6);
+    return min(mix(vec3<f32>(l), colour, read.y) * lift * fix.xyz, max(colour, vec3<f32>(0.9)));
+}
+
+// The relief a class adds: x its strength, 0 to 2; y how much of it the colour gives, as the normal
+// map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
+fn nvf_pt_look_relief(look: vec4<f32>) -> vec2<f32> {
+    let flags = (u32(look.w) >> 8u) & 255u;
+    let strength = f32((flags >> 1u) & 15u) * 2.0 / 15.0;
+    let share = f32(flags >> 5u) / 7.0;
+    // A share without a strength: a coat that levels the normal map by it.
+    return select(vec2<f32>(strength, share), vec2<f32>(-2.0 * share, 0.0), strength == 0.0);
+}
+
+// The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to
+// either side (`l`: u-, u+, v-, v+): dark is deep, by its share of the mean, so a picture's brightness
+// does not matter; broad shade makes next to no slope, and no edge is steeper than 0.45.
+fn nvf_pt_relief_slope(l: vec4<f32>, step: vec2<f32>) -> vec2<f32> {
+    let s = vec2<f32>(l.y - l.x, l.w - l.z) / (dot(l, vec4<f32>(0.25)) + 0.02) * 0.0012 / (2.0 * step);
+    return s / sqrt(1.0 + dot(s, s) / (0.45 * 0.45));
+}
+
+// The level at which a colour picture is read as heights, for the level `level` it is drawn at: no
+// finer than 1024 texels a repeat, so a sharper replacer gives the same relief and no noise.
+fn nvf_pt_relief_level(level: f32, size: vec2<f32>) -> f32 {
+    return max(max(level, 0.0), log2(max(size.x, size.y)) - 10.0);
+}
+
+// `n` with the relief: its own slopes against the smooth normal `smooth_n` deepened, and `slope` added
+// along the unit directions `u` and `v` in which the coordinates grow.
+fn nvf_pt_relief_normal(n: vec3<f32>, smooth_n: vec3<f32>, u: vec3<f32>, v: vec3<f32>, slope: vec2<f32>, strength: f32) -> vec3<f32> {
+    let up = dot(n, smooth_n);
+    return normalize(smooth_n * max(up, 0.1) + (n - smooth_n * up) * (1.0 + 0.5 * strength) - u * slope.x - v * slope.y);
+}
+
+// The directions on the surface in which `uv` grows, from the pixel's own differences; 0 where they
+// say nothing. Call it outside any branch.
+fn nvf_pt_uv_directions(frag_coord: vec4<f32>, uv: vec2<f32>, n: vec3<f32>) -> mat2x3<f32> {
+    let p = parallax_camera_relative_position(frag_coord);
+    let scale = 1e3 / max(length(p), 1e-3);
+    let px = dpdx(p) * scale;
+    let py = dpdy(p) * scale;
+    let ux = dpdx(uv);
+    let uy = dpdy(uv);
+    let across = cross(py, n);
+    let along = cross(n, px);
+    let turn = sign(dot(px, across));
+    let u = (across * ux.x + along * uy.x) * turn;
+    let v = (across * ux.y + along * uy.y) * turn;
+    return mat2x3<f32>(u * inverseSqrt(max(dot(u, u), 1e-20)), v * inverseSqrt(max(dot(v, v), 1e-20)));
 }
 
 // The four targets for the surface `in`, as the lighting call would have taken it. `face`: the

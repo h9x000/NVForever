@@ -9,7 +9,7 @@
 // THE SURFACES (the opaque pass under the def NVF_PT; textures at the main texture's size, of which
 // only the drawn rectangle `pt_frame.size` holds data):
 //   main texture      fog(emissive), unlit colours, sky: finished. The composite ADDS to it.
-//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 0
+//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 1/3 skin, else 0
 //   nvf_surface_1     Rgba8Unorm: r reflectance (F0 = 0.16 r^2 (1 - metallic) + base metallic),
 //                     g the share of light the fog lets through, b the transmitted share of diffuse
 //                     light (leaves, grass), a kind / 3 (PT_KIND_*)
@@ -75,6 +75,7 @@ struct PtMaterial {
     metallic: f32, transmission: f32, spare_0: f32, spare_1: f32,
     spare_2: vec4<f32>,
     look: vec4<f32>,                      // the surface's class, packed (nvf-assets surface_class.rs); w 0: none
+    albedo: vec4<f32>,                    // its texture's correction (nvf-assets surface_albedo.rs); w 0: none
 }
 const PT_MATERIAL_NIF: u32 = 0u;
 const PT_MATERIAL_TERRAIN: u32 = 1u;
@@ -89,6 +90,7 @@ const PT_FLAG_CULL_BACK: u32 = 64u;       // rays pass its back faces
 const PT_FLAG_HAS_LAMP: u32 = 128u;       // a placed lamp stands for its emission
 const PT_FLAG_GLASS: u32 = 1024u;         // light goes through it (`pt_glass`)
 const PT_FLAG_PANE: u32 = 2048u;          // of an instance: glass standing in a window
+const PT_FLAG_SKIN: u32 = 131072u;        // a person's skin: light scatters in it (scatter.wgsl)
 
 struct PtLamp {
     position: vec3<f32>, range: f32,
@@ -112,7 +114,9 @@ struct PtFrame {
     prev_eye: vec3<f32>, flags: u32,      // PT_FRAME_*
     size: vec2<u32>, bounces: u32, candidates: u32,
     clamp_indirect: f32, pixel_cone: f32, accumulated: u32, view: u32,   // view: the debug view
-    bounce_gain: f32, glow_gain: f32, spare_0: u32, spare_1: u32,   // on the colour and on the glow of what a ray meets; 0: 1
+    bounce_gain: f32, glow_gain: f32,     // on the colour and on the glow of what a ray meets; 0: 1
+    skin: f32,                            // units a millimetre of skin is to light in it; 0: no scattering
+    shadow_leak: f32,                     // the share of a source's light a shadow lets through; 0: none
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

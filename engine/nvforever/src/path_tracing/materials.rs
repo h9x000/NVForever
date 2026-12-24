@@ -42,7 +42,7 @@ const FIRST_EXTRA: usize = 16384;
 /// How many times brighter a window, a neon tube or a lamp's glass is to a ray than in the picture
 /// [design]: the picture holds them at about white, next to which the light they cast is that of a
 /// sheet of paper.
-const GLOW: f32 = 16.0;
+pub(super) const GLOW: f32 = 16.0;
 
 /// A row in use.
 struct Held {
@@ -240,11 +240,11 @@ impl MaterialTable {
         }
     }
 
-    fn set_emissive_scale(&mut self, scale: f32) {
+    fn set_scale(&mut self, at: usize, scale: f32) {
         let word = scale.to_bits();
-        if self.extra[EXTRA_EMISSIVE] != word {
-            self.extra[EXTRA_EMISSIVE] = word;
-            self.dirty_extra.push(EXTRA_EMISSIVE..EXTRA_EMISSIVE + 1);
+        if self.extra[at] != word {
+            self.extra[at] = word;
+            self.dirty_extra.push(at..at + 1);
         }
     }
 
@@ -354,7 +354,8 @@ fn extract_rows<M: Asset + Traced>(mut table: ResMut<MaterialTable>, mut changes
 /// The image space's emissive scale, which the world camera's fog carries (fog.rs `falloff`).
 fn extract_emissive_scale(mut table: ResMut<MaterialTable>, fog: Extract<Query<&DistanceFog, crate::fly::WorldCamera>>) {
     let scale = fog.single().ok().map_or(1.0, |f| emissive_scale(&f.falloff, crate::fog::installed()));
-    table.set_emissive_scale(scale);
+    table.set_scale(EXTRA_EMISSIVE, scale);
+    table.set_scale(EXTRA_GLOW, super::settings::tuned("glow", GLOW));
 }
 
 /// nif_material.wesl `view_emissive_scale`.
@@ -403,7 +404,7 @@ pub(super) fn build(app: &mut App) {
             )
                 .run_if(super::kept),
         )
-        .add_systems(Render, prepare.run_if(super::on).in_set(RenderSystems::PrepareResources).in_set(TablesReady));
+        .add_systems(Render, prepare.run_if(super::kept).in_set(RenderSystems::PrepareResources).in_set(TablesReady));
 }
 
 #[cfg(test)]

@@ -64,8 +64,11 @@ All at the render size [documented: the guide, 3.4.1 to 3.4.9]. They come from t
   motion of the prepass. The guide asks for "the same depth data used to generate motion vector
   data" (3.4.7).
 - Not given: specular motion vectors, the transparency layer, and the other optional inputs.
-  Water, glass and particles are in the colour, drawn after the light is composed; their pixels
-  carry the guides of the opaque surface behind them.
+  Glass and particles are in the colour, drawn after the light is composed; their pixels carry the
+  guides of the opaque surface behind them. So does water seen from high above. Seen flatter, where it
+  mirrors a tenth of the light or more, it gets its own [design]: level normal, roughness 0.12,
+  Fresnel's weight as the specular albedo, the mirrored ray's length, and the surface's depth and motion
+  (nvf-pathtrace `water_guides.wgsl`, two draws after the corrected depth and before the evaluate).
 
 ## Matrices, handedness, jitter, motion
 

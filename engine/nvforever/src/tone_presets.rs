@@ -1954,11 +1954,14 @@ pub struct TonePresets {
     /// and [`apply_preset`] does not log each change. Always of the active preset; picking
     /// a preset drops it [design].
     pub draft: Option<TonePreset>,
+    /// The path-traced look with the path tracing window's numbers (path_tracing/window.rs), in
+    /// place of its own look.
+    pub traced: Option<TonePreset>,
 }
 
 impl Default for TonePresets {
     fn default() -> Self {
-        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, sources: HashMap::new(), draft: None }
+        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, sources: HashMap::new(), draft: None, traced: None }
     }
 }
 
@@ -2021,7 +2024,7 @@ impl TonePresets {
             return TonePreset::default_static();
         }
         if self.draft.is_none() && crate::path_tracing::on() && std::ptr::eq(self.base_preset_ref(), TonePreset::default_static()) {
-            return TonePreset::traced_static();
+            return self.traced.as_ref().unwrap_or_else(|| TonePreset::traced_static());
         }
         self.active_preset_ref()
     }
@@ -2536,9 +2539,9 @@ pub(crate) fn apply_preset(
             }
         }
         updated_exposure = true;
-        // Not each change of the editor's draft (a dragged slider changes it every frame);
-        // the editor logs its own lines.
-        if !shown && state.draft.is_none() {
+        // Not each change of the editor's draft or the path tracing window's look (a dragged slider
+        // changes it every frame); they log their own lines.
+        if !shown && state.draft.is_none() && state.traced.is_none() {
             info!("tonemapping presets: {}", preset.log_summary(linear));
         }
         shown = true;

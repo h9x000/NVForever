@@ -446,6 +446,14 @@ impl HazeState {
 }
 
 /// The fog uniform's haze fields back to Bevy's defaults (as on main).
+/// The density at the base height that the fog uniform holds now; 0: no haze.
+pub(crate) fn drawn_density(fog: &DistanceFog) -> f32 {
+    match fog.falloff {
+        FogFalloff::Atmospheric { inscattering, .. } => inscattering.z.max(0.0),
+        _ => 0.0,
+    }
+}
+
 fn clear(fog: &mut DistanceFog) {
     let d = DistanceFog::default();
     fog.directional_light_color = d.directional_light_color;

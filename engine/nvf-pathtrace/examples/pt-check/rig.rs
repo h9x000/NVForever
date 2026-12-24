@@ -5,7 +5,7 @@ use crate::scene::{Scene, V3, cross, dot, normalize, scale, sub};
 use nvf_pathtrace::denoise::{Composite, Denoiser, History};
 use nvf_pathtrace::fog::{Fog, Fogger, Medium, Shaft};
 use nvf_pathtrace::layout::{FRAME_REFERENCE, FRAME_RESET, bytes, kernel};
-use nvf_pathtrace::trace::{Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
+use nvf_pathtrace::trace::{FRAME_CACHE, Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
 use nvf_pathtrace::{SceneLayouts, scoped};
 use wgpu::util::DeviceExt;
 
@@ -57,10 +57,14 @@ pub struct Way {
     pub clamp: f32,
     /// More of `PtFrame::flags`.
     pub flags: u32,
+    /// Units a millimetre is to light in skin.
+    pub skin: f32,
 }
 
-pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0 };
-pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0 };
+pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0, skin: 1.0 / 14.3 };
+/// With the light cache, and no clamp, whose loss is not its own.
+pub const CACHED: Way = Way { flags: FRAME_CACHE, clamp: 1e9, ..GAME };
+pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0, skin: 1.0 / 14.3 };
 
 pub struct Rig {
     pub gpu: Gpu,
@@ -233,6 +237,16 @@ impl Run<'_> {
         self.accumulated = 0;
     }
 
+    /// Denoised frames ahead of a check with nothing moving, for the light cache to fill, as a game's
+    /// has before its picture is judged: from empty it takes some hundred frames [observed].
+    pub fn settle(&mut self, scene: &mut Scene, camera: Camera, way: Way) {
+        self.held = Some(0.0);
+        for _ in 0..600 {
+            self.frame(scene, camera, [0.0; 2], way, Light::Denoised);
+        }
+        self.held = None;
+    }
+
     /// Another run of random numbers.
     pub fn seed(&mut self, frame: u32) {
         self.frame = frame;
@@ -251,7 +265,7 @@ impl Run<'_> {
             eye: camera.eye,
             frame: self.frame,
             prev_eye: old.eye,
-            flags: way.flags | if reset { FRAME_RESET } else { 0 } | if way.reference { FRAME_REFERENCE } else { 0 },
+            flags: way.flags | if reset { FRAME_RESET | ((way.flags & FRAME_CACHE) * 2) } else { 0 } | if way.reference { FRAME_REFERENCE } else { 0 },
             size: self.size,
             bounces: way.bounces,
             candidates: way.candidates,
@@ -261,6 +275,8 @@ impl Run<'_> {
             view: 0,
             bounce_gain: 0.0,
             glow_gain: 0.0,
+            skin: way.skin,
+            shadow_leak: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));
@@ -319,7 +335,7 @@ impl Run<'_> {
         encoder.write_timestamp(&self.queries, 2);
         if let Some((medium, shafts, alone)) = &self.medium {
             self.fog.write(&self.rig.gpu.queue, medium, shafts, first || *alone);
-            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed }, self.rig.tracer.aim(), &mut self.fog);
+            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], &mut self.fog);
         }
         encoder.write_timestamp(&self.queries, 3);
         let shown = match light {

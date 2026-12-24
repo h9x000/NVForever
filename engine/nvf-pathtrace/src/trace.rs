@@ -2,7 +2,7 @@
 //! (`trace.wgsl`), and the reference that accumulates it (`reference.wgsl`). The frame's row
 //! ([`Frame`]) and the pieces the kernels here and in [`crate::denoise`] are made of.
 
-use crate::aim::{self, AIM, Aim, Listed, SOURCE};
+use crate::aim::{self, AIM, Aim, CACHE, CACHE_CELLS, Listed, SOURCE};
 use crate::layout::{FRAME_WORDS, kernel};
 use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
@@ -10,22 +10,32 @@ use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureV
 pub const COMMON: &str = include_str!("common.wgsl");
 /// `pt_lamp_open`: after the library.
 pub const LAMP_RAY: &str = include_str!("lamp_ray.wgsl");
+const SCATTER: &str = include_str!("scatter.wgsl");
+const PATH: &str = include_str!("path.wgsl");
 const TRACE: &str = include_str!("trace.wgsl");
+const GATHER: &str = include_str!("cache_gather.wgsl");
+const RESOLVE: &str = include_str!("cache_resolve.wgsl");
 const REFERENCE: &str = include_str!("reference.wgsl");
 
 /// Bits of `PtFrame::flags` past the contract's (common.wgsl).
 pub const FRAME_WHITE_NOISE: u32 = 4;
 pub const FRAME_NO_MOTION: u32 = 8;
 pub const FRAME_UNTRACED: u32 = 16;
+pub const FRAME_CACHE: u32 = 32;
+pub const FRAME_FRESH: u32 = 64;
 
 /// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
-pub const VIEWS: [&str; 10] =
-    ["raw-diffuse", "raw-specular", "diffuse", "specular", "normal", "surface", "base", "traced-normal", "traced-base", "traced-instance"];
+pub const VIEWS: [&str; 11] =
+    ["raw-diffuse", "raw-specular", "diffuse", "specular", "normal", "surface", "base", "traced-normal", "traced-base", "traced-instance", "light-cache"];
 
 /// Whether a view shows the traced signals themselves, not the denoiser's.
 pub fn view_is_raw(view: u32) -> bool {
     matches!(view, 1 | 2) || view >= 8
 }
+
+/// cache.wgsl's `PT_CACHE_WORDS`, cache_gather.wgsl's `PT_CACHE_BLOCK`.
+const CACHE_SAMPLE_WORDS: u32 = 5;
+const CACHE_BLOCK: u32 = 5;
 
 /// The format of the traced and the denoised light.
 pub const SIGNAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -53,6 +63,10 @@ pub struct Frame {
     pub bounce_gain: f32,
     /// How many times brighter a glowing surface is to a ray; 0 is 1.
     pub glow_gain: f32,
+    /// Game units a millimetre is to light in skin; 0: none scatters.
+    pub skin: f32,
+    /// The share of a source's light a shadow lets through; 0 as light is.
+    pub shadow_leak: f32,
 }
 
 impl Frame {
@@ -67,7 +81,7 @@ impl Frame {
         out[64..].copy_from_slice(&[
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
-            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), 0, 0,
+            self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.skin.to_bits(), self.shadow_leak.to_bits(),
         ]);
         out
     }
@@ -87,8 +101,18 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, TRACE]);
+    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, PATH, SCATTER, TRACE]);
     kernel(&parts)
+}
+
+fn gather_text(library: &[&str]) -> String {
+    let mut parts = library.to_vec();
+    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, PATH, GATHER]);
+    kernel(&parts)
+}
+
+fn resolve_text() -> String {
+    kernel(&[COMMON, AIM, CACHE, RESOLVE])
 }
 
 pub fn reference_text() -> String {
@@ -256,6 +280,10 @@ pub struct Traced<'a> {
 pub struct Tracer {
     kernel: Kernel,
     aim: Aim,
+    gather: Kernel,
+    resolve: Kernel,
+    /// The light cache's samples of a frame; the cache itself is [`Aim`]'s.
+    samples: wgpu::Buffer,
 }
 
 impl Tracer {
@@ -264,7 +292,15 @@ impl Tracer {
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
         let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]);
         let aimed = aim::layout(device);
-        Ok(Tracer { kernel: Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?, aim: Aim::new(device, scene, arrays, library, cache)? })
+        let kernel = Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?;
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).buffer();
+        let gather = Kernel::new(device, "pt_cache_gather", "pt_cache_gather", gather_text(library), &entries, &[scene, arrays, &aimed], cache)?;
+        let resolve = Kernel::new(device, "pt_cache_resolve", "pt_cache_resolve", resolve_text(), &Entries::new(ShaderStages::COMPUTE).buffer().buffer(), &[], cache)?;
+        let aim = Aim::new(device, scene, arrays, library, cache)?;
+        let samples = crate::scoped(device, "pt_cache_new", || {
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_cache_new"), size: 4 * u64::from(CACHE_SAMPLE_WORDS * CACHE_CELLS), usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
+        })?;
+        Ok(Tracer { kernel, aim, gather, resolve, samples })
     }
 
     /// Group 3's maker: its tables are the frame's once [`Self::record`] has run.
@@ -275,6 +311,14 @@ impl Tracer {
     pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: Traced, out: &Raw) {
         self.aim.record(device, encoder, frame, scene.groups, scene.listed);
         let aimed = self.aim.group(device, scene.listed);
+        // One path to a block of pixels, 8 x 8 blocks to a group.
+        let mut own = vec![frame.as_entire_binding()];
+        own.extend(surfaces.targets.iter().chain([&surfaces.depth]).map(|v| wgpu::BindingResource::TextureView(v)));
+        own.push(self.samples.as_entire_binding());
+        let own = group(device, "pt_cache_gather", &self.gather.layout, own);
+        self.gather.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size.map(|s| s.div_ceil(CACHE_BLOCK)));
+        let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding()]);
+        self.resolve.dispatch(encoder, &[&own], [CACHE_CELLS.div_ceil(64), 1, 1]);
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         let own = group(device, "pt_trace", &self.kernel.layout, own);
@@ -341,6 +385,8 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s:
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
 fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
 fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> { return vec3(0.0); }
+fn pt_position(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
+fn pt_normal(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
 fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }
@@ -358,6 +404,7 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
     #[test]
     fn the_kernels_are_valid() {
         validated("trace", &trace_text(&[EMPTY_LIBRARY]));
+        validated("the cache's paths", &gather_text(&[EMPTY_LIBRARY]));
         validated("reference", &reference_text());
     }
 
@@ -386,9 +433,11 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             view: 16,
             bounce_gain: 17.0,
             glow_gain: 18.0,
+            skin: 19.0,
+            shadow_leak: 20.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {
@@ -396,9 +445,54 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         }
     }
 
+    /// scatter.wgsl's spread: over a flat wall it is 1 in each colour, by the integral and by what the
+    /// kernel's own choice of a way gives; red goes the farthest.
+    #[test]
+    fn skin_gives_back_what_it_gets() {
+        let text = SCATTER.split("PT_SKIN_SPREAD: vec3<f32> = vec3<f32>(").nth(1).expect("the spread");
+        let d: Vec<f64> = text.split(')').next().unwrap_or_default().split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        for (d, (l, a)) in d.iter().zip([(3.67f64, 0.44f64), (1.37, 0.22), (0.68, 0.13)]) {
+            assert!((d - l / (3.5 + 100.0 * (a - 0.33).powi(4))).abs() < 1e-3, "{d}");
+        }
+        let spread = |r: f64, d: f64| ((-r / d).exp() + (-r / (3.0 * d)).exp()) / d;
+        const STEP: f64 = 0.001;
+        for d in &d {
+            let whole: f64 = (0..80_000).map(|i| (f64::from(i) + 0.5) * STEP).map(|r| spread(r, *d) / (8.0 * std::f64::consts::PI * r) * 2.0 * std::f64::consts::PI * r * STEP).sum();
+            assert!((whole - 1.0).abs() < 1e-3, "{whole}");
+        }
+        // The kernel's estimate: a colour, a part and a way, weighed by the colours' mean density.
+        let mut mean = [0.0f64; 3];
+        const WAYS: u32 = 20_000;
+        for from in 0..3 {
+            for (share, long) in [(0.25, 1.0), (0.75, 3.0)] {
+                for i in 0..WAYS {
+                    let r = -(1.0 - (f64::from(i) + 0.5) / f64::from(WAYS)).ln() * d[from] * long;
+                    let at = [0, 1, 2].map(|c| spread(r, d[c]));
+                    for c in 0..3 {
+                        mean[c] += at[c] * 3.0 / at.iter().sum::<f64>() * share / 3.0 / f64::from(WAYS);
+                    }
+                }
+            }
+        }
+        assert!(mean.iter().all(|m| (m - 1.0).abs() < 1e-3), "{mean:?}");
+        assert!(d[0] > d[1] && d[1] > d[2]);
+    }
+
+    #[test]
+    fn the_light_cache_is_as_long_as_the_shader_has_it() {
+        let module = validated("the cache's means", &resolve_text());
+        let cell = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("PtCached")).expect("PtCached").1;
+        let naga::TypeInner::Struct { span, .. } = cell.inner else { panic!("PtCached is no struct") };
+        assert_eq!(span, 16, "aim.rs makes 4 words a cell");
+        assert!(CACHE_CELLS.is_power_of_two());
+        for (text, name, value) in [(CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
+            assert!(text.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+    }
+
     #[test]
     fn the_flags_and_views_are_the_shaders() {
-        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED)] {
+        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH)] {
             assert!(COMMON.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
         for (i, view) in VIEWS.iter().enumerate() {
