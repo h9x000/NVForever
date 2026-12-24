@@ -19,10 +19,8 @@ use super::frame::{surfaces, Frame, Work};
 use super::scene::SceneBindings;
 use super::PtPass;
 
-/// The scene's library (contract.wgsl "THE SCENE'S LIBRARY"): scene.wgsl, material.wgsl, light.wgsl,
-/// in that order. Empty until those parts are merged: the tracer is then not made, and the
-/// composite lights the surfaces flatly.
-const LIBRARY: &[&str] = &[];
+/// The scene's library (contract.wgsl "THE SCENE'S LIBRARY"), each part after what it calls.
+const LIBRARY: &[&str] = &[nvf_pathtrace::scene::SCENE, nvf_pathtrace::surface::MATERIAL, nvf_pathtrace::surface::LIGHT];
 
 /// The world camera's main texture while path tracing acts (HDR).
 pub(super) const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -69,7 +67,7 @@ fn start(kernels: Res<Kernels>, device: Res<RenderDevice>, pipelines: Res<Pipeli
         let start = Instant::now();
         match make(&slots, &device, cache.as_ref()) {
             Ok(()) => {
-                info!("path tracing: the kernels: {:.1} ms on a thread of their own{}", start.elapsed().as_secs_f64() * 1e3, if LIBRARY.is_empty() { " (no tracer: the scene's library is not there)" } else { "" });
+                info!("path tracing: the kernels: {:.1} ms on a thread of their own", start.elapsed().as_secs_f64() * 1e3);
                 crate::pipeline_disk_cache::outside_pipelines_made();
             }
             Err(why) => error!("path tracing: a kernel was not made: {why}"),
@@ -94,15 +92,13 @@ fn make(slots: &Slots, device: &wgpu::Device, cache: Option<&wgpu::PipelineCache
     };
     let _ = slots.denoiser.set(denoiser);
     let _ = slots.accumulator.set(accumulator);
-    if !LIBRARY.is_empty() {
-        let tracer = {
-            let _gate = gate();
-            // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
-            let layouts = SceneLayouts::new(device);
-            Tracer::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
-        };
-        let _ = slots.tracer.set(tracer);
-    }
+    let tracer = {
+        let _gate = gate();
+        // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
+        let layouts = SceneLayouts::new(device);
+        Tracer::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
+    };
+    let _ = slots.tracer.set(tracer);
     Ok(())
 }
 

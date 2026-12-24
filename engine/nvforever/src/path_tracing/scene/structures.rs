@@ -719,10 +719,11 @@ impl Scene {
 
     fn bind(&mut self, given: &Given<'_>) -> Option<SceneBindings> {
         let (materials, lights) = (given.materials, given.lights);
-        let (sky, sampler) = lights.sky();
+        // Written ahead of this (`TablesReady`), whole from their first frame on.
+        let (sky, sampler) = lights.sky()?;
         let bound = Bound {
             tlas: self.tlas_made,
-            buffers: [lights.info(), &self.instances.buffer, &self.geometries.buffer, materials.buffer(), lights.lamps(), materials.extra()].map(Clone::clone),
+            buffers: [lights.info()?, &self.instances.buffer, &self.geometries.buffer, materials.buffer()?, lights.lamps()?, materials.extra()?].map(Clone::clone),
             sky: ((*sky).clone(), (*sampler).clone()),
         };
         let or_empty = |slabs: &Slabs| slabs.buffers().map(|b| b.unwrap_or(&self.empty).clone()).collect::<Vec<_>>();

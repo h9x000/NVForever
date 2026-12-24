@@ -15,15 +15,16 @@ pub(super) struct Verdict {
     pub(super) solid: bool,
 }
 
-/// Solid by the bounce light's rule (rtgi_collect/capture.rs `material`): added, multiplied, plainly
-/// blended and refracting shapes are passed. Left out besides: blended decals (they lie in the surface
+/// Solid nearly by the bounce light's rule (rtgi_collect/capture.rs `material`): added, multiplied,
+/// plainly blended and refracting shapes are passed; blended shapes with a cut stop a ray at it, those
+/// that write depth (hair) too, as the material table cuts them. Left out besides: blended decals (they lie in the surface
 /// under them, which holds their place; the roads are cut-out decal shapes with a height of their own,
 /// [observed: Goodsprings' road against the raster depth, 2026-12-24]), the first person's own copies, and the Pip-Boy's screen.
 pub(super) fn verdict(m: &NifMaterial) -> Verdict {
     let (b, x) = (&m.base, &m.extension);
     let stops = match b.alpha_mode {
         AlphaMode::Add | AlphaMode::Multiply => false,
-        AlphaMode::Blend | AlphaMode::Premultiplied => x.alpha_cut > 0.0 && !x.depth_write,
+        AlphaMode::Blend | AlphaMode::Premultiplied => x.alpha_cut > 0.0,
         _ => true,
     };
     Verdict { solid: stops && !x.refract && (!x.decal || !matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied)) && !x.first_person && !x.pipboy_screen }
@@ -143,6 +144,8 @@ mod tests {
         };
         assert!(of(AlphaMode::Opaque, |_| {}) && of(AlphaMode::Mask(0.5), |_| {}));
         assert!(of(AlphaMode::Blend, |m| m.extension.alpha_cut = 0.5));
+        // Hair.
+        assert!(of(AlphaMode::Blend, |m| (m.extension.alpha_cut, m.extension.depth_write) = (0.1, true)));
         for mode in [AlphaMode::Blend, AlphaMode::Add, AlphaMode::Multiply, AlphaMode::Premultiplied] {
             assert!(!of(mode, |_| {}), "{mode:?}");
         }

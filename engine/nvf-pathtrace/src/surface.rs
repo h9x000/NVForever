@@ -1,0 +1,109 @@
+//! The scene library's surfaces and lights (`material.wgsl`, `light.wgsl`): their texts, the flags
+//! and `pt_extra` words they add to the contract, and the CPU mirrors of the lamps' falloff.
+
+/// material.wgsl: `PtSurface`, `pt_surface`, `pt_alpha_solid`. Takes scene.wgsl's `PtHit` before it.
+pub const MATERIAL: &str = include_str!("material.wgsl");
+/// light.wgsl: `pt_lamp_light`, `pt_miss`, `pt_ambient`.
+pub const LIGHT: &str = include_str!("light.wgsl");
+
+/// The words at the start of `pt_extra`; no row's `extra` lies in them, and 0 is "none".
+pub const EXTRA_HEADER: usize = 4;
+/// Of them, the image space's emissive scale (f32 bits).
+pub const EXTRA_EMISSIVE: usize = 0;
+
+/// `PtMaterial::flags` above layout.rs's.
+pub const FLAG_EMISSIVE_PLAIN: u32 = 256;
+pub const FLAG_AUTHORED: u32 = 512;
+pub const FLAG_DULL: u32 = 1024;
+pub const FLAG_HOLES_INSIDE: u32 = 4096;
+pub const FLAG_EMISSIVE_ALONE: u32 = 8192;
+
+/// `PtInfo::flags` above layout.rs's: the sun or interior directional shines through everything (the
+/// player's No sun shadows indoors row).
+pub const INFO_SUN_UNSHADOWED: u32 = 2;
+
+/// Words of a landscape row's block in `pt_extra`: the layer count, the repeat, and each layer's two
+/// textures; and of a glTF row's: three slots of 8, then the normal map's scale.
+pub const TERRAIN_WORDS: usize = 14;
+pub const GLTF_WORDS: usize = 25;
+
+/// light.wgsl `pt_lamp_falloff`.
+pub fn lamp_falloff(distance_square: f32, range: f32) -> f32 {
+    let u = distance_square / (range * range).max(1e-6);
+    let w = (1.0 - u * u).clamp(0.0, 1.0);
+    (w * w) * (0.22 / (u + 0.09))
+}
+
+/// light.wgsl `pt_lamp_cone`, `cosine` that of the angle off the cone's axis.
+pub fn lamp_cone(cosine: f32, cos_inner: f32, cos_outer: f32) -> f32 {
+    if cos_outer < -1.5 {
+        return 1.0;
+    }
+    let a = ((cosine - cos_outer) / (cos_inner - cos_outer).max(1e-4)).clamp(0.0, 1.0);
+    a * a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout;
+
+    const HIT: &str = "struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }";
+    const USE: &str = "@group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>>;
+        @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            var hit: PtHit;
+            hit.instance = id.x;
+            let s = pt_surface(hit, vec3<f32>(0.0, -1.0, 0.0), 1.0);
+            let solid = pt_alpha_solid(id.x, id.y, vec2<f32>(0.2));
+            out[id.x] = vec4<f32>(s.base + s.emissive + pt_lamp_light(pt_lamps[id.x], s.position) + pt_miss(s.ns), f32(solid));
+        }";
+
+    fn constant(text: &str, name: &str) -> u32 {
+        let from = text.find(&format!("const {name}: u32 = ")).unwrap_or_else(|| panic!("{name}"));
+        let value = text[from..].split(['=', ';']).nth(1).unwrap_or_default();
+        value.trim().trim_end_matches('u').parse().unwrap_or_else(|e| panic!("{name}: {value}: {e}"))
+    }
+
+    #[test]
+    fn the_library_is_valid_with_the_contract() {
+        let text = layout::kernel(&[HIT, MATERIAL, LIGHT, USE]);
+        let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+        naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options { lang_version: (1, 4), ..Default::default() }, None).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn the_flags_are_the_shaders_and_nobody_elses() {
+        let mine = [
+            ("PT_FLAG_EMISSIVE_PLAIN", FLAG_EMISSIVE_PLAIN),
+            ("PT_FLAG_AUTHORED", FLAG_AUTHORED),
+            ("PT_FLAG_DULL", FLAG_DULL),
+            ("PT_FLAG_HOLES_INSIDE", FLAG_HOLES_INSIDE),
+            ("PT_FLAG_EMISSIVE_ALONE", FLAG_EMISSIVE_ALONE),
+        ];
+        let contract = layout::FLAG_ALPHA_TEST | layout::FLAG_UNLIT | layout::FLAG_DISPLAY_COLORS | layout::FLAG_SPECULAR_MASK | layout::FLAG_DOUBLE_SIDED | layout::FLAG_FLIP_NORMAL_Y | layout::FLAG_CULL_BACK | layout::FLAG_HAS_LAMP;
+        let mut seen = contract;
+        for (name, value) in mine {
+            assert_eq!(constant(MATERIAL, name), value, "{name}");
+            assert_eq!(seen & value, 0, "{name} is taken");
+            seen |= value;
+        }
+        assert_eq!(constant(MATERIAL, "PT_EXTRA_EMISSIVE") as usize, EXTRA_EMISSIVE);
+        assert_ne!(INFO_SUN_UNSHADOWED, layout::INFO_SKY);
+    }
+
+    #[test]
+    fn the_falloff_is_flat_near_and_nothing_at_the_range() {
+        assert!((lamp_falloff(0.0, 500.0) - 0.22 / 0.09).abs() < 1e-5);
+        assert_eq!(lamp_falloff(500.0 * 500.0, 500.0), 0.0);
+        assert_eq!(lamp_falloff(9e9, 500.0), 0.0);
+        // Half the range: u = 1/4, w = 15/16.
+        assert!((lamp_falloff(250.0 * 250.0, 500.0) - (15.0f32 / 16.0).powi(2) * 0.22 / 0.34).abs() < 1e-5);
+        assert_eq!(lamp_cone(-1.0, 0.0, -2.0), 1.0, "a point light has no cone");
+        assert_eq!(lamp_cone(0.95, 0.9, 0.8), 1.0);
+        assert!((lamp_cone(0.85, 0.9, 0.8) - 0.25).abs() < 1e-4);
+        assert_eq!(lamp_cone(0.7, 0.9, 0.8), 0.0);
+    }
+}

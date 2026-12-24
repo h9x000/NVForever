@@ -20,15 +20,13 @@ use bevy::render::{init_gpu_resource, ExtractSchedule, Render, RenderApp, Render
 
 mod gather;
 mod judge;
-mod stand_in;
 mod stats;
 mod structures;
 mod tables;
 mod view;
 
-// Part M's side of the hand-over (plan.md section 3). On merging: `materials::MaterialTable`,
-// `lights::LightTable` and nvf_pathtrace's material text here, and the two `stand_in::` calls below go.
-use stand_in::{LightTable, MaterialTable, MATERIAL_WGSL};
+use super::lights::LightTable;
+use super::materials::MaterialTable;
 
 /// Render world: contract.wgsl's groups 1 and 2, complete, with this frame's top level structure.
 /// Absent until the scene can be traced; the tracer then leaves the picture as it is.
@@ -68,7 +66,6 @@ pub(super) fn build(app: &mut App) {
             .add_systems(Render, prepare.in_set(SceneSystems::Prepare).run_if(resource_exists::<structures::Scene>))
             .add_systems(Core3d, record.in_set(super::PtPass::Build).run_if(resource_exists::<structures::Scene>));
     }
-    stand_in::build(app);
     view::build(app);
 }
 
@@ -92,9 +89,6 @@ fn admit(mut commands: Commands, adapter: Res<RenderAdapter>, device: Res<Render
             }
             info!("path tracing: on ({})", info.name);
             settings.extra_buffer_usages |= wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::STORAGE;
-            let (materials, lights) = stand_in::tables(&device);
-            commands.insert_resource(materials);
-            commands.insert_resource(lights);
             commands.insert_resource(scene);
             commands.insert_resource(gather::Shapes::default());
             if crate::dev_aids::var(stats::AID).is_some_and(|v| v.trim() == "1") {
@@ -107,9 +101,7 @@ fn admit(mut commands: Commands, adapter: Res<RenderAdapter>, device: Res<Render
 
 /// The raster lighting comes back, and says why.
 fn refuse(why: &str) {
-    warn!("path tracing: off: {why}");
-    super::refuse();
-    // Part A: `super::settings::refused(why);` here.
+    super::settings::refused(why.to_string());
 }
 
 fn prepare(

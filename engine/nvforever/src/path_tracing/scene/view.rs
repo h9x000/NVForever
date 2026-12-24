@@ -1,11 +1,11 @@
-//! The developer picture `NVF_PLAY_DEBUG_PATH_TRACING_VIEW` ([`AID`]) [design]: rays through the world
+//! The developer picture `NVF_PLAY_DEBUG_PATH_TRACING_SCENE` ([`AID`]) [design]: rays through the world
 //! camera's pixels, over the raster picture, so that the traced scene can be held against the drawn
 //! one. `instances`: a colour a shape. `normals`: the shading normal. `depth`: green where the ray meets
 //! what was drawn (within 1 % of its distance), red where it meets something nearer, blue something
 //! farther, magenta nothing, yellow something before the sky.
 
 use super::gather::Shapes;
-use super::{SceneBindings, SceneOrigin, MATERIAL_WGSL};
+use super::{SceneBindings, SceneOrigin};
 use crate::path_tracing::PtPass;
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -17,7 +17,7 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::RenderApp;
 use nvf_pathtrace::scene::{SCENE, VIEW, VIEW_BLIT};
 
-pub(super) const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_VIEW";
+pub(super) const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_SCENE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -66,7 +66,7 @@ pub(super) fn build(app: &mut App) {
 
 /// The kernel's whole text.
 fn text() -> String {
-    nvf_pathtrace::layout::kernel(&[SCENE, MATERIAL_WGSL, VIEW])
+    nvf_pathtrace::layout::kernel(&[SCENE, nvf_pathtrace::surface::MATERIAL, VIEW])
 }
 
 fn make(device: &wgpu::Device, scene: &SceneBindings, format: wgpu::TextureFormat) -> Result<Made, String> {
