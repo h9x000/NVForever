@@ -84,6 +84,7 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     var found: array<vec3<f32>, PT_CACHE_WAY>;
     var sent_on: array<vec3<f32>, PT_CACHE_WAY>;   // of the next surface's light, where its cell did not say
     var count = 0u;
+    var end = vec4(0.0);
     var width = pt_frame.pixel_cone * p.distance;
     let points = pt_points(max(pt_frame.candidates / 2u, 1u));
     for (var i = 0u; i < PT_CACHE_WAY; i++) {
@@ -93,6 +94,10 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         sent_on[i] = vec3(0.0);
         found[i] = pt_direct(v, 0.0, !last, pt_frame.candidates, points, 1u).diffuse / v.bsdf.diffuse;
         if last {
+            // Better a young cell's word than none of the light beyond.
+            if (v.skip == 0u) && end.w > 0.0 {
+                found[i] = end.rgb;
+            }
             break;
         }
         if v.skip == 0u {
@@ -120,7 +125,8 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         let made = pt_bsdf(s.ns, s.ng, -next.dir, s.base, s.metallic, s.roughness, s.reflectance, s.transmission);
         let color = pt_sent_on(s.base, PT_CACHE_BRIGHT) * (1.0 - s.metallic) * made.diffuse + made.weight;
         let known = pt_cache_light_near(s.position, s.ng, pt_random2());
-        if known.w > 0.0 {
+        end = known;
+        if known.w == 1.0 {
             found[i] += color * known.rgb;
             // On to feed that cell too, but not on and on.
             if i > 0u {

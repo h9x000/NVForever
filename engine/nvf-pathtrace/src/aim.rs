@@ -17,8 +17,9 @@ pub const SOURCE: &str = include_str!("source.wgsl");
 /// The light cache, for a surface or the air (`pt_cache_light`): after [`AIM`].
 pub const CACHE: &str = include_str!("cache.wgsl");
 
-/// cache.wgsl's `PT_CACHE_CELLS`, 4 words each.
+/// cache.wgsl's `PT_CACHE_CELLS`, and the words of a `PtCached`.
 pub(crate) const CACHE_CELLS: u32 = 1 << 20;
+pub(crate) const CACHE_CELL_WORDS: u32 = 6;
 
 /// aim.wgsl's `PT_GRID_CELLS` and `PT_GRID_WORDS`, and the words ahead of the cells.
 const GRID_CELLS: u32 = 32 * 16 * 32;
@@ -197,7 +198,7 @@ impl Aim {
                 glow_sums: buffer("pt_glow_sums", SUMS),
                 glow_shares: buffer("pt_glow_share", MOST_TRIANGLES),
                 glow_points: buffer("pt_glow", POINTS_HEAD + POINTS * POINT_WORDS),
-                cache: buffer("pt_cache", 4 * CACHE_CELLS),
+                cache: buffer("pt_cache", CACHE_CELL_WORDS * CACHE_CELLS),
             }
         })
     }

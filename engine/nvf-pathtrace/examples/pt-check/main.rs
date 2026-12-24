@@ -13,6 +13,7 @@ mod scene;
 
 use nvf_pathtrace::fog::Medium;
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::trace::FRAME_HURRY;
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
@@ -746,6 +747,70 @@ fn cached(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// How soon the light cache has the light: from empty, and after lamps go out and on again; and what its
+/// settled picture does over time.
+fn young(rig: &Rig, checks: &mut Checks) {
+    const AT: [u32; 9] = [5, 10, 20, 30, 45, 64, 100, 200, 400];
+    let mut run = Run::new(rig, [640, 360]);
+    let whole = Way { bounces: 10, ..GAME };
+    let way = Way { flags: CACHED.flags, ..GAME };
+    // Every how many lamps one goes out.
+    for (name, plan, camera, every) in [("box", cornell([0.0; 3]), BOX, 5), ("hall", hall(), HALL, 3)] {
+        let mut out = Plan { lamps: plan.lamps.clone(), objects: vec![], ..plan };
+        for lamp in out.lamps.iter_mut().step_by(every) {
+            lamp.light = [0.0; 3];
+        }
+        let out = Plan { objects: plan.objects, ..out };
+        let mut dark = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &out);
+        let lit = Plan { lamps: plan.lamps, ..out };
+        let mut lit = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &lit);
+        let [bright, dim] = [&mut lit, &mut dark].map(|scene| mean_of(&mut run, scene, camera, whole, 1500).mean(|_, _| true));
+        let mut follow = |run: &mut Run, scene: &mut Scene, what: &str, truth: f64, told: bool| {
+            let mut said = String::new();
+            let mut late = 0.0;
+            for i in 1..=AT[8] {
+                // The cache empties at the first frame anyway where nothing was before it.
+                let flags = way.flags | if told && i == 1 { FRAME_HURRY } else { 0 };
+                run.frame(scene, camera, [0.0; 2], Way { flags, ..way }, Light::Raw);
+                if AT.contains(&i) {
+                    let off = (run.picture(&run.main).mean(|_, _| true) / truth - 1.0) * 100.0;
+                    said += &format!(" {i}: {off:+.2} %");
+                    late = if i == 30 { off } else { late };
+                }
+            }
+            if told {
+                checks.say(late.abs() < 2.0, format!("{name}, {what}: brightness after 30 frames {late:+.2} % (2 % allowed);{said}"));
+            } else {
+                println!("pt-check: {name}, {what}: brightness after{said}");
+            }
+        };
+        run.restart();
+        follow(&mut run, &mut lit, "the light cache from empty", bright, true);
+        follow(&mut run, &mut dark, "lamps out", dim, true);
+        follow(&mut run, &mut lit, "lamps on again", bright, true);
+        // By the cells' own judgement, as a lamp's flicker comes: slower.
+        follow(&mut run, &mut dark, "lamps out, untold", dim, false);
+        follow(&mut run, &mut lit, "lamps on again, untold", bright, false);
+        // Slow change of a still, settled picture, in blocks of 8 x 8 pixels.
+        run.settle(&mut lit, camera, way);
+        let mut seen: Vec<Picture> = Vec::new();
+        for i in 0..240 {
+            run.frame(&mut lit, camera, [0.0; 2], way, Light::Denoised);
+            if i % 10 == 0 {
+                seen.push(run.picture(&run.main).coarse());
+            }
+        }
+        let count = seen.len() as f64;
+        let blocks = seen[0].texels.len();
+        let boil = (0..blocks).map(|b| {
+            let of: Vec<f64> = seen.iter().map(|p| rig::luminance(&p.texels[b])).collect();
+            let mean = of.iter().sum::<f64>() / count;
+            (of.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / count).sqrt() / mean.max(1e-3)
+        });
+        println!("pt-check: {name}, settled: blocks change by {:.3} % over 240 frames", boil.sum::<f64>() / blocks as f64 * 100.0);
+    }
+}
+
 fn times(rig: &Rig) {
     for way in [GAME, CACHED] {
         println!("pt-check: {} the light cache", if way.flags == 0 { "without" } else { "with" });
@@ -802,6 +867,9 @@ fn main() {
     }
     if wants("agreement") {
         agreement(&rig, &mut checks);
+    }
+    if wants("young") {
+        young(&rig, &mut checks);
     }
     if wants("grid") {
         grid(&rig, &mut checks);
