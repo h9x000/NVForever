@@ -164,6 +164,7 @@ struct Nif<'a> {
     foliage: bool,
     look: Vec4,
     albedo: Vec4,
+    shade: f32,
     env_mask: Option<&'a Handle<Image>>,
     facegen: Option<&'a Handle<Image>>,
     holes: Vec4,
@@ -205,6 +206,7 @@ impl Nif<'_> {
             let [roughness, reflectance, ..] = read_look([row.look[0], row.look[1], 0.0, row.look[3]], 0.0);
             (row.roughness, row.reflectance) = (roughness, reflectance);
         }
+        row.spare[1] = self.shade;
         if is_skin(self.look.to_array()) {
             // An authored set keeps it: its numbers are of the surface, not of what lies under it.
             row.flags |= FLAG_SKIN;
@@ -250,6 +252,7 @@ impl Traced for NifMaterial {
             foliage: x.foliage,
             look: x.look,
             albedo: x.albedo,
+            shade: x.shade,
             env_mask: x.env_mask.as_ref(),
             facegen: x.facegen_offset.as_ref(),
             holes: x.holes,
@@ -275,6 +278,7 @@ impl Traced for NifBlendMaterial {
             foliage: x.foliage,
             look: x.look,
             albedo: x.albedo,
+            shade: x.shade,
             env_mask: None,
             facegen: None,
             holes: Vec4::NEG_ONE,
@@ -421,6 +425,14 @@ mod tests {
         assert_eq!(d.row.flags, FLAG_SPECULAR_MASK | FLAG_FLIP_NORMAL_Y | FLAG_CULL_BACK);
         assert_eq!([Place::Base, Place::Normal, Place::Glow, Place::Orm].map(|p| at(&d, p)), [Some(image(1).id()), Some(image(2).id()), Some(image(3).id()), None]);
         assert_eq!(d.sampled(), Some(image(1).id()));
+    }
+
+    #[test]
+    fn the_painted_shade_goes_with_the_row() {
+        let mut m = nvf_assets::nif_material::nif_material(StandardMaterial::default());
+        assert_eq!(m.draft().unwrap().row.spare[1], 0.0);
+        m.extension.shade = 0.37;
+        assert_eq!(m.draft().unwrap().row.spare[1], 0.37);
     }
 
     #[test]

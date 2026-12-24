@@ -1,18 +1,21 @@
 //! Less of the shade the models carry painted (nvf-assets painted_shade.rs), for as long as path tracing
 //! acts: the traced light makes its own, and both together are black corners.
 //!
-//! The tune `shade-cards`: the share the cards keep, the soft black patches under furniture and the
-//! sheets that darken walls and floors.
+//! - The tune `shade-cards`: the share the cards keep, the soft black patches under furniture and the
+//!   sheets that darken walls and floors.
+//! - The tune `baked-shade`: the share kept of the shade in the models' vertex colours. It reaches the
+//!   picture with the fog ([`crate::fog::falloff`]) and the rays in `pt_extra` (materials.rs).
 //!
-//! It is asked every frame, and 1 while path tracing does not act: nothing is missing then.
+//! Both are asked every frame, and 1 while path tracing does not act: nothing is missing then.
 
 use super::settings::tuned;
 use bevy::prelude::*;
 use nvf_assets::painted_shade::{alpha, keep, set_cards};
 use nvf_assets::NifMaterial;
 
-/// The share kept [design].
+/// The shares kept [design].
 pub(super) const CARDS: f32 = 0.0;
+pub(super) const BAKED: f32 = 0.4;
 
 fn share(on: bool, tuned: f32) -> f32 {
     if on { tuned.clamp(0.0, 1.0) } else { 1.0 }
@@ -20,6 +23,11 @@ fn share(on: bool, tuned: f32) -> f32 {
 
 fn cards() -> f32 {
     share(super::on(), tuned("shade-cards", CARDS))
+}
+
+/// How much of the shade in vertex colours is lifted now.
+pub(crate) fn lift() -> f32 {
+    1.0 - share(super::on(), tuned("baked-shade", BAKED))
 }
 
 /// The cards' materials keep the share as it is now: all when it changes, and those that come (a model
@@ -54,7 +62,7 @@ mod tests {
     fn nothing_is_missing_while_path_tracing_does_not_act() {
         assert_eq!(share(false, 0.0), 1.0);
         assert_eq!((share(true, 0.4), share(true, 7.0)), (0.4, 1.0));
-        assert_eq!(cards(), 1.0, "a test run asks for no path tracing");
+        assert_eq!(lift(), 0.0, "a test run asks for no path tracing");
     }
 
     #[test]

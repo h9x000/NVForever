@@ -422,7 +422,7 @@ fn body<'a>(text: &'a str, name: &str) -> &'a str {
 #[test]
 fn the_picture_and_the_rays_share_the_look_of_a_class() {
     let (raster, rays) = (source("nvf-assets/src/surface_pt.wesl"), source("nvf-pathtrace/src/material.wgsl"));
-    for name in ["look_bytes", "look", "look_env_mask", "albedo"] {
+    for name in ["look_bytes", "look", "look_env_mask", "albedo", "lifted"] {
         assert_eq!(body(&raster, &format!("nvf_pt_{name}")).replace("nvf_pt_", "pt_"), body(&rays, &format!("pt_{name}")), "{name}");
     }
     let mut compiler = run_compiler(true);

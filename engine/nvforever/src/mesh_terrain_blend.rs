@@ -576,6 +576,7 @@ impl SourceStamp {
         e.foliage.hash(&mut h);
         hash_vec4(&mut h, e.look);
         hash_vec4(&mut h, e.albedo);
+        e.shade.to_bits().hash(&mut h);
         Self(h.finish())
     }
 }
@@ -2249,6 +2250,7 @@ mod tests {
             extension.foliage => !e.foliage,
             extension.look => Vec4::splat(0.371),
             extension.albedo => Vec4::splat(0.371),
+            extension.shade => 0.371,
         }
     }
 

@@ -2074,6 +2074,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     if crate::surface_class::active() {
         let class = surface_shape(props, &material, props.textures.get(5).filter(|t| !t.is_empty()).map(String::as_str), textures);
         (material.extension.look, material.extension.albedo) = class.as_ref().map_or_else(Default::default, |class| (class.look().into(), class.albedo));
+        if let Some(class) = class.as_ref().filter(|_| matches!(material.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage)) {
+            material.extension.shade = crate::painted_shade::pack_shade(mesh, class.class);
+        }
         material.extension.class = class;
     }
     // The authored set last, over the legacy values chosen above and after the extension's

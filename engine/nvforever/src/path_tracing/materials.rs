@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{self, FLAG_HAS_LAMP, MATERIAL_WORDS, NONE};
-use nvf_pathtrace::surface::{EXTRA_EMISSIVE, EXTRA_GLOW, EXTRA_HEADER};
+use nvf_pathtrace::surface::{EXTRA_EMISSIVE, EXTRA_GLOW, EXTRA_HEADER, EXTRA_LIFT};
 use slots::Slots;
 use std::collections::{HashMap, HashSet};
 pub(super) use translate::glass;
@@ -356,6 +356,7 @@ fn extract_emissive_scale(mut table: ResMut<MaterialTable>, fog: Extract<Query<&
     let scale = fog.single().ok().map_or(1.0, |f| emissive_scale(&f.falloff, crate::fog::installed()));
     table.set_scale(EXTRA_EMISSIVE, scale);
     table.set_scale(EXTRA_GLOW, super::settings::tuned("glow", GLOW));
+    table.set_scale(EXTRA_LIFT, super::shade::lift());
 }
 
 /// nif_material.wesl `view_emissive_scale`.
