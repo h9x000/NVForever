@@ -3,6 +3,7 @@
 use crate::gpu::Gpu;
 use crate::scene::{Scene, V3, cross, dot, normalize, scale, sub};
 use nvf_pathtrace::denoise::{Composite, Denoiser, History};
+use nvf_pathtrace::fog::{Fog, Fogger, Medium, Shaft};
 use nvf_pathtrace::layout::{FRAME_REFERENCE, FRAME_RESET, bytes, kernel};
 use nvf_pathtrace::trace::{Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
 use nvf_pathtrace::{SceneLayouts, scoped};
@@ -68,8 +69,10 @@ pub struct Rig {
     denoiser: Denoiser,
     accumulator: Accumulator,
     composite: Composite,
+    fogger: Fogger,
     find: Own,
     brute: Own,
+    air: Own,
     targets: [wgpu::RenderPipeline; 2],
     targets_layout: wgpu::BindGroupLayout,
 }
@@ -115,13 +118,15 @@ impl Rig {
         let start = std::time::Instant::now();
         let tracer = Tracer::new(device, &alike.scene, &alike.arrays, &[LIBRARY], None)?;
         let traced = start.elapsed();
+        let fogger = Fogger::new(device, &alike.scene, &alike.arrays, &[LIBRARY], None)?;
         let denoiser = Denoiser::new(device, None)?;
         let composite = Composite::new(device, MAIN, None)?;
         println!("pt-check: kernels made: trace {:.0} ms, the others {:.0} ms", traced.as_secs_f64() * 1e3, (start.elapsed() - traced).as_secs_f64() * 1e3);
         let accumulator = Accumulator::new(device, None)?;
-        let (find, brute, targets, targets_layout) = scoped(device, "the check's own kernels", || {
+        let (find, brute, air, targets, targets_layout) = scoped(device, "the check's own kernels", || {
             let find = own(device, &layouts, include_str!("surfaces.wgsl"), "check_find", &["uniform", "read", "write"]);
             let brute = own(device, &layouts, include_str!("brute.wgsl"), "brute_trace", &["uniform", "float", "float", "float", "float", "depth", "write"]);
+            let air = own(device, &layouts, include_str!("air.wgsl"), "air_trace", &["uniform", "depth", "write"]);
             let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, wgpu::BufferBindingType::Storage { read_only: true })] });
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("targets"), source: wgpu::ShaderSource::Wgsl(kernel(&[COMMON, include_str!("targets.wgsl")]).into()) });
@@ -141,9 +146,9 @@ impl Rig {
                 })
             };
             let targets = [pipeline("check_surfaces", &SURFACE_FORMATS, false), pipeline("check_rest", &[MAIN, wgpu::TextureFormat::Rg16Float], true)];
-            (find, brute, targets, layout)
+            (find, brute, air, targets, layout)
         })?;
-        Ok(Rig { layouts, tracer, denoiser, accumulator, composite, find, brute, targets, targets_layout, gpu })
+        Ok(Rig { layouts, tracer, denoiser, accumulator, composite, fogger, find, brute, air, targets, targets_layout, gpu })
     }
 }
 
@@ -162,7 +167,7 @@ pub enum Light {
 }
 
 /// The passes timed, in order.
-pub const PASSES: [&str; 3] = ["trace", "denoise", "composite"];
+pub const PASSES: [&str; 4] = ["trace", "denoise", "air", "composite"];
 
 /// A picture being drawn, frame after frame.
 pub struct Run<'a> {
@@ -176,6 +181,9 @@ pub struct Run<'a> {
     pub raw: Raw,
     pub history: History,
     sums: Sums,
+    fog: Fog,
+    /// The air, its shafts, and whether each frame's stands alone; none: clear.
+    pub medium: Option<(Medium, Vec<Shaft>, bool)>,
     brute: wgpu::Buffer,
     frame: u32,
     last: Option<(Camera, [f32; 2])>,
@@ -195,7 +203,7 @@ impl Run<'_> {
             device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] }).create_view(&Default::default())
         };
         let pixels = u64::from(size[0] * size[1]);
-        let buffer = |size| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let buffer = |size| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Run {
             rig,
             size,
@@ -207,13 +215,15 @@ impl Run<'_> {
             raw: Raw::new(device, size),
             history: History::new(device, size),
             sums: Sums::new(device, size),
+            fog: Fog::new(device),
+            medium: None,
             brute: buffer(pixels * 16),
             frame: 0,
             last: None,
             accumulated: 0,
             held: None,
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 4 }),
-            ticks: device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 5 }),
+            ticks: device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 40, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
         }
     }
 
@@ -292,6 +302,7 @@ impl Run<'_> {
     pub fn frame(&mut self, scene: &mut Scene, camera: Camera, jitter: [f32; 2], way: Way, light: Light) {
         let device = &self.rig.gpu.device;
         let time = self.held.unwrap_or(self.frame as f32);
+        let first = self.last.is_none();
         let frame = self.uniform(camera, jitter, way);
         let mut encoder = device.create_command_encoder(&Default::default());
         scene.place(device, &self.rig.gpu.queue, &mut encoder, time);
@@ -306,14 +317,19 @@ impl Run<'_> {
             Light::Mean => self.rig.accumulator.record(device, &mut encoder, &frame, &self.raw, &self.sums),
         }
         encoder.write_timestamp(&self.queries, 2);
+        if let Some((medium, shafts, alone)) = &self.medium {
+            self.fog.write(&self.rig.gpu.queue, medium, shafts, first || *alone);
+            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed }, self.rig.tracer.aim(), &mut self.fog);
+        }
+        encoder.write_timestamp(&self.queries, 3);
         let shown = match light {
             Light::Denoised => self.history.result(),
             Light::Raw => [&self.raw.diffuse, &self.raw.specular],
             Light::Mean => [&self.sums.diffuse, &self.sums.specular],
         };
-        self.rig.composite.record(device, &mut encoder, &frame, &surfaces, shown, &self.main, self.size, 0);
-        encoder.write_timestamp(&self.queries, 3);
-        encoder.resolve_query_set(&self.queries, 0..4, &self.ticks, 0);
+        self.rig.composite.record(device, &mut encoder, &frame, &surfaces, shown, self.medium.as_ref().map(|_| self.fog.air()), &self.main, self.size, 0);
+        encoder.write_timestamp(&self.queries, 4);
+        encoder.resolve_query_set(&self.queries, 0..5, &self.ticks, 0);
         self.rig.gpu.queue.submit([encoder.finish()]);
         // Keeps the queue short: a check on a busy PC should not stack up work.
         if self.frame.is_multiple_of(8) {
@@ -351,17 +367,31 @@ impl Run<'_> {
 
     /// The mean of `frames` frames of the brute-force integrator (8 paths each): light toward the eye.
     pub fn brute(&mut self, scene: &mut Scene, camera: Camera, bounces: u32, frames: u32) -> Picture {
+        self.plain(scene, camera, bounces, frames, false)
+    }
+
+    /// The light in main.rs `AIR` as air.wgsl finds it.
+    pub fn plain_air(&mut self, scene: &mut Scene, camera: Camera, frames: u32) -> Picture {
+        self.plain(scene, camera, 0, frames, true)
+    }
+
+    fn plain(&mut self, scene: &mut Scene, camera: Camera, bounces: u32, frames: u32, air: bool) -> Picture {
         self.restart();
         let device = &self.rig.gpu.device;
-        for _ in 0..frames {
+        for i in 0..frames {
             let frame = self.uniform(camera, [0.0; 2], Way { bounces, ..TRUTH });
             let mut encoder = device.create_command_encoder(&Default::default());
+            if i == 0 {
+                encoder.clear_buffer(&self.brute, 0, None);
+            }
             scene.place(device, &self.rig.gpu.queue, &mut encoder, 0.0);
             self.surfaces(&mut encoder, scene, &frame);
             let view = wgpu::BindingResource::TextureView;
             let [a, b, c, d] = &self.targets;
-            let group = bind(device, &self.rig.brute.layout, &[frame.as_entire_binding(), view(a), view(b), view(c), view(d), view(&self.depth), self.brute.as_entire_binding()]);
-            self.dispatch(&mut encoder, &self.rig.brute, &group, scene);
+            let own = if air { &self.rig.air } else { &self.rig.brute };
+            let resources = if air { vec![frame.as_entire_binding(), view(&self.depth), self.brute.as_entire_binding()] } else { vec![frame.as_entire_binding(), view(a), view(b), view(c), view(d), view(&self.depth), self.brute.as_entire_binding()] };
+            let group = bind(device, &own.layout, &resources);
+            self.dispatch(&mut encoder, own, &group, scene);
             self.rig.gpu.queue.submit([encoder.finish()]);
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
         }
@@ -371,7 +401,7 @@ impl Run<'_> {
     }
 
     /// The last frame's passes in milliseconds.
-    pub fn times(&self) -> [f64; 3] {
+    pub fn times(&self) -> [f64; 4] {
         let t: Vec<u64> = self.read_buffer(&self.ticks).as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
         let period = f64::from(self.rig.gpu.queue.get_timestamp_period()) * 1e-6;
         std::array::from_fn(|i| t[i + 1].saturating_sub(t[i]) as f64 * period)

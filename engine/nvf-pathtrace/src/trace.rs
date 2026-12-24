@@ -112,7 +112,7 @@ impl Entries {
         Entries { stages, list: Vec::new() }
     }
 
-    fn with(mut self, ty: BindingType) -> Entries {
+    pub(crate) fn with(mut self, ty: BindingType) -> Entries {
         self.list.push(wgpu::BindGroupLayoutEntry { binding: self.list.len() as u32, visibility: self.stages, ty, count: None });
         self
     }
@@ -133,6 +133,18 @@ impl Entries {
         formats.iter().fold(self, |e, format| {
             e.with(BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: *format, view_dimension: TextureViewDimension::D2 })
         })
+    }
+
+    pub(crate) fn volume(self) -> Entries {
+        self.with(BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D3, multisampled: false })
+    }
+
+    pub(crate) fn volume_output(self, format: TextureFormat) -> Entries {
+        self.with(BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: TextureViewDimension::D3 })
+    }
+
+    pub(crate) fn sampler(self) -> Entries {
+        self.with(BindingType::Sampler(wgpu::SamplerBindingType::Filtering))
     }
 
     pub(crate) fn read(self) -> Entries {
@@ -330,6 +342,7 @@ fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
 fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
+fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }
 ";
 
     /// Parsed and validated with the capabilities the kernels' features give.

@@ -74,7 +74,7 @@ const INDOOR_AIR: f32 = 0.35;
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
-const NIGHT_GLOW: f32 = 5.0;
+const NIGHT_GLOW: f32 = 2.5;
 
 /// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
 /// pool and off the walls, where the raster's reaches everywhere.
@@ -384,9 +384,25 @@ fn make(device: &RenderDevice, queue: &RenderQueue) -> Made {
     Made { info: buffer("pt_info", INFO_WORDS), lamps: buffer("pt_lamps", MOST_LAMPS * LAMP_WORDS), no_sky: (view, device.create_sampler(&SamplerDescriptor::default())), sky: None }
 }
 
+/// Marks the lamps that moved, are new or changed by a tenth since the frame before (both in the order
+/// of their ids): the air's average (fog.wgsl) follows them faster.
+fn quick(before: &[Lamp], now: &mut [Lamp]) {
+    for lamp in now {
+        let same = before.binary_search_by_key(&lamp.id, |l| l.id).is_ok_and(|i| {
+            let old = &before[i];
+            Vec3::from(old.position).distance_squared(Vec3::from(lamp.position)) < 1.0 && (luma(old.light) - luma(lamp.light)).abs() <= 0.1 * luma(lamp.light) && old.direction == lamp.direction
+        });
+        if !same {
+            lamp.flags |= layout::LAMP_QUICK;
+        }
+    }
+}
+
 fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
     let started = std::time::Instant::now();
-    *seen = lights.seen().unwrap_or_default();
+    let mut now = lights.seen().unwrap_or_default();
+    quick(&seen.lamps, &mut now.lamps);
+    *seen = now;
     table.glow_gain = seen.glow_gain;
     table.spent = started.elapsed();
 }
