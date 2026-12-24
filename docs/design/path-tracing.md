@@ -52,6 +52,13 @@ Reconstruction or the upscaler.
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
+- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to six times more in a
+  weather whose own fog stands near, a third of it at night; thickest at the ground, gone some 20 m up. It
+  lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
+  made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
+  its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
+  has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
+  that row puts in the same air is taken off the dust, so neither is counted twice.
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes
   (`path_tracing/clouds.rs`), whatever that row says.
 
@@ -152,6 +159,9 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 - Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
   shadow maps are drawn [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
+- Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
+- Glass and other blends without a cut cast no shadow (what no ray meets is
+  counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
@@ -171,13 +181,14 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
-  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side).
+  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
+  `dust-patches`, `dust-height`, `dust-storm`.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.

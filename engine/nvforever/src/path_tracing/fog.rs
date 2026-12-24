@@ -7,6 +7,10 @@
 //! most with the sun low, more on the Strip, and densest at the ground. In a room ten metres hide a few
 //! per cent: dust, not haze.
 //!
+//! **Dust** lies in it outdoors, by the weather's wind and fog, patchy and thickest at the ground, and
+//! drifts with the wind; pale tan, lit by the same light. Desert haze (haze.rs) stays the veil beyond the
+//! grid; within it the dust is less by what that row draws there.
+//!
 //! **Windows.** No sun stands outside an interior; the game paints its shafts as additive cards whose
 //! colour follows the daylight. Their fit (nvf_assets::room_rays) says where the light comes in and which
 //! way: the air is lit by that ([`Window`]), and the cards are drawn at [`PAINTED`] of their brightness.
@@ -23,7 +27,6 @@ use bevy::render::{
 use fnv_world::lighting::CellLighting;
 use nvf_assets::room_rays::{ray_shapes, RayBeam};
 use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
-use nvf_pathtrace::trace::Traced;
 use std::collections::HashMap;
 
 use super::frame::{surfaces, Frame, Work};
@@ -36,11 +39,11 @@ use super::PtPass;
 const PAINTED: f32 = 0.25;
 
 /// What a unit of the way takes from a ray in a clean room, and in the dustiest.
-const CLEAN_ROOM: f32 = 4.3e-5;
-const DUSTY_ROOM: f32 = 4.3e-4;
+const CLEAN_ROOM: f32 = 2.9e-5;
+const DUSTY_ROOM: f32 = 2.9e-4;
 /// How much of a cell's own fog is taken for dust: the authored one also hides what the game does not
 /// draw.
-const ROOM_SHARE: f32 = 0.3;
+const ROOM_SHARE: f32 = 0.2;
 /// Ten metres, over which a room's fog is asked.
 const ROOM_WAY: f32 = 700.0;
 
@@ -50,7 +53,7 @@ const ROOM_WAY: f32 = 700.0;
 const DAY: f32 = 8.0e-6;
 const LOW_SUN: f32 = 7.0e-5;
 const NIGHT: f32 = 8.0e-6;
-const STRIP: f32 = 2.0e-5;
+const STRIP: f32 = 1.0e-5;
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -69,6 +72,19 @@ const EVEN: f32 = 0.15;
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
 const ROOM_LIGHT: f32 = 0.2;
 const SKY_LIGHT: f32 = 0.6;
+
+/// Desert dust, at the ground: by day under the game's usual wind, the share of it at night, how many
+/// times more in a weather whose own fog stands near (a dust storm, haze), and in a room, as a share of
+/// what the room has: enough to show in a shaft.
+const DUST: f32 = 1.4e-5;
+const DUST_NIGHT: f32 = 0.35;
+const DUST_STORM: f32 = 6.0;
+const DUST_INDOORS: f32 = 0.35;
+/// The height over which it thins by e, and how patchy it lies.
+const DUST_HEIGHT: f32 = 700.0;
+const DUST_PATCHES: f32 = 0.8;
+/// Pale tan: the share of the light met that it scatters on.
+const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
 /// The irradiance of a window's daylight in its opening, for a daylight colour of 1.
 const WINDOW: f32 = 3.0;
@@ -154,6 +170,16 @@ fn outdoors([day, dusk, night]: [f32; 3], classification: u8, strip: bool) -> f3
     clear * weather + city
 }
 
+/// The desert's dust: more with the wind (`wind` a share of the strongest, the game's usual 50 of 255) and
+/// where the weather's own fog leaves no room for haze (`clear`, haze.rs `weight`: 1 clear, 0 a storm).
+/// What the row Desert haze puts in the same air (`haze`, a unit, reaching past the grid) is counted in.
+fn dust([day, dusk, night]: [f32; 3], wind: f32, clear: f32, haze: f32) -> f32 {
+    let usual = crate::haze::WIND_NORMAL / 255.0;
+    let blown = 0.4 + 0.6 * (wind / usual).clamp(0.0, 4.0);
+    let storm = 1.0 + (tuned("dust-storm", DUST_STORM) - 1.0) * (1.0 - clear.clamp(0.0, 1.0));
+    (DUST * tuned("dust", 1.0) * (day + dusk + DUST_NIGHT * night) * blown * storm - haze.max(0.0)).max(0.0)
+}
+
 /// What the air keeps from frame to frame: how far the wind carried it, and the height it lies at.
 #[derive(Default)]
 struct Kept {
@@ -177,6 +203,7 @@ struct Place<'w, 's> {
     world: Option<Res<'w, crate::world::WorldData>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility)>,
+    fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, crate::fly::WorldCamera>,
     time: Res<'w, Time>,
 }
 
@@ -192,17 +219,22 @@ impl Place<'_, '_> {
         if amount <= 0.0 {
             return None;
         }
-        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), height: 0.0, ground: 0.0, ..NO_AIR };
+        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             let extinction = room(cell) * tuned("air-indoors", 1.0) * amount;
-            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
+            // A clean room has none.
+            let dust = if extinction > 1.5 * CLEAN_ROOM * amount { extinction * DUST_INDOORS * tuned("dust", 1.0) } else { 0.0 };
+            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), dust, ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
         } else {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
             let extinction = outdoors([day, dusk, night], sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
-            let medium = Medium { end: 12_000.0, thins: 9000.0, near: 600.0, extinction, phase: tuned("air-forward", FORWARD).min(0.95), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT), ..common };
+            let (range, power) = crate::fog::weather_parts(sky);
+            let clear = range.map_or(1.0, |(near, far, _)| crate::haze::weight(near, far, power, 1.0));
+            let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
+            let medium = Medium { end: 12_000.0, thins: 9000.0, near: 600.0, extinction, phase: tuned("air-forward", FORWARD).min(0.95), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
@@ -228,7 +260,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 0.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -283,7 +315,7 @@ fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_fog");
-    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 }, tracer.aim(), fog);
+    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], fog);
     span.end(ctx.command_encoder());
     *of = Some((frame.number, seen.place));
 }
@@ -319,8 +351,20 @@ mod tests {
         let (clean, thick) = (room(cell(1000.0, 8000.0)), room(cell(0.0, 1200.0)));
         assert!(clean < thick, "{clean} {thick}");
         for l in [cell(0.0, 0.0), cell(0.0, 3000.0), cell(-500.0, 600.0), cell(1000.0, 8000.0)] {
-            assert!((0.029..0.27).contains(&hidden(room(l))), "{l:?}: {}", hidden(room(l)));
+            assert!((0.02..0.19).contains(&hidden(room(l))), "{l:?}: {}", hidden(room(l)));
         }
+    }
+
+    #[test]
+    fn the_wind_and_a_storm_raise_dust_and_desert_haze_is_not_counted_twice() {
+        let (noon, usual) = ([1.0, 0.0, 0.0], crate::haze::WIND_NORMAL / 255.0);
+        let calm = dust(noon, 0.0, 1.0, 0.0);
+        let day = dust(noon, usual, 1.0, 0.0);
+        assert!(calm > 0.0 && calm < day && day < dust(noon, 3.0 * usual, 1.0, 0.0));
+        assert!(dust(noon, usual, 0.0, 0.0) > 4.0 * day, "a storm");
+        assert!(dust([0.0, 0.0, 1.0], usual, 1.0, 0.0) < 0.5 * day, "night");
+        assert!((day - dust(noon, usual, 1.0, 0.4 * day) - 0.4 * day).abs() < 1e-9);
+        assert_eq!(dust(noon, usual, 1.0, 2.0 * day), 0.0);
     }
 
     #[test]

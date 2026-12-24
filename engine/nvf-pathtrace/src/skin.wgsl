@@ -1,8 +1,10 @@
-// Vertices the structures need moved (docs/design/path-tracing.md) [design], 6 words each: position,
-// normal. Its own text, not after contract.wgsl.
+// Vertices the structures need moved (docs/design/path-tracing.md) [design]. Its own text, not after
+// contract.wgsl.
 //
-//   skin    a skinned mesh by its joints, into scene space, as Bevy's `skin_model` weighs them;
-//   leaves  a tree's leaf cards, in the mesh's own space. The picture turns each card to the eye
+//   skin    a skinned mesh by its joints, into scene space, as Bevy's `skin_model` weighs them, 6 words
+//           each: position, normal;
+//   cards   a tree's leaf cards, or the upright cards of distant trees, in the mesh's own space, as
+//           whole vertices of 12 words (grass.wgsl's). The picture turns each card to the eye
 //           (tree.wesl); a ray has no such eye, so each card stands in a plane of its own, taken from
 //           where it hangs, and stays in it.
 
@@ -14,9 +16,11 @@ struct Job {
     joint_at: u32,           // skin: Uint16x4
     weight_at: u32,          // skin: Float32x4
     first_joint: u32,        // skin: in joints
-    corner_at: u32,          // leaves: the corner's offset in the card's plane (UV_1)
+    corner_at: u32,          // cards: the corner's offset in the card's plane (UV_1)
     out_at: u32,             // words into `deformed`
-    spare_0: u32, spare_1: u32, spare_2: u32,
+    uv_at: u32,              // cards: NONE: 0
+    color_at: u32,           // cards: NONE: white
+    upright: u32,            // cards: 1: they do not lean
 }
 
 const NONE: u32 = 0xffffffffu;
@@ -79,7 +83,7 @@ fn skin(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn leaves(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cards(@builtin(global_invocation_id) id: vec3<u32>) {
     let vertex = id.x;
     if vertex >= job.count {
         return;
@@ -87,10 +91,23 @@ fn leaves(@builtin(global_invocation_id) id: vec3<u32>) {
     // Every corner of a card stands at the same point, so all of them take the same plane.
     let p = words3_of(vertex, 0u);
     let turn = fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547) * 6.2831853;
-    let lean = (fract(sin(dot(p, vec3<f32>(39.346, 11.135, 83.155))) * 24634.635) - 0.5) * 1.2;
+    let lean = select(1.0, 0.0, job.upright == 1u) * (fract(sin(dot(p, vec3<f32>(39.346, 11.135, 83.155))) * 24634.635) - 0.5) * 1.2;
     let right = vec3<f32>(cos(turn), sin(turn), 0.0);
     // The game's z is up.
     let up = vec3<f32>(-sin(turn) * sin(lean), cos(turn) * sin(lean), cos(lean));
     let corner = vec2<f32>(word_of(vertex, job.corner_at), word_of(vertex, job.corner_at + 1u));
-    put(vertex, p + right * corner.x + up * corner.y, normal_of(vertex));
+    let n = normal_of(vertex);
+    let at = p + right * corner.x + up * corner.y;
+    var uv = vec2<f32>(0.0);
+    if job.uv_at != NONE {
+        uv = vec2<f32>(word_of(vertex, job.uv_at), word_of(vertex, job.uv_at + 1u));
+    }
+    var colour = vec3<f32>(1.0);
+    if job.color_at != NONE {
+        colour = words3_of(vertex, job.color_at);
+    }
+    let whole = array<f32, 12>(at.x, at.y, at.z, n.x, n.y, n.z, uv.x, uv.y, colour.x, colour.y, colour.z, 1.0);
+    for (var i = 0u; i < 12u; i++) {
+        deformed[job.out_at + vertex * 12u + i] = bitcast<u32>(whole[i]);
+    }
 }

@@ -31,6 +31,7 @@ const PT_MASK_ACTOR: u32 = 0x02u;
 const PT_MASK_PLAYER: u32 = 0x04u;   // the player's own body: not for rays that leave the first person
 const PT_MASK_FIXTURE: u32 = 0x08u;  // a lamp's housing: rays toward lamps pass it
 const PT_MASK_FOLIAGE: u32 = 0x10u;
+const PT_MASK_WATER: u32 = 0x20u;    // `pt_visible` passes it: what lies under it is lit through it
 const PT_MASK_ALL: u32 = 0xffu;
 const PT_MASK_LAMP: u32 = 0xf7u;     // everything but fixtures
 

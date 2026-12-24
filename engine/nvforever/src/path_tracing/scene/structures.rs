@@ -58,7 +58,15 @@ const DEFORMED_LEAST: u32 = 1 << 18;
 struct Key {
     mesh: AssetId<Mesh>,
     opaque: bool,
-    leaves: bool,
+    cards: Cards,
+}
+
+/// Cards the picture turns to the eye, which the scene stands in planes of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Cards {
+    No,
+    Leaves,
+    Boards,
 }
 
 /// What a structure is built for.
@@ -121,7 +129,7 @@ struct Bottom {
     /// Slots that show it.
     users: Vec<u32>,
     /// No structure is made of such a mesh.
-    barred: bool,
+    barred: Option<&'static str>,
     idle: u32,
 }
 
@@ -131,6 +139,8 @@ struct Skinned {
     made: Option<Made>,
     /// The scene's origin its vertices were placed against.
     origin: Vec3,
+    /// Why it is in no ray's way while `made` is none, for the log.
+    why: &'static str,
 }
 
 struct Grass {
@@ -437,11 +447,42 @@ impl Scene {
         self.counts.grass = self.grass.values().filter(|g| g.made.as_ref().is_some_and(|m| m.built)).count();
         self.counts.grass_vertices = self.grass.values().filter_map(|g| g.made.as_ref()).map(|m| m.source.vertices).sum();
         self.counts.waiting = self.due.len() + self.todo.len();
-        self.counts.barred = self.bottoms.values().filter(|b| b.barred).count();
+        self.counts.barred = self.bottoms.values().filter(|b| b.barred.is_some()).count();
         self.counts.top = self.work.top;
         let out = self.bind(given);
         self.counts.ms = began.elapsed().as_secs_f64() * 1e3;
         out
+    }
+
+    /// Why the shape in `slot` is met by no ray though it is in the scene, for the log.
+    pub(super) fn missing(&self, slot: u32) -> Option<&'static str> {
+        let made = match self.slots.get(slot as usize)?.stands {
+            Stands::Nothing => None,
+            Stands::Mesh(key) => {
+                let b = self.bottoms.get(&key)?;
+                if b.barred.is_some() {
+                    return b.barred;
+                }
+                b.made.as_ref()
+            }
+            Stands::Skin => {
+                let s = self.skinned.get(&slot)?;
+                if s.made.is_none() {
+                    return Some(s.why);
+                }
+                s.made.as_ref()
+            }
+            Stands::Grass => self.grass.get(&slot)?.made.as_ref(),
+        };
+        made.and_then(Made::standing).is_none().then_some("not built yet, or past the grass there is room for")
+    }
+
+    /// Triangles in the structures, bytes of the vertices the scene keeps itself and of the tables, for
+    /// the log.
+    pub(super) fn sizes(&self) -> [u64; 3] {
+        let made = self.bottoms.values().filter_map(|b| b.made.as_ref()).chain(self.skinned.values().filter_map(|s| s.made.as_ref())).chain(self.grass.values().filter_map(|g| g.made.as_ref()));
+        let triangles: u64 = made.map(|m| u64::from(m.source.indices / 3)).sum();
+        [triangles, self.deformed.size(), self.instances.buffer.size() + self.geometries.buffer.size()]
     }
 
     fn drop_made(&mut self, made: Made) {
@@ -493,15 +534,19 @@ impl Scene {
         held.users += 1;
         let opaque = held.flags & FLAG_ALPHA_TEST == 0;
         let stands = if shape.form == Form::Skinned {
-            self.skinned.insert(slot, Skinned { mesh: shape.mesh, opaque, made: None, origin: Vec3::ZERO });
+            self.skinned.insert(slot, Skinned { mesh: shape.mesh, opaque, made: None, origin: Vec3::ZERO, why: "not skinned yet" });
             Stands::Skin
         } else if matches!(shape.form, Form::Grass { .. }) {
             self.grass.insert(slot, Grass { opaque, made: None, frame: None });
             Stands::Grass
         } else {
-            let key = Key { mesh: shape.mesh, opaque, leaves: shape.form == Form::Leaves };
+            let key = Key { mesh: shape.mesh, opaque, cards: match shape.form {
+                Form::Leaves => Cards::Leaves,
+                Form::Boards => Cards::Boards,
+                _ => Cards::No,
+            } };
             let b = self.bottoms.entry(key).or_default();
-            if b.made.is_none() && !b.barred {
+            if b.made.is_none() && b.barred.is_none() {
                 self.todo.insert(key);
             }
             b.users.push(slot);
@@ -550,10 +595,10 @@ impl Scene {
 
     /// `mesh` came, changed or went on the device.
     fn touch(&mut self, mesh: AssetId<Mesh>) {
-        for (opaque, leaves) in [(true, false), (false, false), (false, true), (true, true)] {
-            let key = Key { mesh, opaque, leaves };
+        for (opaque, cards) in [true, false].into_iter().flat_map(|o| [Cards::No, Cards::Leaves, Cards::Boards].map(|c| (o, c))) {
+            let key = Key { mesh, opaque, cards };
             let Some(b) = self.bottoms.get_mut(&key) else { continue };
-            b.barred = false;
+            b.barred = None;
             if b.users.is_empty() {
                 self.todo.remove(&key);
                 self.due.remove(&key);
@@ -628,10 +673,14 @@ impl Scene {
                 }
                 Ok(Some(source)) => {
                     let old = b.made.take();
-                    let leaves = key.leaves && source.offsets.uv1 != nvf_pathtrace::layout::NONE;
-                    let made = self.make(given, source, key.opaque, if leaves { Moves::Place } else { Moves::Nothing }, false, old);
+                    let cards = key.cards != Cards::No && source.offsets.uv1 != nvf_pathtrace::layout::NONE;
+                    if cards {
+                        // Whole vertices name no slab of the mesh's; the kernel that writes them reads it.
+                        given.allocator.buffer_for_slab(source.vertex_slab).and_then(|b| self.vertex_slabs.number(source.vertex_slab, b, MOST_SLABS as usize - 1));
+                    }
+                    let made = self.make(given, source, key.opaque, if cards { Moves::Whole } else { Moves::Nothing }, false, old);
                     if let Some(b) = self.bottoms.get_mut(&key) {
-                        b.barred = made.is_none();
+                        b.barred = made.is_none().then_some("no room for it (slabs, triangles)");
                         if made.is_some() {
                             self.due.insert(key);
                         }
@@ -641,7 +690,7 @@ impl Scene {
                 }
                 Err(why) => {
                     debug!("path tracing: mesh {:?} is left out: {why}", key.mesh);
-                    b.barred = true;
+                    b.barred = Some(why);
                 }
             }
         }
@@ -655,11 +704,13 @@ impl Scene {
             let source = match Source::of(&s.mesh, given.meshes.get(s.mesh), given.allocator) {
                 Ok(Some(source)) => source,
                 Ok(None) => {
+                    s.why = "its mesh is not on the device yet";
                     self.skinned.insert(skin.slot, s);
                     shapes.skin_again(skin.slot);
                     continue;
                 }
-                Err(_) => {
+                Err(why) => {
+                    s.why = why;
                     self.skinned.insert(skin.slot, s);
                     continue;
                 }
@@ -667,6 +718,7 @@ impl Scene {
             let o = source.offsets;
             let none = nvf_pathtrace::layout::NONE;
             if o.joint == none || o.weight == none || skin.joints == 0 {
+                s.why = "a skin without joints or weights";
                 self.skinned.insert(skin.slot, s);
                 continue;
             }
@@ -674,6 +726,7 @@ impl Scene {
             if s.made.as_ref().is_none_or(|m| m.source != source) {
                 let old = s.made.take();
                 s.made = self.make(given, source, s.opaque, Moves::Place, true, old);
+                s.why = "no room for its skinned vertices";
             }
             if let Some(range) = s.made.as_ref().and_then(|m| m.moved.clone()) {
                 s.origin = given.origin;
@@ -696,7 +749,11 @@ impl Scene {
     /// Move `source`'s vertices into `range`, and build `what` from them.
     fn queue(&mut self, source: &Source, kind: JobKind, range: Range<u32>, what: Built) {
         let Some(slab) = self.vertex_slabs.known(source.vertex_slab) else { return };
-        let job = Job { first_vertex: source.first_vertex, vertices: source.vertices, stride: source.offsets.stride, normal_at: source.offsets.normal, kind, out_at: range.start * DEFORMED_WORDS };
+        let out_at = match kind {
+            JobKind::Skin { .. } => range.start * DEFORMED_WORDS,
+            JobKind::Cards { .. } => first_whole(&range) * WHOLE_WORDS,
+        };
+        let job = Job { first_vertex: source.first_vertex, vertices: source.vertices, stride: source.offsets.stride, normal_at: source.offsets.normal, kind, out_at };
         self.work.jobs.push((job, slab));
         self.work.builds.push(what);
         self.counts.moved_vertices += source.vertices;
@@ -812,7 +869,9 @@ impl Scene {
             match made.moved.clone() {
                 Some(range) => {
                     let source = made.source;
-                    self.queue(&source, JobKind::Leaves { corner_at: source.offsets.uv1 }, range, Built::Mesh(key));
+                    let o = source.offsets;
+                    let kind = JobKind::Cards { corner_at: o.uv1, uv_at: o.uv0, color_at: o.color, upright: key.cards == Cards::Boards };
+                    self.queue(&source, kind, range, Built::Mesh(key));
                 }
                 None => self.work.builds.push(Built::Mesh(key)),
             }
