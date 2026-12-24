@@ -2502,9 +2502,16 @@ impl SkyState {
     /// The image-space grade now: the base image space with the weather's adapters for
     /// the time of day, blended across a weather fade; none indoors yet [interim].
     pub fn cinematic(&self) -> Cinematic {
-        if !self.graded() {
-            return Cinematic::default();
-        }
+        if self.graded() { self.authored_cinematic() } else { Cinematic::default() }
+    }
+
+    /// The image space's HDR values for what shines: the glow's strength and the Emissive Mult. As
+    /// the grade's, but kept while path tracing rests it: they are light, not colours.
+    pub fn glow_hdr(&self) -> fnv_world::imagespace::Hdr {
+        if self.grade { self.authored_cinematic().hdr } else { Cinematic::default().hdr }
+    }
+
+    fn authored_cinematic(&self) -> Cinematic {
         if self.interior.is_some() {
             return self.interior_grade.unwrap_or_default();
         }
@@ -2656,7 +2663,7 @@ impl SkyState {
             return 1.0;
         }
         let Some(base) = self.image_space.as_ref().map(|c| c.hdr.v[HDR_EMISSIVE_MULT]).filter(|&v| v > 0.0) else { return 1.0 };
-        let now = self.cinematic().hdr.v[HDR_EMISSIVE_MULT];
+        let now = self.glow_hdr().v[HDR_EMISSIVE_MULT];
         if now > 0.0 { now / base } else { 1.0 }
     }
 
@@ -4183,7 +4190,7 @@ pub fn update_clouds(
             continue;
         };
         let new_texture = cl.shows != Some(w.form_id);
-        let c = sky.cloud_color_for(w, cl.layer);
+        let c = crate::path_tracing::lights::cloud_light(sky.cloud_color_for(w, cl.layer), sky.sun_elevation());
         let eff_alpha = if let Some(ov) = sky.codemod_override.as_deref() {
             let op = ov.cloud_opacity.unwrap_or(1.0);
             let cov = ov.cloud_coverage.unwrap_or(1.0);
@@ -4460,7 +4467,7 @@ pub(crate) fn apply_cell_fog_scaled(
     let cleared = !fog_density.is_finite() || fog_density <= 1e-4;
     let scale = if cleared || fog_density == 1.0 { 1.0 } else { 1.0 / fog_density };
     if let Some(l) = sky.interior {
-        let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
+        let color = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
         if interior_fog_active(l) && !cleared {
             fog.color = color;
             let near = if scale == 1.0 { l.fog_near.max(0.0) } else { l.fog_near.max(0.0) * scale };
@@ -4648,11 +4655,10 @@ pub fn update_sky(
         if !changed {
             return;
         }
-        let c = |v: [u8; 3]| to_color(v.map(fnv_world::sky::srgb_to_linear));
         if let Ok((_, _, mut t)) = dome.single_mut() {
             t.scale = Vec3::ZERO;
         }
-        clear.0 = c(l.fog_color);
+        clear.0 = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
         let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
         ambient.color = crate::lights::display_ambient(shown(l.ambient));
         ambient.brightness = if preset_light.ambient == 1.0 { unit * INTERIOR_AMBIENT_SHARE } else { unit * INTERIOR_AMBIENT_SHARE * preset_light.ambient };
@@ -6726,6 +6732,13 @@ mod tests {
         let other = reused.choices[0].weather.clone();
         reused.script_weather(other, [None; 6], true, false);
         reused.rng = 456;
+        assert!(reused.graded());
+        let glow = reused.glow_hdr().v;
+        assert_eq!(glow, reused.cinematic().hdr.v);
+        crate::path_tracing::test_as(false, || {
+            assert!(!reused.graded(), "traced light has its own colours");
+            assert_eq!(reused.glow_hdr().v, glow, "and the neon its halo");
+        });
         reused.grade = false;
         assert_ne!(reused.weather.form_id, cold.weather.form_id);
 

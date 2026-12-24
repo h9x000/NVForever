@@ -10,7 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aim;
 pub mod denoise;
+pub mod fog;
 pub mod guides;
 pub mod layout;
 pub mod scene;
@@ -51,8 +53,8 @@ pub fn supported(features: wgpu::Features, limits: &wgpu::Limits) -> Result<(), 
     if limits.max_binding_array_sampler_elements_per_shader_stage < SAMPLERS {
         return Err("the device binds too few samplers in an array".into());
     }
-    if limits.max_bind_groups < 3 {
-        return Err("the device binds fewer than 3 groups".into());
+    if limits.max_bind_groups < 4 {
+        return Err("the device binds fewer than 4 groups".into());
     }
     Ok(())
 }
@@ -86,6 +88,9 @@ impl SceneLayouts {
                 entry(6, read, None),
                 entry(7, texture(wgpu::TextureViewDimension::Cube), None),
                 entry(8, sampler, None),
+                entry(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, None),
+                entry(10, texture(wgpu::TextureViewDimension::D2), None),
+                entry(11, sampler, None),
             ],
         });
         let arrays = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

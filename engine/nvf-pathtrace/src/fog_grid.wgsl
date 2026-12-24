@@ -1,0 +1,31 @@
+// The grid of the light in the air (fog.wgsl), as its kernels and the composite read it. After
+// common.wgsl. Depths are the clip space's w: distances along the view's axis.
+
+struct PtFog {
+    curve: vec4<f32>,    // depth = x (exp(y s) - 1), s the slice; z the grid's end, 0: no air; w where it thins out
+    air: vec4<f32>,      // the share of light met that is scattered on; extinction a unit; the phase's g;
+                         // how fast it thins with height, per unit
+    drift: vec4<f32>,    // how far the wind has carried it; w: the height it lies at, scene space
+    rates: vec4<f32>,    // the new frame's share, and near a changing light; lamps tried; shafts
+    flags: u32, wisps: f32, even: f32, room: f32,
+    // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
+    // light of sky, room and glowing surfaces it takes
+}
+const PT_FOG_RESET: u32 = 1u;
+const PT_FOG_CELLS: vec3<u32> = vec3(160u, 88u, 64u);
+
+// `pt_fog`, the frame's row, is bound by the including text.
+
+fn pt_fog_depth(slice: f32) -> f32 {
+    return pt_fog.curve.x * (exp(pt_fog.curve.y * slice) - 1.0);
+}
+
+fn pt_fog_slice(depth: f32) -> f32 {
+    return log(1.0 + max(depth, 0.0) / pt_fog.curve.x) / pt_fog.curve.y;
+}
+
+// From the eye through a place of the picture (uv), one unit of depth long.
+fn pt_fog_way(uv: vec2<f32>) -> vec3<f32> {
+    let to = pt_unproject(pt_frame.world_from_clip, uv * vec2<f32>(pt_frame.size), 0.5);
+    return (to - pt_frame.eye) / pt_project(pt_frame.clip_from_world, to).z;
+}

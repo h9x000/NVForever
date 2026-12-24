@@ -1,13 +1,15 @@
 // The integrator [design]: one path a pixel from the raster's surface, up to `pt_frame.bounces` rays
-// long. At every surface of it one lamp and the sun are asked for directly; sky, glowing surfaces and
-// the light that bounces are found by the path's own rays. After contract.wgsl, the scene's library
-// and common.wgsl.
+// long. At every surface of it one lamp or glowing point (two at the first) and the sun are asked for
+// directly; sky and the light that bounces are found by the path's own rays. After contract.wgsl, the
+// scene's library, common.wgsl, aim.wgsl, lamp_ray.wgsl and source.wgsl.
 //
 // Who may find what, so that nothing is counted twice:
 // - a lamp's or the sun's light on the diffuse part: the direct ray alone;
 // - on the specular part: the direct ray and the path's specular ray share it by their densities
 //   (E. Veach's balance heuristic) where the surface is smooth, else the direct ray alone;
-// - a glowing surface: the path's rays; one a placed lamp stands for (`has_lamp`), specular rays alone.
+// - a glowing surface that is listed (aim.wgsl): the direct ray and the path's, on both parts, again by
+//   their densities; one that is not, the path's rays alone; one a placed lamp stands for
+//   (`has_lamp`), specular rays alone.
 
 @group(0) @binding(1) var pt_surface_0: texture_2d<f32>;
 @group(0) @binding(2) var pt_surface_1: texture_2d<f32>;
@@ -59,84 +61,115 @@ fn pt_shares(alpha: f32) -> bool {
     return alpha <= PT_SHARE_ALPHA;
 }
 
-// One direction toward a lamp's sphere.
-struct PtToLamp { dir: vec3<f32>, reach: f32, light: vec3<f32>, density: f32 }
-
-// `light` is radiance x the cone's solid angle, so that a surface facing the lamp gets
-// `pt_lamp_light` in the mean whatever the lamp's radius.
-fn pt_to_lamp(lamp: PtLamp, at: vec3<f32>, u: vec2<f32>) -> PtToLamp {
-    var out: PtToLamp;
-    let to = lamp.position - at;
-    let d2 = max(dot(to, to), 1e-4);
-    let d = sqrt(d2);
-    let sin2 = min(lamp.radius * lamp.radius / d2, 0.95);
-    let cosine = sqrt(1.0 - sin2);
-    let rise = sin2 / (1.0 + cosine);
-    out.dir = pt_cone_direction(to / d, rise, u);
-    out.light = pt_lamp_light(lamp, at) * 2.0 / (1.0 + cosine);
-    let along = dot(out.dir, to);
-    out.reach = along - sqrt(max(lamp.radius * lamp.radius - max(d2 - along * along, 0.0), 0.0));
-    // Inside or against the sphere no density is given: the direct ray has all of it.
-    out.density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0 && sin2 < 0.95);
-    return out;
-}
-
 // The direct ray's part of a light of `density`, against a specular ray of `other`.
 fn pt_direct_part(density: f32, other: f32, shared_light: bool) -> f32 {
     return select(1.0, density / (density + other), shared_light && density > 0.0);
 }
 
-fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
+// How likely the path's diffuse ray is to go toward `dir`, by the solid angle.
+fn pt_diffuse_density(v: PtVertex, dir: vec3<f32>, specular_chance: f32) -> f32 {
+    let nol = dot(v.bsdf.n, dir);
+    return (1.0 - specular_chance) * select(v.bsdf.transmission, 1.0 - v.bsdf.transmission, nol > 0.0) * abs(nol) / PT_PI;
+}
+
+// The source a direct ray is sent to, as the candidates pass: the light it would bring unshadowed.
+struct PtKept { dir: vec3<f32>, reach: f32, diffuse: vec3<f32>, specular: vec3<f32>, wanted: f32, total: f32, choose: f32, from_row: u32, glow: bool }
+
+fn pt_offer(k: ptr<function, PtKept>, dir: vec3<f32>, reach: f32, diffuse: vec3<f32>, specular: vec3<f32>, wanted: f32, row: u32, glow: bool) {
+    (*k).total += wanted;
+    let chance = wanted / (*k).total;
+    if (*k).choose < chance {
+        *k = PtKept(dir, reach, diffuse, specular, wanted, (*k).total, (*k).choose / chance, row, glow);
+    } else {
+        (*k).choose = ((*k).choose - chance) / (1.0 - chance);
+    }
+}
+
+// `traced`: the path goes on from here, so its rays find a part of the light. `points`: how many of the
+// prepared points of the glowing surfaces are tried; `rays`, 1 or 2: how many sources are kept.
+fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u32, rays: u32) -> PtDirect {
     var out = PtDirect(vec3(0.0), vec3(0.0), 0.0);
+    let specular_chance = select(0.0, chance, traced);
     let shares = pt_shares(v.bsdf.alpha) && specular_chance > 0.0;
 
-    // Resampled importance sampling (J. Talbot et al. 2005): candidates evenly over the list (all of a
-    // short list), one kept by the light it would bring unshadowed, one ray for it.
-    let count = pt_info.lamp_count;
-    if count > 0u {
-        let pick = pt_random2();
-        let u = pt_random2();
-        let tries = min(count, max(candidates, 1u));
-        let every = f32(count) / f32(tries);
-        var choose = pick.y;
-        var total = 0.0;
-        var kept_target = 0.0;
-        var kept: PtToLamp;
-        var kept_diffuse = 0.0;
-        var kept_specular = vec3(0.0);
-        for (var i = 0u; i < tries; i++) {
-            let index = min(select(u32((f32(i) + pick.x) * every), i, tries == count), count - 1u);
-            let lamp = pt_lamps[index];
-            let to = lamp.position - v.position;
-            if dot(to, to) >= lamp.range * lamp.range {
-                continue;
-            }
-            let way = pt_to_lamp(lamp, v.position, u);
-            let diffuse = pt_diffuse(v.bsdf, way.dir);
-            let lobe = pt_specular(v.bsdf, way.dir);
-            let specular = lobe.value * pt_direct_part(way.density, lobe.density * specular_chance, shares);
-            let target_light = pt_luminance(way.light * (diffuse * v.diffuse_color + specular));
-            if !(target_light > 0.0) {
-                continue;
-            }
-            total += target_light;
-            let chance = target_light / total;
-            if choose < chance {
-                choose = choose / chance;
-                kept = way;
-                kept_target = target_light;
-                kept_diffuse = diffuse;
-                kept_specular = specular;
-            } else {
-                choose = (choose - chance) / (1.0 - chance);
-            }
+    // Resampled importance sampling (J. Talbot et al. 2005) over both kinds of source at once, whose
+    // light adds up: the lamps in reach, evenly (all, where they are few), and some of the prepared
+    // points. Kept by the light it would bring unshadowed, and a ray for it.
+    let pick = pt_random2();
+    let u = pt_random2();
+    let other = pt_random2();
+    var first: PtKept;
+    var second: PtKept;
+    first.choose = pick.y;
+    second.choose = other.x;
+    var lamps = pt_lamps_near(v.position);
+    let count = lamps.count;
+    let tries = min(count, max(candidates, 1u));
+    let every = f32(count) / f32(max(tries, 1u));
+    for (var i = 0u; i < tries; i++) {
+        let nth = min(select(u32((f32(i) + pick.x) * every), i, tries == count), count - 1u);
+        let row = pt_lamp_nth(&lamps, nth);
+        let lamp = pt_lamps[row];
+        let to = lamp.position - v.position;
+        if dot(to, to) >= lamp.range * lamp.range {
+            continue;
         }
-        if kept_target > 0.0 {
-            if pt_lamp_open(pt_start(v, kept.dir), kept.dir, 0.5 * v.lift, kept.reach, v.skip) {
-                let light = kept.light * (total / kept_target * every);
-                out.diffuse += light * kept_diffuse;
-                out.specular += light * kept_specular;
-                out.reach = max(kept.reach, 0.01);
+        let way = pt_to_lamp(lamp, v.position, u);
+        let lobe = pt_specular(v.bsdf, way.dir);
+        let light = way.light * every;
+        let diffuse = light * pt_diffuse(v.bsdf, way.dir);
+        let specular = light * lobe.value * pt_direct_part(way.density, lobe.density * specular_chance, shares);
+        let wanted = pt_luminance(diffuse * v.diffuse_color + specular);
+        if wanted > 0.0 {
+            pt_offer(&first, way.dir, way.reach, diffuse, specular, wanted, row, false);
+            if rays > 1u { pt_offer(&second, way.dir, way.reach, diffuse, specular, wanted, row, false); }
+        }
+    }
+    for (var i = 0u; i < select(0u, points, pt_glow_any()); i++) {
+        let row = pt_glow_at(i, points, other.y);
+        let way = pt_to_glow(pt_glow.points[row], v.position, 0.0);
+        if !(way.density > 0.0) {
+            continue;
+        }
+        let lobe = pt_specular(v.bsdf, way.dir);
+        let light = way.light / f32(points);
+        let density = way.density * f32(points);
+        let by_diffuse = select(0.0, pt_diffuse_density(v, way.dir, specular_chance), traced);
+        let diffuse = light * (pt_diffuse(v.bsdf, way.dir) * density / (density + by_diffuse));
+        let specular = light * lobe.value * (density / (density + lobe.density * specular_chance));
+        let wanted = pt_luminance(diffuse * v.diffuse_color + specular);
+        if wanted > 0.0 {
+            pt_offer(&first, way.dir, way.reach, diffuse, specular, wanted, row, true);
+            if rays > 1u { pt_offer(&second, way.dir, way.reach, diffuse, specular, wanted, row, true); }
+        }
+    }
+    // Two choices of the same source are one ray.
+    let same = rays > 1u && first.wanted > 0.0 && first.from_row == second.from_row && first.glow == second.glow;
+    let sent = select(rays, 1u, same);
+    var brightest = 0.0;
+    for (var i = 0u; i < sent; i++) {
+        var k = first;
+        if i == 1u {
+            k = second;
+        }
+        if !(k.wanted > 0.0) {
+            continue;
+        }
+        let start = pt_start(v, k.dir);
+        var open = false;
+        if k.glow {
+            open = pt_glow_open(start, v.position + k.dir * k.reach, 0.5 * v.lift, v.skip);
+        } else {
+            open = pt_lamp_open(start, k.dir, 0.5 * v.lift, k.reach, v.skip);
+        }
+        if open {
+            let scale = k.total / (k.wanted * f32(sent));
+            out.diffuse += k.diffuse * scale;
+            out.specular += k.specular * scale;
+            let shine = pt_luminance(k.specular) * scale;
+            if shine >= brightest {
+                brightest = shine;
+                out.reach = max(k.reach, 0.01);
             }
         }
     }
@@ -150,7 +183,7 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
             if pt_visible(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip) {
-                let light = pt_info.sun_light * 2.0 / (1.0 + pt_info.sun_cos);
+                let light = pt_sun_light(v.position) * 2.0 / (1.0 + pt_info.sun_cos);
                 out.diffuse += light * diffuse;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;
@@ -163,8 +196,9 @@ fn pt_direct(v: PtVertex, specular_chance: f32, candidates: u32) -> PtDirect {
 // The lamps and the sun's disc a specular ray meets before `reach`, less the direct rays' part.
 fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hit_at: f32) -> vec3<f32> {
     var sum = vec3(0.0);
-    for (var i = 0u; i < pt_info.lamp_count; i++) {
-        let lamp = pt_lamps[i];
+    var lamps = pt_lamps_near(v.position);
+    for (var i = 0u; i < lamps.count; i++) {
+        let lamp = pt_lamps[pt_lamp_nth(&lamps, i)];
         let to = lamp.position - v.position;
         let d2 = dot(to, to);
         let r2 = lamp.radius * lamp.radius;
@@ -219,18 +253,24 @@ fn pt_next(v: PtVertex, specular_chance: f32) -> PtBounce {
         let through = pick.y < v.bsdf.transmission;
         out.dir = pt_cosine_direction(select(v.bsdf.n, -v.bsdf.n, through), u);
         out.weight = vec3(v.bsdf.diffuse / (1.0 - specular_chance));
+        out.density = pt_diffuse_density(v, out.dir, specular_chance);
         if through {
             return out;
         }
     }
     // Under the flat surface though over the shading normal's: mirrored up, so that a bumpy surface
-    // does not lose the light. No lamp is shared along such a ray (density 0).
+    // does not lose the light. No light is shared along such a ray (density 0).
     let side = dot(v.bsdf.ng, out.dir);
     if side < 0.0 {
         out.dir = normalize(out.dir - 2.0 * side * v.bsdf.ng);
         out.density = 0.0;
     }
     return out;
+}
+
+// Prepared points of the glowing surfaces tried beside so many lamps.
+fn pt_points(candidates: u32) -> u32 {
+    return min(candidates, 32u);
 }
 
 // What a ray that leaves the scene brings.
@@ -276,7 +316,8 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     v.bsdf = pt_bsdf(p.ns, p.ng, p.view, p.base, p.metallic, p.roughness, p.reflectance, p.transmission);
 
     var chance = pt_specular_chance(v);
-    let direct = pt_direct(v, select(chance, 0.0, pt_frame.bounces == 0u), pt_frame.candidates);
+    var points = pt_points(pt_frame.candidates);
+    let direct = pt_direct(v, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 2u);
     var diffuse = direct.diffuse;
     var specular = direct.specular / v.bsdf.weight;
 
@@ -344,7 +385,15 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         s.ng = select(s.ng, -s.ng, dot(s.ng, next.dir) > 0.0);
         s.ns = select(s.ns, -s.ns, dot(s.ns, s.ng) < 0.0);
         if !(s.has_lamp && !next.specular) {
-            found += s.emissive * select(1.0, pt_frame.glow_gain, pt_frame.glow_gain > 0.0);
+            // Less what the direct rays to the listed triangles had of it.
+            var share = 1.0;
+            let area_density = pt_glow_density(hit.instance, hit.primitive);
+            if area_density > 0.0 && next.density > 0.0 {
+                let to = s.position - v.position;
+                let theirs = f32(points) * area_density * dot(to, to) / max(abs(dot(s.ng, next.dir)), 1e-5);
+                share = next.density / (next.density + theirs);
+            }
+            found += s.emissive * (share * pt_glow_gain());
         }
         if bounce == 0u { seen += carried * found; } else { bounced += carried * found; }
         if s.unlit {
@@ -361,7 +410,8 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let last = bounce + 1u == pt_frame.bounces;
         chance = pt_specular_chance(v);
         // The last surface sends no ray of its own: its direct rays share with none.
-        let light = pt_direct(v, select(chance, 0.0, last), max(pt_frame.candidates / 4u, 1u));
+        points = pt_points(max(pt_frame.candidates / 4u, 1u));
+        let light = pt_direct(v, chance, !last, max(pt_frame.candidates / 2u, 1u), points, 1u);
         bounced += carried * (light.diffuse * v.diffuse_color + light.specular);
         if last && ambient {
             bounced += carried * pt_info.ambient * (v.diffuse_color * v.bsdf.diffuse + v.bsdf.weight);

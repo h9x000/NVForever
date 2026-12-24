@@ -12,11 +12,12 @@ use bevy::render::{
     RenderApp, RenderStartup,
 };
 use nvf_pathtrace::denoise::{Composite, Denoiser};
-use nvf_pathtrace::trace::{Accumulator, Tracer};
+use nvf_pathtrace::fog::Fogger;
+use nvf_pathtrace::trace::{Accumulator, Traced, Tracer};
 use nvf_pathtrace::SceneLayouts;
 
 use super::frame::{surfaces, Frame, Work};
-use super::scene::SceneBindings;
+use super::scene::{SceneBindings, SceneEmitters};
 use super::PtPass;
 
 /// The scene's library (contract.wgsl "THE SCENE'S LIBRARY"), each part after what it calls.
@@ -35,6 +36,7 @@ struct Slots {
     denoiser: OnceLock<Denoiser>,
     accumulator: OnceLock<Accumulator>,
     tracer: OnceLock<Tracer>,
+    fogger: OnceLock<Fogger>,
 }
 
 impl Kernels {
@@ -48,6 +50,10 @@ impl Kernels {
 
     pub(super) fn tracer(&self) -> Option<&Tracer> {
         self.0.tracer.get()
+    }
+
+    pub(super) fn fogger(&self) -> Option<&Fogger> {
+        self.0.fogger.get()
     }
 }
 
@@ -92,21 +98,26 @@ fn make(slots: &Slots, device: &wgpu::Device, cache: Option<&wgpu::PipelineCache
     };
     let _ = slots.denoiser.set(denoiser);
     let _ = slots.accumulator.set(accumulator);
+    // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
+    let layouts = SceneLayouts::new(device);
     let tracer = {
         let _gate = gate();
-        // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
-        let layouts = SceneLayouts::new(device);
         Tracer::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
     };
     let _ = slots.tracer.set(tracer);
+    let fogger = {
+        let _gate = gate();
+        Fogger::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
+    };
+    let _ = slots.fogger.set(fogger);
     Ok(())
 }
 
 /// The traced light of the world camera's surfaces, and the reference's mean of it.
-fn record(
+pub(super) fn record(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures)>,
     frame: Option<Res<Frame>>,
-    bindings: Option<Res<SceneBindings>>,
+    (bindings, emitters): (Option<Res<SceneBindings>>, Option<Res<SceneEmitters>>),
     kernels: Res<Kernels>,
     mut work: ResMut<Work>,
     device: Res<RenderDevice>,
@@ -114,7 +125,7 @@ fn record(
 ) {
     let (entity, buffer, prepass) = view.into_inner();
     let Some(frame) = frame.filter(|f| f.view == entity && f.traced) else { return };
-    let (Some(bindings), Some(tracer), Some(no_motion)) = (bindings, kernels.tracer(), work.no_motion()) else { return };
+    let (Some(bindings), Some(emitters), Some(tracer), Some(no_motion)) = (bindings, emitters, kernels.tracer(), work.no_motion()) else { return };
     let Some(surfaces) = surfaces(buffer, prepass, &no_motion) else { return };
     let work = &mut *work;
     let Some(raw) = work.raw.as_ref() else { return };
@@ -122,7 +133,7 @@ fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_trace");
-    tracer.record(device, ctx.command_encoder(), &frame.uniform, &surfaces, [&bindings.scene, &bindings.arrays], raw);
+    tracer.record(device, ctx.command_encoder(), &frame.uniform, &surfaces, Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 }, raw);
     work.raw_of = Some(frame.number);
     if frame.reference {
         if let (Some(accumulator), Some(sums)) = (kernels.0.accumulator.get(), work.sums.as_ref()) {

@@ -202,6 +202,16 @@ impl EmittanceState {
         }
     }
 
+    /// The linear colour of the daylight source `xemi` gives now; none of a light, of a region that is
+    /// no brighter at noon than at midnight, or of a source not resolved yet.
+    pub(crate) fn daylight(&self, sky: &SkyState, xemi: u32) -> Option<LinearRgba> {
+        let source = self.sources.get(&xemi)?.as_ref()?;
+        let Source::Weather(region, weathers) = source else { return None };
+        let weather = weathers.get(&region.best)?;
+        let sunlight = |hour| weather.color(&sky.climate, ColorType::Sunlight, hour).iter().sum::<f32>();
+        (sunlight(12.0) > sunlight(0.0)).then(|| color(source, sky).0)
+    }
+
     /// Mark a light as driven by `xemi`, if that resolves.
     pub fn light(&mut self, world: &WorldData, xemi: u32, color: LinearRgba) -> Option<LightEmittance> {
         self.hour = None;

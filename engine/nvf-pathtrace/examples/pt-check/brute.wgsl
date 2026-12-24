@@ -109,7 +109,8 @@ fn brute_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var o = p.view;
         var share = vec3(1.0);
         total += brute_lit(s, o);
-        for (var bounce = 0u; bounce < pt_frame.bounces; bounce++) {
+        // One ray more than the path has surfaces: the last one's light of what glows.
+        for (var bounce = 0u; bounce <= pt_frame.bounces; bounce++) {
             var i = brute_about(s.n, brute_random());
             var density = 1.0 / 6.283185307;
             if s.trans > 0.0 {
@@ -118,13 +119,14 @@ fn brute_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             share *= brute_value(s, o, i) / density;
             let hit = pt_closest(s.p + s.g * sign(dot(s.g, i)) * 0.05, i, 0.0, 1e6, PT_MASK_ALL);
+            let last = bounce == pt_frame.bounces;
             if hit.t < 0.0 {
-                if (pt_info.flags & PT_INFO_SKY) != 0u { total += share * pt_miss(i); }
+                if !last && (pt_info.flags & PT_INFO_SKY) != 0u { total += share * pt_miss(i); }
                 break;
             }
             let found = pt_surface(hit, i, 0.0);
             total += share * found.emissive;
-            if found.unlit { break; }
+            if last || found.unlit { break; }
             s = BruteSurface(found.position, found.ns, found.ng, found.base, found.metallic, found.roughness, found.reflectance, found.transmission);
             o = -i;
             total += share * brute_lit(s, o);

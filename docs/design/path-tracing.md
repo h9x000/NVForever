@@ -22,11 +22,60 @@ between the opaque pass and the water (`PtPass`) [design]:
    three bounces.
 3. **Denoise**: the diffuse and the specular light filtered over time and over neighbouring pixels. While
    DLSS Ray Reconstruction acts it takes this stage's place.
-4. **Composite**: the light added to the picture, through the fog.
+4. **Composite**: the light added to the picture, through the fog, and the light in the air before it.
 
 Water, glass, particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map
 follow as without it. The light is linear, in Physical lighting's units, so Physical lighting is on with
 it whatever its row says.
+
+## The air
+
+Dust and mist between the eye and the surfaces, lit by the traced scene (`nvf-pathtrace/src/fog.wgsl`,
+`path_tracing/fog.rs`) [design]. A grid of 160 x 88 x 64 cells lies in the view, finer near the eye, 4,000
+units deep in a room and 12,000 outdoors. Each frame a cell takes one point of its air and asks there for
+
+- one of its lamps or window shafts, kept by the light it would bring, with a shadow ray by the rule the
+  surfaces use (`lamp_ray.wgsl`);
+- the sun or moon, with a shadow ray, through the clouds' map;
+- every second frame, whatever one ray in any direction meets: sky, a glowing surface, the room's fill.
+
+The frames before are averaged in, faster near a lamp that changes. The light is then summed from the eye
+outward, and the composite lays it over the whole picture, sky and glowing surfaces included, ahead of Ray
+Reconstruction or the upscaler.
+
+- **Its colour is the light's.** A cell's own fog says how dusty the room is, never what colour. The sky's
+  light in the air is mostly grey.
+- **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
+  densest at the ground; it scatters mostly onward, so it is bright toward the sun and nearly clear away
+  from it.
+- **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
+  follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
+  Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
+  names each.
+- **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes
+  (`path_tracing/clouds.rs`), whatever that row says.
+
+## The look
+
+Path tracing aims at a photograph, not at the original's picture [design: owner 2026-12-24]. The numbers
+are constants with a comment each; all are chosen by eye on a dozen places unless it says otherwise.
+
+- **Lamps** (`lights.rs`): the light falls off by the distance's square (`light.wgsl` `pt_lamp_natural`),
+  twice the raster's brightness indoors and four times outdoors, nearly half less coloured. Every lamp casts
+  shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
+  units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
+  under or inside their models.
+- **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
+  (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
+  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
+- **Sky and sun**: the sky lights 6 times as much as its cube, 1.2 at night; the night's light is mostly
+  grey, the day's sky two thirds, so that no shadow is dyed blue. Below 28 degrees the sun goes to a warm 3200 K.
+- **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
+  or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
+  says, since the textures have shade painted in.
+- **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
+  indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
+  Toggle Visual Preset still shows the plain picture.
 
 ## The run's choice
 
@@ -60,17 +109,20 @@ picture until the next start.
 | `ambient-occlusion`, `ssgi` | off | live | counted twice |
 | `sun-shadows` | off | live | traced; the sun itself stays |
 | `shadow-filter`, `shadow-distance`, `fine-shadows`, `no-interior-sun-shadows` | no effect | live | they shape the sun's maps |
-| `cloud-shadows`, `terrain-shadows` | off | live | act on the raster sun |
+| `cloud-shadows` | replaced | live | its map shades the traced sun |
+| `terrain-shadows` | off | live | acts on the raster sun |
 | `light-shadows` (ALC, with its contact shadows) | off | live | traced |
 | `flashlight-shadows`, photo mode's lamp shadows | off | live | traced |
 | `light-shafts` | off | live | a screen effect that stands for sunlight |
-| `volumetric-light`, `-strength` | off | live | reads the sun's shadow maps |
+| `volumetric-light`, `-strength` | off | live | the air is lit by rays (The air) |
 | `water-mirror` | off | live | would draw the world again in raster light |
 | `anti-aliasing` | MSAA off; FXAA, SMAA, TAA stay | live | one light value a pixel |
 | `shadow-resolution` | kept | | still sizes the maps of lamps in views of their own |
 | `volumetric-clouds`, `cloud-height`, `night-sky-detail` | kept | | the sky |
 | `aerial-perspective`, `desert-haze`, `heat-haze` | kept | | fog, and the finished picture |
-| `tonemap-preset`, `bloom`, `grade`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
+| `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
+| `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
+| `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
 | `water-reflections`, `water-effects` | kept | | water is drawn after the composite and reflects its picture |
 | `distant-lod`, `full-detail`, `distant-objects`, `distant-lights`, `grass`, the distances, `smooth-terrain`, `decal-limit`, `occlusion-culling` | kept | | what is drawn |
 | `texture-size`, `texture-streaming`, `anisotropic`, `authored-materials`, `terrain-*`, `mesh-terrain-blend` | kept | | the surfaces |
@@ -99,8 +151,9 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 
 - Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
   shadow maps are drawn [design].
-- The clouds and the far landscape cast no shadow on the ground from their maps while it acts [design].
-- No shafts of light in the air: Volumetric light and Sun shafts are off [design].
+- The far landscape casts no shadow on the ground from its maps while it acts [design].
+- What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
+  lights the air alone, not the floor it falls on [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.
@@ -112,6 +165,19 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
+  `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
+  `traced-instance`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
+- `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
+  `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
+  `indoor-grey`, `low-sun`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+- `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
+- The air's numbers under the same aid (`..._TUNE=`):
+  `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
+  `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
+  `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
+  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side).
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.
