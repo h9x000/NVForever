@@ -288,6 +288,26 @@ mod tests {
         assert!(placed(crate::DEVICE_ROW));
     }
 
+    /// Colour grade grades the original's flat light: while path tracing is on it is greyed as the
+    /// lighting rows are, and free again with it off. The rest of the camera's rows stay live.
+    #[test]
+    fn colour_grade_rests_with_path_tracing() {
+        let rules = crate::needs("grade");
+        assert_eq!(rules.iter().map(|r| (r.parent, r.choices, r.why)).collect::<Vec<_>>(), [("path-tracing", &["Off"][..], crate::NOT_WITH_PATH_TRACING)]);
+        // The words are the lighting rows' own, so one line of a language file covers both.
+        let sun = crate::needs("sun-shadows");
+        assert!(sun.iter().any(|r| r.parent == "path-tracing" && r.why == rules[0].why));
+        // The rule reaches the menu file whole, where the launcher reads it.
+        let written = Rule::of(rules[0], str::to_string);
+        assert_eq!((written.parent.as_str(), written.choices, written.why.as_str()), ("path-tracing", vec!["Off".to_string()], "Not with Path tracing."));
+        for key in ["tonemap-preset", "bloom", "glow", "eye-adaptation", "neon-glow"] {
+            assert!(crate::needs(key).iter().all(|r| r.parent != "path-tracing"), "{key} stays with path tracing");
+        }
+        // Greyed on the page the player sees it on, beside the row that greys it.
+        let place = |key: &str| crate::SECTIONS.iter().find(|s| s.keys.contains(&key)).map(|s| s.placement.tab);
+        assert_eq!(place("grade"), place("path-tracing"));
+    }
+
     #[test]
     fn the_android_reference_matches_the_shared_layout() {
         let reference = include_str!("../../../docs/settings-reference-android.md")
