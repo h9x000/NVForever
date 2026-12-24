@@ -95,6 +95,8 @@ pub(crate) enum Why {
     /// The run asked for path tracing and it was refused: the pipelines of a view with the buffer
     /// would light nothing this run.
     PathTracingRefused,
+    /// Switched off in the running game (path_tracing/window.rs).
+    PathTracingRests,
     /// The path tracer's targets beside the main one take more bytes a sample (the first) than the
     /// device's colour attachments may (the second).
     AttachmentBytes(u32, u32),
@@ -278,6 +280,7 @@ pub(crate) fn line(decision: Decision, size: Option<UVec2>, samples: u32, reader
         Decision::Off(Why::NotHdr) => "surface buffer: off: the view is not HDR".to_string(),
         Decision::Off(Why::NotPerspective) => "surface buffer: off: the view is not perspective".to_string(),
         Decision::Off(Why::PathTracingRefused) => "surface buffer: off: path tracing was refused".to_string(),
+        Decision::Off(Why::PathTracingRests) => "surface buffer: off: path tracing is switched off".to_string(),
         Decision::Off(Why::AttachmentBytes(need, limit)) => {
             format!("surface buffer: off: the path tracer's targets take {need} bytes a sample and this device allows {limit}: path tracing is off")
         }
@@ -379,6 +382,9 @@ fn extract(
         let mut decision = decide(true, samples, supported, hdr, matches!(projection, Projection::Perspective(_)));
         if nvf_surface_buffer_path_tracing() {
             decision = decide_path_tracing(crate::path_tracing::on(), attachment_bytes(targets), device.limits().max_color_attachment_bytes_per_sample, decision);
+            if decision == Decision::Off(Why::PathTracingRefused) && crate::path_tracing::kept() {
+                decision = Decision::Off(Why::PathTracingRests);
+            }
             if matches!(decision, Decision::Off(Why::AttachmentBytes(..))) {
                 // Said once below: from the next frame on the reason is the refusal.
                 crate::path_tracing::settings::refused("this GPU cannot draw the surfaces it needs".into());

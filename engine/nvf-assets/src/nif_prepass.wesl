@@ -62,6 +62,21 @@ fn fragment(in: VertexOutput) -> MotionOutput {
     return out;
 }
 
+// DITHERED_CUT (nif_material.rs `NifSurface::dithered`, hair under the traced light): a cut of its own
+// for every pixel, so that as many of them keep a strand as its alpha says, and another one in every
+// frame of a jittered view, whose upscaler makes the soft edge of them. A still view has nothing to
+// resolve them: `cutoff` [design]. The noise is Jimenez's interleaved gradient noise [documented:
+// "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014].
+@if(DITHERED_CUT) fn dithered_cut(at: vec2<f32>, cutoff: f32) -> f32 {
+    // The jitter lies in the projection, in halves of the view.
+    let jitter = view.clip_from_view[2].xy * view.viewport.zw * 0.5;
+    if all(abs(jitter) < vec2(1e-4)) {
+        return cutoff;
+    }
+    let p = floor(at) + floor(fract(jitter * vec2(7.31, 5.17)) * 64.0);
+    return 0.1 + 0.8 * fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
 // The dither and the alpha test, which discard the fragment. Returns the samples the
 // fragment covers: all of them, but for an alpha-tested shape's soft edge (COVERAGE_MASK).
 fn test_fragment(in: VertexOutput) -> u32 {
@@ -90,7 +105,10 @@ fn test_fragment(in: VertexOutput) -> u32 {
     }
     @if(MAY_DISCARD) let alpha_mode = flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(MAY_DISCARD) if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK {
-        @if(!COVERAGE_MASK) if alpha < standard.alpha_cutoff {
+        @if(!COVERAGE_MASK && !DITHERED_CUT) if alpha < standard.alpha_cutoff {
+            discard;
+        }
+        @if(DITHERED_CUT) if alpha < dithered_cut(in.position.xy, standard.alpha_cutoff) {
             discard;
         }
         @if(COVERAGE_MASK) mask = sample_mask(edge_share(alpha, standard.alpha_cutoff), in.position.xy);

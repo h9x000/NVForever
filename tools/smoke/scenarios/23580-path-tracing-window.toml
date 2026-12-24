@@ -1,0 +1,31 @@
+[[scenario]]
+name = "path-tracing-window"
+source = "docs/design/path-tracing.md \"The window\": F11 opens the path tracing window over the running game, F11 and Esc close it without opening the pause menu, and Shift+F11 switches path tracing off and on in the same run, with the raster lighting in between and nothing failing at either change"
+note = "needs a GPU and driver with ray queries, as path-tracing-interior. The aid that gives numbers (NVF_PLAY_DEBUG_PATH_TRACING_WINDOW) is not in the shipped build, so the keys alone are pressed; the rows are the unit tests'."
+areas = ["renderer", "graphics", "ui"]
+paths = ["engine/nvforever/src/path_tracing.rs", "engine/nvforever/src/path_tracing/**", "engine/nvforever/src/tool_panel.rs", "engine/nvf-play/src/live_tool.rs"]
+env = { NVFOREVER_HOME = "path-tracing-window-home", NVF_PLAY_TEST_KEYS = "9:f11,11:f11,12:shift:1,12.5:f11,15:shift:1,15.5:f11,18:f11,19.5:esc" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--upscaler", "fsr", "--upscaler-quality", "ultra-performance", "--no-voice", "--no-messages", "--graphics-only", "path-tracing,ambient-occlusion"]
+run_seconds = 22
+order = [[
+  { text = "path tracing window: open", label = "F11 opens it" },
+  { text = "path tracing window: closed; path tracing on, everything as designed", label = "F11 closes it, no number given" },
+  { re = 'path tracing window: path tracing off$', label = "Shift+F11 switches it off" },
+  { text = "surface buffer: off: path tracing is switched off", label = "the surfaces are no longer written" },
+  { re = 'path tracing window: path tracing on$', label = "Shift+F11 switches it on again" },
+  { re = 'surface buffer: on \(.*readers: .*the path tracer', label = "the surfaces are written again" },
+  { text = "path tracing window: open", label = "it opens again" },
+  { text = "path tracing window: closed", label = "Esc closes it" },
+]]
+expect = [
+  { text = "tool panel: drawn", count = 2, label = "egui lays the window out both times" },
+  { re = 'path tracing: on \((?!Physical lighting)', count = 1, label = "the device admitted, by its name" },
+]
+forbid = [
+  { text = "pause menu: open", label = "the Esc that closed the window opened the pause menu" },
+  { re = '\sERROR\s', label = "an ERROR line" },
+  { text = "path tracing: refused", label = "the device or the scene refuses it" },
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+  { text = "Shader validation error", label = "a shader that does not compile" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good" },
+]

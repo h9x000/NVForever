@@ -79,6 +79,7 @@ struct PtPrimary {
     base: vec3<f32>,
     metallic: f32, roughness: f32, reflectance: f32,
     transmission: f32, fog: f32,
+    skin: bool,
 }
 
 fn pt_kind(s1: vec4<f32>) -> u32 {
@@ -122,6 +123,7 @@ fn pt_primary(pixel: vec2<u32>, depth: f32, s0: vec4<f32>, s1: vec4<f32>, s2: ve
     p.reflectance = s1.r;
     p.transmission = s1.b;
     p.fog = s1.g;
+    p.skin = s0.a > 0.2;
     return p;
 }
 
@@ -141,6 +143,7 @@ struct PtBsdf {
     weight: vec3<f32>,     // the specular part's whole albedo toward `v`: what `specular` is divided by
     diffuse: f32,          // the share left to the diffuse part, before base x (1 - metallic)
     transmission: f32,
+    round: bool,               // rays start on the round surface `n` describes (scatter.wgsl): the flat triangle has no say
 }
 
 // The split sum's scale and bias of F0. Fitted to this model's own integral over roughness 0.089 to 1
@@ -244,6 +247,9 @@ fn pt_diffuse(b: PtBsdf, l: vec3<f32>) -> f32 {
 // Softens the edge a shading normal's light has where the flat triangle turns away from the light
 // (M. Chiang, Y. K. Li, B. Burley, "Taming the Shadow Terminator", SIGGRAPH 2019 talks) [documented].
 fn pt_terminator(b: PtBsdf, l: vec3<f32>, nol: f32) -> f32 {
+    if b.round {
+        return 1.0;
+    }
     let g = saturate(dot(b.ng, l) / max(nol * dot(b.ng, b.n), 1e-4));
     return select(g + g * g - g * g * g, 1.0, g >= 1.0);
 }

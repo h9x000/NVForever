@@ -218,6 +218,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (8 << 1 | 7 << 5) << 8) as f32], ..plain },
         // 12: an authored set on a shape that still names a class: the set wins.
         Material { orm_tex: 3, flags: FLAG_AUTHORED, look: METAL, metallic: 1.0, ..plain },
+        // 13: a coat that levels 4/7 of the same normal map.
+        Material { base_tex: 0, normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], 0.0, METAL[2], (1 | (4 << 5) << 8) as f32], ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -252,6 +254,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let (x, y, z) = (n[0] * gain, n[1] * gain, n[2]);
     let m = (x * x + y * y + z * z).sqrt();
     near(rgb(cases[11].out[1]), [x / m, z / m, y / m], "relief: the map's slopes deepened, none from an even colour");
+    let (x, y) = (n[0] * 3.0 / 7.0, n[1] * 3.0 / 7.0);
+    let m = (x * x + y * y + z * z).sqrt();
+    near(rgb(cases[13].out[1]), [x / m, z / m, y / m], "a coat levels the map's slopes");
     let mask = 51.0f32 / 255.0;
     near([c.out[1][3], c.out[2][3], 0.0], [0.4, 0.5 * mask * 0.5, 0.0], "the mask scales the reflectance");
     for (case, mask) in [(8, mask), (9, 204.0 / 255.0)] {

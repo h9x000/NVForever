@@ -34,12 +34,17 @@ They are drawn after the composite, over the finished picture, by their own shad
 their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror.rs`; the def
 `NVF_TRACED_MIRROR`) [design]:
 
-- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the three
-  lamps that give most there; the rest are dimmed by how open those three were.
+- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the two
+  lamps that give most there (one on what they mirror); the rest are dimmed by how open those were.
 - **What they mirror**: one ray along the mirrored view. What it meets is lit in the same way, with a
-  constant share for the light that bounces; what it misses is the sky. By Fresnel's weight, over what is
-  seen through.
-- Nothing is random, so no denoiser has to know of it, ours or Ray Reconstruction.
+  constant share for the light that bounces. Where it meets nothing, water takes the picture's own sky, its
+  clouds and the far landscape with it, as far as the picture reaches; else the sky's cube, without clouds.
+  By Fresnel's weight, over what is seen through.
+- **Far water**: waves finer than a pixel go into its roughness, by the ground the pixel covers. The mirrored
+  ray splits in two, what it meets is seen as coarsely, and its light is held to about white.
+- **The air** in front of both, and on the mirrored way of water's, is read from the sum the composite uses.
+- Nothing is random, so our denoiser never sees it. Ray Reconstruction comes after it: where water mirrors
+  more than a tenth, it gets the surface's own guides, depth and motion (`water_guides.wgsl`), not the bed's.
 
 Which shapes: water, and what is blended by alpha and stands on its own (`nvf-assets/src/traced_mirror.rs`
 `nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
@@ -127,7 +132,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 INI's row, by the ray-traced rows' precedence (`rt_settings::decide`). With `--play` only.
 
 - `path_tracing::asked()`: the run asked for it. What cannot change after the start goes by this.
-- `path_tracing::on()`: asked and not refused. What can change goes by this.
+- `path_tracing::on()`: asked, not refused and not switched off since. What can change goes by this.
+- `path_tracing::kept()`: asked and not refused, also while it is switched off. What follows the scene by
+  its changes goes by this, or it would miss what came meanwhile.
 
 ## What goes off
 
@@ -191,6 +198,28 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
   as the ray-traced rows are (`rt_settings.rs`). On a device without ray queries, or one the known-crash
   rule names, it is greyed from the first start, on or off at the time.
 
+## The window
+
+**F11** opens a small window over the running game (`path_tracing/window.rs`, on the tool kit of
+live-tools.md); **Shift+F11** switches path tracing off and on without it. Only in a run that asked for
+path tracing at its start; no row of the settings page. A game control bound to F11 goes before it.
+
+- **Path tracing** off is the raster lighting as after a refusal: Physical lighting stays, and so does all
+  else the start fixed. The scene's structures are kept up meanwhile, so this is no measure of the raster
+  lighting's speed.
+- **My changes** lays one's own numbers aside and takes them back.
+- The tabs: **Lights** (fake lights, lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill
+  light, bounces), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
+  Reconstruction, the reference, the light cache, the debug views).
+- **Shadow strength** below 1 lets that much of a source's light through what stands before it
+  (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
+  so: it is there to try.
+- **Save** writes the numbers to `path-tracing-window.txt` in NVForever's home, read at the next start.
+  They are also logged at each close, as the aid `..._TUNE=` below takes them.
+
+Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
+read once, as a material or a model is made (`albedo`, `relief`), have no row.
+
 ## Limits
 
 - Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
@@ -202,7 +231,7 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
 - Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
   `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
-- What is blended (glass, particles, water) is drawn after the air and is not veiled by it. A window's shaft
+- Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache starts empty after loading: in a closed box the picture is 6 % too dark after 64 frames and
@@ -218,7 +247,10 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
-- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare.
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare; `rest`: by
+  the path they take while path tracing is switched off.
+- `NVF_PLAY_DEBUG_PATH_TRACING_WATER_GUIDES=0`: Ray Reconstruction gets the guides, depth and motion of what
+  lies behind the water, to compare.
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
   `traced-instance`, `light-cache`: magenta where no cell is known).
@@ -227,6 +259,10 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
+  Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
+  and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
+- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
+  the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,

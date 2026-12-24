@@ -249,7 +249,10 @@ fn pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
 // map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
 fn pt_look_relief(look: vec4<f32>) -> vec2<f32> {
     let flags = (u32(look.w) >> 8u) & 255u;
-    return vec2<f32>(f32((flags >> 1u) & 15u) * 2.0 / 15.0, f32(flags >> 5u) / 7.0);
+    let strength = f32((flags >> 1u) & 15u) * 2.0 / 15.0;
+    let share = f32(flags >> 5u) / 7.0;
+    // A share without a strength: a coat that levels the normal map by it.
+    return select(vec2<f32>(strength, share), vec2<f32>(-2.0 * share, 0.0), strength == 0.0);
 }
 
 // The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to
@@ -472,7 +475,7 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
     }
     // The class's relief, where the frame is there (nif_material.wesl).
     let deep = pt_look_relief(m.look);
-    if mapped && m.look.w > 0.0 && deep.x > 0.0 && (m.flags & PT_FLAG_AUTHORED) == 0u {
+    if mapped && m.look.w > 0.0 && deep.x != 0.0 && (m.flags & PT_FLAG_AUTHORED) == 0u {
         var slope = vec2<f32>(0.0);
         if deep.y > 0.0 && m.base_tex != PT_NONE {
             let size = vec2<f32>(textureDimensions(pt_textures[m.base_tex], 0));

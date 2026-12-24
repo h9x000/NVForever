@@ -458,6 +458,7 @@ fn denoiser_name(denoiser: Denoiser) -> String {
         Denoiser::BuiltIn(Why::GpuNotSupported) => tr("Not on this GPU"),
         Denoiser::BuiltIn(Why::DriverOld) => tr("Needs a newer NVIDIA driver"),
         Denoiser::BuiltIn(Why::Failed) => tr("Ray Reconstruction failed"),
+        Denoiser::BuiltIn(Why::SwitchedOff) => tr("Ray Reconstruction off"),
     };
     trf("built-in ({why})", &[("why", &why)])
 }

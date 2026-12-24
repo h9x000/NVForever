@@ -6,7 +6,8 @@
 // mesh.rs `NVF_PT_DEF`). Every target is cleared to 0 each frame, and kind 0 means "nothing here":
 // the sky and unlit shapes, whose colour in the picture is all there is.
 //
-// Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a 0.
+// Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a the
+//   mark / 3: surface_buffer.wesl `MARK_PT_SKIN` on a person's skin, else 0.
 // Target 1 (Rgba8Unorm): r the reflectance (F0 = 0.16 r^2 (1 - metallic) + base x metallic); g the
 //   fog's share of light added to this pixel; b the share of the diffuse light that goes through
 //   (foliage); a the kind / 3 (surface_buffer.wesl `KIND_*`).
@@ -90,6 +91,11 @@ fn nvf_pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
     return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * nvf_pt_look_bytes(look.w).z);
 }
 
+// Whether the class is a person's skin (surface_class.rs `Class::Skin`).
+fn nvf_pt_look_skin(look: vec4<f32>) -> bool {
+    return (u32(look.w) & 255u) == 22u;
+}
+
 // Whether that mask is the environment map's own, not the normal map's alpha.
 fn nvf_pt_look_env_mask(look: vec4<f32>) -> bool {
     return ((u32(look.w) >> 8u) & 1u) != 0u;
@@ -113,7 +119,10 @@ fn nvf_pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
 // map is flat or missing (surface_class.rs `Shape::look`, the flags' bits 1 to 7).
 fn nvf_pt_look_relief(look: vec4<f32>) -> vec2<f32> {
     let flags = (u32(look.w) >> 8u) & 255u;
-    return vec2<f32>(f32((flags >> 1u) & 15u) * 2.0 / 15.0, f32(flags >> 5u) / 7.0);
+    let strength = f32((flags >> 1u) & 15u) * 2.0 / 15.0;
+    let share = f32(flags >> 5u) / 7.0;
+    // A share without a strength: a coat that levels the normal map by it.
+    return select(vec2<f32>(strength, share), vec2<f32>(-2.0 * share, 0.0), strength == 0.0);
 }
 
 // The slopes along u and v of a colour picture read as heights [design], from its luminance `step` to

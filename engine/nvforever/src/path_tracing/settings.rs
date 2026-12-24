@@ -19,7 +19,8 @@ use crate::graphics::Graphics;
 use crate::rt_settings::{answer, refused_note, refused_status, status_of, Answer, Feature, SWITCHES};
 use bevy::prelude::*;
 use nvf_play::settings::{add_setting, set_applies_at_start, set_disabled_status, set_note_now, GivenSwitches, Setting};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 /// The row's key (the known-crash rule refuses it too: nvf_settings_layout `known_crash::ROWS`).
 pub(crate) const KEY: &str = nvf_play::settings_layout::known_crash::ROWS[4];
@@ -36,15 +37,46 @@ pub(crate) fn aid_asks() -> bool {
 /// The developer aid: `name=number` pairs (`glow=3,sky=2`) in place of the tracer's own [design] numbers.
 pub(crate) const TUNE_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_TUNE";
 
-/// The number `name`, `own` unless the aid gives another.
-pub(super) fn tuned(name: &str, own: f32) -> f32 {
-    static GIVEN: OnceLock<Vec<(String, f32)>> = OnceLock::new();
-    let given = GIVEN.get_or_init(|| crate::dev_aids::var(TUNE_AID).map_or_else(Vec::new, |text| pairs(&text)));
-    given.iter().find(|(n, _)| n == name).map_or(own, |(_, v)| *v)
+/// The numbers in place of the tracer's own: the aid's, and what the window (window.rs) sets.
+static GIVEN: RwLock<Option<Vec<(String, f32)>>> = RwLock::new(None);
+
+fn given<R>(f: impl FnOnce(&[(String, f32)]) -> R) -> R {
+    if let Some(given) = GIVEN.read().unwrap_or_else(PoisonError::into_inner).as_deref() {
+        return f(given);
+    }
+    let mut given = GIVEN.write().unwrap_or_else(PoisonError::into_inner);
+    f(given.get_or_insert_with(|| crate::dev_aids::var(TUNE_AID).map_or_else(Vec::new, |text| pairs(&text))))
 }
 
-fn pairs(text: &str) -> Vec<(String, f32)> {
-    text.split(',').filter_map(|p| p.split_once('=')).filter_map(|(n, v)| Some((n.trim().to_string(), v.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v >= 0.0)?))).collect()
+/// The number `name`, `own` unless another was given. Ask it each time: it changes while the game runs.
+pub(crate) fn tuned(name: &str, own: f32) -> f32 {
+    given(|g| g.iter().find(|(n, _)| n == name).map_or(own, |(_, v)| *v))
+}
+
+/// All numbers given, as [`TUNE_AID`] takes them.
+pub(super) fn given_line() -> String {
+    given(|g| g.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(","))
+}
+
+/// Goes up with each [`give`]: a mean over frames begins anew.
+static VERSION: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn version() -> u32 {
+    VERSION.load(Ordering::Relaxed)
+}
+
+/// Give `name` another number, or its own again.
+pub(super) fn give(name: &str, value: Option<f32>) {
+    given(|_| ());
+    if let Some(given) = GIVEN.write().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        given.retain(|(n, _)| n != name);
+        given.extend(value.map(|v| (name.to_string(), v)));
+    }
+    VERSION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(super) fn pairs(text: &str) -> Vec<(String, f32)> {
+    text.split(',').filter_map(|p| p.split_once('=')).filter_map(|(n, v)| Some((n.trim().to_string(), v.trim().parse().ok().filter(|v: &f32| v.is_finite() && (*v >= 0.0 || n.trim().starts_with(super::look::PREFIX)))?))).collect()
 }
 
 /// The run's choice by the row: the command line's value (`g`), then the INI's stored one, by the
@@ -216,11 +248,11 @@ fn taken_away(g: &Graphics) -> Vec<String> {
 
 /// Whether the rows' readers must look again: path tracing was `was` and is `on` now. The first
 /// look counts as a change only where it is refused already.
-fn lifted(was: Option<bool>, on: bool) -> bool {
-    !on && was != Some(false)
+fn turned(was: Option<bool>, on: bool) -> bool {
+    was.unwrap_or(true) != on
 }
 
-/// Say the start's line once the rows are read, and at a refusal mark [`Graphics`] changed (its
+/// Say the start's line once the rows are read, and when it stops or starts to act mark [`Graphics`] changed (its
 /// values untouched), so what follows it by change detection reads [`effective`] again.
 fn follow(
     graphics: Option<ResMut<Graphics>>,
@@ -231,7 +263,7 @@ fn follow(
 ) {
     let Some(mut graphics) = graphics else { return };
     let on = super::on();
-    if lifted(*was, on) {
+    if turned(*was, on) {
         graphics.set_changed();
     } else if on && was.is_none() {
         let mut off = taken_away(&graphics);

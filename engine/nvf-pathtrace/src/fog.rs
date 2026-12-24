@@ -155,7 +155,7 @@ impl Air {
     }
 
     /// None at all: a row of zeros says the grid ends at the eye.
-    pub(crate) fn clear(device: &wgpu::Device) -> Air {
+    pub fn clear(device: &wgpu::Device) -> Air {
         Air::new(device, [1; 3])
     }
 

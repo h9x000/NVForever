@@ -1,6 +1,6 @@
 // The integrator [design]: one path a pixel from the raster's surface, up to `pt_frame.bounces` rays
 // long. At every surface of it one lamp or glowing point (two at the first) and the sun are asked for
-// directly; sky and the light that bounces are found by the path's own rays. After path.wgsl.
+// directly; sky and the light that bounces are found by the path's own rays. After path.wgsl and scatter.wgsl.
 
 @group(0) @binding(1) var pt_surface_0: texture_2d<f32>;
 @group(0) @binding(2) var pt_surface_1: texture_2d<f32>;
@@ -46,7 +46,27 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var chance = pt_specular_chance(v);
     var points = pt_points(pt_frame.candidates);
-    let direct = pt_direct(v, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 2u);
+    // Skin (scatter.wgsl): the diffuse light is gathered where it went in, the highlight here.
+    let scale = select(0.0, pt_skin_scale(pt_frame.pixel_cone * p.distance), p.skin && pt_frame.skin > 0.0);
+    let scatters = scale > 0.0;
+    var under = PtScattered(v, vec3(1.0));
+    if scatters {
+        under = pt_scatter(v, scale, p.kind == PT_KIND_FIRST_PERSON);
+        // A few millimetres off, most often on the same triangle.
+        v.raise = under.v.raise;
+        v.bsdf.round = under.v.bsdf.round;
+    } else if p.skin && p.kind != PT_KIND_FIRST_PERSON {
+        v = pt_skin_rounded(v);
+        under.v = v;
+    }
+    var direct = pt_direct(under.v, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 2u);
+    if scatters {
+        var shine = v;
+        shine.diffuse_color = vec3(0.0);
+        shine.bsdf.diffuse = 0.0;
+        let here = pt_direct(shine, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 1u);
+        direct = PtDirect(direct.diffuse * under.weight, here.specular, here.reach);
+    }
     var diffuse = direct.diffuse;
     var specular = direct.specular / v.bsdf.weight;
 
@@ -61,7 +81,12 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var cone = pt_frame.pixel_cone;
     var width = cone * p.distance;
     for (var bounce = 0u; bounce < pt_frame.bounces; bounce++) {
-        let next = pt_next(v, chance);
+        var next = pt_next(v, chance);
+        if bounce == 0u && scatters && !next.specular {
+            v = under.v;
+            next = pt_scattered_ray(v, chance);
+            next.weight *= under.weight;
+        }
         carried *= next.weight;
         if bounce == 0u {
             first_specular = next.specular;
@@ -127,6 +152,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         v.position = s.position;
         v.lift = pt_lift(s.position, width);
         v.skip = 0u;
+        v.raise = vec3(0.0);
         v.diffuse_color = pt_sent_on(s.base, 0.9) * (1.0 - s.metallic);
         v.bsdf = pt_bsdf(s.ns, s.ng, -next.dir, s.base, s.metallic, rough, s.reflectance, s.transmission);
         // A cell of the light cache knows what arrives here over all further bounces, straight light too: the

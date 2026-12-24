@@ -54,6 +54,14 @@ fn pt_vec3(g: u32, vertex: u32, at: u32) -> vec3<f32> {
     return check_word3(pt_geometries[g], vertex, at);
 }
 
+fn pt_position(g: u32, vertex: u32) -> vec3<f32> {
+    return check_word3(pt_geometries[g], vertex, 0u);
+}
+
+fn pt_normal(g: u32, vertex: u32) -> vec3<f32> {
+    return check_word3(pt_geometries[g], vertex, pt_geometries[g].normal_at);
+}
+
 fn check_word3(g: PtGeometry, vertex: u32, at: u32) -> vec3<f32> {
     let first = (g.first_vertex + vertex) * g.stride + at;
     return vec3(

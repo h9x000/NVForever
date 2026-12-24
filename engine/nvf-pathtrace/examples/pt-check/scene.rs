@@ -50,21 +50,25 @@ impl Shape {
         self.quad(least, z, y).quad(add(least, x), y, z).quad(least, x, z).quad(add(least, y), z, x).quad(least, y, x).quad(add(least, z), x, y)
     }
 
-    pub fn sphere(mut self, center: V3, radius: f32) -> Shape {
-        const RINGS: u32 = 96;
+    pub fn sphere(self, center: V3, radius: f32) -> Shape {
+        self.ball(center, radius, 96)
+    }
+
+    /// A sphere of `rings` rows of flat triangles, shaded as a round one.
+    pub fn ball(mut self, center: V3, radius: f32, rings: u32) -> Shape {
         let first = self.vertices.len() as u32;
-        for i in 0..=RINGS {
-            for j in 0..=2 * RINGS {
-                let (theta, phi) = (std::f32::consts::PI * i as f32 / RINGS as f32, std::f32::consts::PI * j as f32 / RINGS as f32);
+        for i in 0..=rings {
+            for j in 0..=2 * rings {
+                let (theta, phi) = (std::f32::consts::PI * i as f32 / rings as f32, std::f32::consts::PI * j as f32 / rings as f32);
                 let n = [theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()];
                 let p = add(center, scale(n, radius));
                 self.vertices.push([p[0], p[1], p[2], n[0], n[1], n[2]]);
             }
         }
-        for i in 0..RINGS {
-            for j in 0..2 * RINGS {
-                let a = first + i * (2 * RINGS + 1) + j;
-                let b = a + 2 * RINGS + 1;
+        for i in 0..rings {
+            for j in 0..2 * rings {
+                let a = first + i * (2 * rings + 1) + j;
+                let b = a + 2 * rings + 1;
                 self.indices.extend([a, a + 1, b, b, a + 1, b + 1]);
             }
         }
