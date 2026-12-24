@@ -7,7 +7,7 @@ struct PtFog {
                          // how fast it thins with height, per unit
     drift: vec4<f32>,    // how far the wind has carried it; w: the height it lies at, scene space
     rates: vec4<f32>,    // the new frame's share, and near a changing light; lamps tried; shafts
-    flags: u32, wisps: f32, spare_0: u32, spare_1: u32,   // wisps: how uneven it is, 0 to 1
+    flags: u32, wisps: f32, even: f32, spare_0: u32,   // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike
 }
 const PT_FOG_RESET: u32 = 1u;
 const PT_FOG_CELLS: vec3<u32> = vec3(160u, 88u, 64u);

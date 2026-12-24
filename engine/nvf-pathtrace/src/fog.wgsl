@@ -64,6 +64,8 @@ const PT_FOG_FAR: f32 = 1.0e6;
 // The most light one frame's point gives a cell [design]: a ray that happens on a small bright tube
 // must not flash.
 const PT_FOG_MOST: f32 = 12.0;
+// How far the sky's light in the air goes to grey [design]: dust is no blue haze.
+const PT_FOG_SKY_GREY: f32 = 0.7;
 // A shaft's border, as a share of its half width, over which it fades.
 const PT_SHAFT_SOFT: f32 = 0.25;
 
@@ -72,7 +74,7 @@ const PT_SHAFT_SOFT: f32 = 0.25;
 fn pt_fog_phase(cosine: f32) -> f32 {
     let g = pt_fog.air.z;
     let k = max(1.0 + g * g - 2.0 * g * cosine, 1e-4);
-    return (1.0 - g * g) / (4.0 * PT_PI * k * sqrt(k));
+    return mix((1.0 - g * g) / (k * sqrt(k)), 1.0, pt_fog.even) / (4.0 * PT_PI);
 }
 
 struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, shaft: bool, quick: bool }
@@ -198,7 +200,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         let hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
         var found = vec3(0.0);
         if hit.t < 0.0 {
-            found = pt_miss(dir);
+            let sky = pt_miss(dir);
+            found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY);
         } else {
             let s = pt_surface(hit, dir, 0.25 * hit.t);
             if !s.has_lamp {

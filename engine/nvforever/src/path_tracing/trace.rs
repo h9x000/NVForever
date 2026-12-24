@@ -12,6 +12,7 @@ use bevy::render::{
     RenderApp, RenderStartup,
 };
 use nvf_pathtrace::denoise::{Composite, Denoiser};
+use nvf_pathtrace::fog::Fogger;
 use nvf_pathtrace::trace::{Accumulator, Tracer};
 use nvf_pathtrace::SceneLayouts;
 
@@ -35,6 +36,7 @@ struct Slots {
     denoiser: OnceLock<Denoiser>,
     accumulator: OnceLock<Accumulator>,
     tracer: OnceLock<Tracer>,
+    fogger: OnceLock<Fogger>,
 }
 
 impl Kernels {
@@ -48,6 +50,10 @@ impl Kernels {
 
     pub(super) fn tracer(&self) -> Option<&Tracer> {
         self.0.tracer.get()
+    }
+
+    pub(super) fn fogger(&self) -> Option<&Fogger> {
+        self.0.fogger.get()
     }
 }
 
@@ -92,18 +98,23 @@ fn make(slots: &Slots, device: &wgpu::Device, cache: Option<&wgpu::PipelineCache
     };
     let _ = slots.denoiser.set(denoiser);
     let _ = slots.accumulator.set(accumulator);
+    // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
+    let layouts = SceneLayouts::new(device);
     let tracer = {
         let _gate = gate();
-        // Made like the scene's own, so its groups fit [observed: pt-check binds such groups].
-        let layouts = SceneLayouts::new(device);
         Tracer::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
     };
     let _ = slots.tracer.set(tracer);
+    let fogger = {
+        let _gate = gate();
+        Fogger::new(device, &layouts.scene, &layouts.arrays, LIBRARY, cache)?
+    };
+    let _ = slots.fogger.set(fogger);
     Ok(())
 }
 
 /// The traced light of the world camera's surfaces, and the reference's mean of it.
-fn record(
+pub(super) fn record(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures)>,
     frame: Option<Res<Frame>>,
     bindings: Option<Res<SceneBindings>>,

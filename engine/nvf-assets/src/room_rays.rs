@@ -13,12 +13,13 @@
 //! `Fallout - Meshes.bsa`, their vertices read 2026-11-24].
 
 use crate::data::GameData;
-use crate::nif_spawn::{clean_vertex_color, shaded_model, shape_alpha_mode, shape_props};
+use crate::nif_spawn::{clean_vertex_color, shaded_model, shape_alpha_mode, shape_props, Props};
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::AlphaMode;
 use fnv_nif::scene::{scene_objects, triangle_indices, Decoded, SceneObject, SHAPE_TYPES};
-use fnv_nif::NifFile;
+use fnv_nif::{NifFile, Struct};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Edges within this of one direction share it (cosine of 2 degrees) [design].
 const SAME_DIRECTION: f32 = 0.999_39;
@@ -444,15 +445,44 @@ fn read_rays(data: &GameData, path: &str) -> Option<Vec<RayShape>> {
         }
         let Ok(shape) = &dec.blocks[o.block] else { continue };
         let Some(d) = shape.block_ref("data").and_then(|r| dec.get(r)) else { continue };
-        // In the shape's own space, as its mesh (nif_spawn) is.
-        let verts: Vec<Vec3> = d.floats("vertices").map(|f| f.as_chunks::<3>().0.iter().map(|v| Vec3::from_array(*v)).collect()).unwrap_or_default();
-        let alphas = vertex_alphas(d.floats("vertex_colors"), props.vertex_alpha_part());
-        let tris = triangle_indices(d);
+        let (verts, tris, alphas) = cards(&props, d);
         let beam = ray_beam_why(&verts, &tris, alphas.as_deref());
         let shafts = beam.as_ref().map(|b| ray_shafts(&verts, &tris, b)).unwrap_or_default();
         out.push(RayShape { block: o.block as u32, name: o.name.clone(), beam, shafts });
     }
     Some(out)
+}
+
+/// The share of its brightness a painted beam is drawn with; 1 unless something else shows the light
+/// it stands for (nvforever's path tracer, whose air the lamps and the windows light) [design].
+static PAINTED_BEAMS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Set before the first model is read: a material keeps the share it was made with.
+pub fn set_painted_beams(share: f32) {
+    PAINTED_BEAMS.store(share.to_bits(), Ordering::Relaxed);
+}
+
+/// The share for this shape, where beams are dimmed and it is one: unlit, added to the frame, moved by
+/// no clip, and cards that fade along one direction from a bright end ([`RayBeam::is_long`]). Never
+/// told by a name [design].
+pub(crate) fn beam_share(props: &Props, data: &Struct) -> Option<f32> {
+    let share = f32::from_bits(PAINTED_BEAMS.load(Ordering::Relaxed));
+    (share != 1.0 && is_painted_beam(props, data)).then_some(share)
+}
+
+fn is_painted_beam(props: &Props, data: &Struct) -> bool {
+    let moved = props.billboard || props.scale_animated || props.skinned || props.animated_alpha || props.animated_emissive;
+    if moved || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
+        return false;
+    }
+    let (verts, tris, alphas) = cards(props, data);
+    ray_beam_why(&verts, &tris, alphas.as_deref()).is_ok_and(|b| b.is_long())
+}
+
+/// A shape's vertices, triangles and drawn alphas, in its own space, as its mesh (nif_spawn) is.
+fn cards(props: &Props, d: &Struct) -> (Vec<Vec3>, Vec<[u32; 3]>, Option<Vec<f32>>) {
+    let verts = d.floats("vertices").map(|f| f.as_chunks::<3>().0.iter().map(|v| Vec3::from_array(*v)).collect()).unwrap_or_default();
+    (verts, triangle_indices(d), vertex_alphas(d.floats("vertex_colors"), props.vertex_alpha_part()))
 }
 
 /// Fit the alpha actually used by the material, with the same cleanup as the drawn mesh.

@@ -25,6 +25,7 @@ mod structures;
 mod tables;
 mod view;
 
+use super::clouds::CloudTable;
 use super::lights::LightTable;
 use super::materials::MaterialTable;
 
@@ -110,10 +111,10 @@ fn prepare(
     stats: Option<ResMut<stats::Stats>>,
     origin: Res<SceneOrigin>,
     (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
-    (materials, lights): (Res<MaterialTable>, Res<LightTable>),
+    (materials, lights, clouds): (Res<MaterialTable>, Res<LightTable>, Res<CloudTable>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
-    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights };
+    let given = structures::Given { device: device.wgpu_device(), queue: &queue, origin: origin.0, meshes: &meshes, allocator: &allocator, materials: &materials, lights: &lights, clouds: &clouds };
     let made = nvf_pathtrace::scoped(given.device, "the traced scene", || {
         let bindings = scene.prepare(&mut shapes, &given);
         scene.write_jobs(given.device, given.queue);
