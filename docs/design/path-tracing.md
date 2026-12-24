@@ -208,9 +208,10 @@ path tracing at its start; no row of the settings page. A game control bound to 
   else the start fixed. The scene's structures are kept up meanwhile, so this is no measure of the raster
   lighting's speed.
 - **My changes** lays one's own numbers aside and takes them back.
-- The tabs: **Lights** (fake lights, lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill
-  light, bounces), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
-  Reconstruction, the reference, the light cache, the debug views).
+- The tabs: **Lights** (lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill light,
+  bounces, light through skin), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
+  Reconstruction, the reference, the light cache, the debug views), **Fakes** (what the game paints or
+  places to stand for light and shade, each from none to as the game has it).
 - **Shadow strength** below 1 lets that much of a source's light through what stands before it
   (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
   so: it is there to try.

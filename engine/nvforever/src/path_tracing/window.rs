@@ -38,7 +38,7 @@ const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_WINDOW";
 const WIDTH: f32 = 460.0;
 const TOP: f32 = 36.0;
 
-const TABS: [&str; 5] = ["Lights", "Shadows", "Air", "Picture", "Rays"];
+const TABS: [&str; 6] = ["Lights", "Shadows", "Air", "Picture", "Rays", "Fakes"];
 
 /// How a row shows its number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,11 +77,11 @@ fn rows(tab: usize) -> Vec<Row> {
     let to = Shown::Slider;
     match tab {
         0 => vec![
-            row("Lamps", "fake-lights", "Fake lights", 1.0, Shown::Choice(&FAKE_LIGHTS)),
-            row("", "stage-lamp", "Softened to", 0.3, to(1.0)),
-            row("", "lamp", "Lamps indoors", lights::LAMP_GAIN, to(8.0)),
+            row("Lamps", "lamp", "Lamps indoors", lights::LAMP_GAIN, to(8.0)),
             row("", "outdoor-lamp", "Lamps outdoors", lights::OUTDOOR_LAMP_GAIN, to(16.0)),
             row("", "lamp-white", "Take out lamp colour", lights::LAMP_WHITE, to(1.0)),
+            row("", "lamp-shine", "Bulbs and shades shine", 1.0, to(4.0)),
+            row("", "lamp-snap", "Light sits in the bulb", 1.0, Shown::Switch),
             row("Sun and sky", "sun", "Sun and moon", 1.0, to(4.0)),
             row("", "low-sun-gain", "Low sun", lights::LOW_SUN_GAIN, to(8.0)),
             row("", "sky", "Sky by day", lights::SKY_GAIN, to(12.0)),
@@ -95,6 +95,7 @@ fn rows(tab: usize) -> Vec<Row> {
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
+            row("People", "skin", "Light through skin", 1.0, to(2.0)),
         ],
         2 => vec![
             row("Volumetric light", "air", "All fog and dust", 1.0, to(6.0)),
@@ -102,7 +103,6 @@ fn rows(tab: usize) -> Vec<Row> {
             row("", "air-window", "Window shafts", fog::WINDOW, to(4.0 * fog::WINDOW)),
             row("", "air-room", "Room light in the air", fog::ROOM_LIGHT, to(4.0 * fog::ROOM_LIGHT)),
             row("", "air-sky", "Sky light in the air", fog::SKY_LIGHT, to(4.0 * fog::SKY_LIGHT)),
-            row("", "air-cards", "Painted beams", fog::PAINTED, to(1.0)),
             row("Dust", "dust", "Dust", 1.0, to(6.0)),
             row("", "dust-patches", "Patchiness", fog::DUST_PATCHES, to(1.0)),
             row("", "dust-storm", "In a dust storm", fog::DUST_STORM, to(4.0 * fog::DUST_STORM)),
@@ -117,13 +117,22 @@ fn rows(tab: usize) -> Vec<Row> {
             });
             made.collect()
         }
-        _ => vec![
+        4 => vec![
             row("Denoiser", "reconstruct", "Ray Reconstruction", 1.0, Shown::Switch),
             row("", "reference", "Reference (stand still)", 0.0, Shown::Switch),
             row("Cost and quality", "cache", "Light cache", 1.0, Shown::Switch),
             row("", "glow-list", "Aim at glowing things", 1.0, Shown::Switch),
             row("", "candidates", "Lamps tried a point", frame::CANDIDATES as f32, Shown::Of(&CANDIDATES)),
             row("Look inside", "view", "Show", 0.0, Shown::Choice(&VIEWS)),
+        ],
+        // What the game paints or places to stand for light: 0 without it, 1 as the game has it.
+        _ => vec![
+            row("Lights without a lamp", "fake-lights", "Fake lights", 1.0, Shown::Choice(&FAKE_LIGHTS)),
+            row("", "stage-lamp", "Softened to", 0.3, to(1.0)),
+            row("Painted light", "air-cards", "Window beams", fog::PAINTED, to(1.0)),
+            row("", "air-halos", "Halos and glow sheets", 0.0, to(1.0)),
+            row("Painted shade", "shade-cards", "Shadow cards", 0.0, to(1.0)),
+            row("", "baked-shade", "Shade in the surfaces", 0.4, to(1.0)),
         ],
     }
 }

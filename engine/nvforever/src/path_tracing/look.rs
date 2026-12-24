@@ -50,7 +50,9 @@ fn own() -> TonePreset {
         curve: PresetCurve::AgX,
         exposure: 0.0,
         exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.2) },
-        post_saturation: 1.0,
+        // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: 1.03 already
+        // sinks a dark corner to black.
+        post_saturation: 1.1,
         // Above 1 opens the shadows: no part of the picture is to sink to black.
         shadows: SectionGrading { gamma: 1.2, ..Default::default() },
         bloom: BloomPreset { intensity: 1.4, halation: 0.15, ..Default::default() },
