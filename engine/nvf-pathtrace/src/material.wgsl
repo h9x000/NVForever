@@ -5,6 +5,9 @@
 // The first words of pt_extra: [0] the image space's emissive scale (nif_material.wesl
 // `view_emissive_scale`), f32 bits. A row's `extra` is 0 where it has none.
 const PT_EXTRA_EMISSIVE: u32 = 0u;
+// [1] how many times brighter a glowing surface is to a ray than in the picture (f32 bits; 0: as
+// bright), which cannot show more than white (nvforever path_tracing/materials.rs `GLOW`).
+const PT_EXTRA_GLOW: u32 = 1u;
 
 // Material flags of this part, above contract.wgsl's.
 const PT_FLAG_EMISSIVE_PLAIN: u32 = 256u;  // the emissive scale does not touch it
@@ -262,6 +265,26 @@ fn pt_m_ground(m: PtMaterial, uv: vec2<f32>, footprint: f32, colour: vec4<f32>, 
     return out;
 }
 
+// The gloss of a surface with nothing but a specular mask [design]. The raster holds such surfaces at
+// nearly matt, as it has no light from the surroundings to show in them; traced, a table or a worn
+// floor mirrors the window behind it at a low angle. `roughness`, `reflectance` in; the same out.
+// As surface_pt.wesl `nvf_pt_gloss`. Material sets of their own (F0 0.04 and up) and metals are left as they are.
+fn pt_m_gloss(roughness: f32, reflectance: f32, metallic: f32) -> vec2<f32> {
+    let m = smoothstep(0.02, 0.32, reflectance) * f32(metallic < 0.01 && reflectance < 0.45);
+    return vec2(mix(roughness, min(roughness, 0.38), 0.75 * m), mix(reflectance, 0.5, m));
+}
+
+// A glowing surface as a ray sees it: `gain` times as bright, and of a purer colour, as a neon tube
+// shows nearly white but lights a wall in its gas's colour [design].
+fn pt_m_glowing(emission: vec3<f32>, gain: f32) -> vec3<f32> {
+    if !(gain > 0.0) {
+        return emission;
+    }
+    let most = max(emission.r, max(emission.g, emission.b));
+    let pure = emission / max(most, 1e-6);
+    return emission * pure * pure * gain;
+}
+
 // ---- The library ----
 
 // The surface at `hit`, seen along `dir` by a cone `cone_width` units wide there.
@@ -392,17 +415,21 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
     if (m.flags & PT_FLAG_EMISSIVE_PLAIN) == 0u && pt_m_extra(PT_EXTRA_EMISSIVE) > 0.0 {
         scale = pt_m_extra(PT_EXTRA_EMISSIVE);
     }
+    let glow = pt_m_extra(PT_EXTRA_GLOW);
     s.emissive = m.emissive * scale * select(s.base, vec3<f32>(1.0), (m.flags & PT_FLAG_EMISSIVE_ALONE) != 0u);
     if s.unlit {
         if all(m.emissive <= vec3<f32>(0.0)) {
             s.emissive = s.base;
         }
+        s.emissive = pt_m_glowing(s.emissive, glow);
         s.ns = select(n, -n, dot(n, s.ng) < 0.0);
         return s;
     }
     if m.glow_tex != PT_NONE && any(m.emissive > vec3<f32>(0.0)) {
         s.emissive *= pt_m_texel(m.glow_tex, m.sampler_at, pt_m_slot_uv(m, 2u, uv, uv0, uv1), footprint).rgb;
     }
+
+    s.emissive = pt_m_glowing(s.emissive, glow);
 
     // The normal map, and in its alpha the unauthored surfaces' specular mask.
     s.ns = n;
@@ -454,6 +481,9 @@ fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface {
         }
         s.roughness = min(s.roughness, 0.98);
         s.reflectance = min(s.reflectance, 0.38);
+        let gloss = pt_m_gloss(s.roughness, s.reflectance, s.metallic);
+        s.roughness = gloss.x;
+        s.reflectance = gloss.y;
     }
     return s;
 }

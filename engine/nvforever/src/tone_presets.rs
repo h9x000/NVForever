@@ -1536,6 +1536,13 @@ impl TonePreset {
         &Self::builtins_static()[0]
     }
 
+    /// What Default is while path tracing acts (path_tracing/look.rs), built once. The game's
+    /// grading was made for its flat light; traced light has a wide range and colours of its own.
+    fn traced_static() -> &'static Self {
+        static TRACED: std::sync::LazyLock<TonePreset> = std::sync::LazyLock::new(crate::path_tracing::look::look);
+        &TRACED
+    }
+
     /// Whether `name` belongs to a built-in preset (case-insensitive).
     pub fn is_builtin_name(name: &str) -> bool {
         BUILTIN_NAMES.iter().any(|b| b.eq_ignore_ascii_case(name))
@@ -2011,10 +2018,12 @@ impl TonePresets {
     /// [`Self::effective_preset`], borrowed.
     pub fn effective_preset_ref(&self) -> &TonePreset {
         if self.bypassed {
-            TonePreset::default_static()
-        } else {
-            self.active_preset_ref()
+            return TonePreset::default_static();
         }
+        if self.draft.is_none() && crate::path_tracing::on() && std::ptr::eq(self.base_preset_ref(), TonePreset::default_static()) {
+            return TonePreset::traced_static();
+        }
+        self.active_preset_ref()
     }
 
     /// The preset applied to rendering this frame: `Default` while [`Self::bypassed`] is true,

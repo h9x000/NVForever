@@ -37,7 +37,7 @@ pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 32;
 pub const LAMP_WORDS: usize = 16;
-pub const FRAME_WORDS: usize = 80;
+pub const FRAME_WORDS: usize = 84;
 
 /// `PtInfo`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -195,6 +195,9 @@ impl Lamp {
         [px, py, pz, self.range.to_bits(), lx, ly, lz, self.radius.to_bits(), dx, dy, dz, self.cos_outer.to_bits(), self.cos_inner.to_bits(), self.flags, self.id, 0]
     }
 }
+
+/// `Lamp::flags`: its light falls off by the distance's square (light.wgsl `pt_lamp_natural`).
+pub const LAMP_NATURAL: u32 = 1;
 
 /// Little-endian bytes of words, as every buffer here is written.
 pub fn bytes(words: &[u32]) -> Vec<u8> {

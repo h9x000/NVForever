@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 pub(crate) mod denoise;
 pub(crate) mod frame;
 pub(crate) mod lights;
+pub(crate) mod look;
 pub(crate) mod materials;
 pub(crate) mod rr;
 pub(crate) mod scene;

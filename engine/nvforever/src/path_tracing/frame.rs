@@ -31,6 +31,10 @@ const VIEW_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_VIEW";
 const BOUNCES: u32 = 3;
 const CANDIDATES: u32 = 16;
 const CLAMP_INDIRECT: f32 = 8.0;
+
+/// How much more light a surface sends on than its texture's colour says [design]: the game's textures
+/// have their shade painted in, so they are darker than the wood and plaster they show.
+const BOUNCE_GAIN: f32 = 1.7;
 /// The reference's: every lamp of any cell.
 const REFERENCE_BOUNCES: u32 = 8;
 const REFERENCE_CANDIDATES: u32 = 4096;
@@ -232,6 +236,7 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2) -> trace::Frame {
         pixel_cone: now.pixel_cone(size.y),
         accumulated: 0,
         view: 0,
+        bounce_gain: super::settings::tuned("bounce", BOUNCE_GAIN),
     }
 }
 

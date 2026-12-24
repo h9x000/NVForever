@@ -358,7 +358,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         v.position = s.position;
         v.lift = pt_lift(s.position, width);
         v.skip = 0u;
-        v.diffuse_color = s.base * (1.0 - s.metallic);
+        v.diffuse_color = min(s.base * select(1.0, pt_frame.bounce_gain, pt_frame.bounce_gain > 0.0), max(s.base, vec3(0.9))) * (1.0 - s.metallic);
         v.bsdf = pt_bsdf(s.ns, s.ng, -next.dir, s.base, s.metallic, rough, s.reflectance, s.transmission);
         let last = bounce + 1u == pt_frame.bounces;
         chance = pt_specular_chance(v);

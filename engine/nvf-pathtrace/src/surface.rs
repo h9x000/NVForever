@@ -10,6 +10,8 @@ pub const LIGHT: &str = include_str!("light.wgsl");
 pub const EXTRA_HEADER: usize = 4;
 /// Of them, the image space's emissive scale (f32 bits).
 pub const EXTRA_EMISSIVE: usize = 0;
+/// And how many times brighter a glowing surface is to a ray than in the picture (f32 bits, 0: 1).
+pub const EXTRA_GLOW: usize = 1;
 
 /// `PtMaterial::flags` above layout.rs's.
 pub const FLAG_EMISSIVE_PLAIN: u32 = 256;
@@ -32,6 +34,13 @@ pub fn lamp_falloff(distance_square: f32, range: f32) -> f32 {
     let u = distance_square / (range * range).max(1e-6);
     let w = (1.0 - u * u).clamp(0.0, 1.0);
     (w * w) * (0.22 / (u + 0.09))
+}
+
+/// light.wgsl `pt_lamp_natural`, of a lamp with layout.rs `LAMP_NATURAL`.
+pub fn lamp_natural(distance_square: f32, range: f32) -> f32 {
+    let u = distance_square / (range * range).max(1e-6);
+    let w = (1.0 - u * u).clamp(0.0, 1.0);
+    (w * w) * (0.1222 / (u + 0.01))
 }
 
 /// light.wgsl `pt_lamp_cone`, `cosine` that of the angle off the cone's axis.
@@ -91,6 +100,7 @@ mod tests {
             seen |= value;
         }
         assert_eq!(constant(MATERIAL, "PT_EXTRA_EMISSIVE") as usize, EXTRA_EMISSIVE);
+        assert_eq!(constant(MATERIAL, "PT_EXTRA_GLOW") as usize, EXTRA_GLOW);
         assert_ne!(INFO_SUN_UNSHADOWED, layout::INFO_SKY);
     }
 

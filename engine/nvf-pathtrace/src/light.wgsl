@@ -11,6 +11,15 @@ fn pt_lamp_falloff(distance_square: f32, range: f32) -> f32 {
     return (w * w) * (0.22 / (u + 0.09));
 }
 
+// The falloff of a real lamp: by the distance's square, but for the last tenth of the range's way to it,
+// and with the same cut at the range. It crosses the raster's at 0.3 of the range [design]: brighter
+// pools under the lamps, darker corners.
+fn pt_lamp_natural(distance_square: f32, range: f32) -> f32 {
+    let u = distance_square / max(range * range, 1e-6);
+    let w = saturate(1.0 - u * u);
+    return (w * w) * (0.1222 / (u + 0.01));
+}
+
 // A spot light's cone (bevy_pbr pbr_lighting.wesl `spot_light`): linear in the cosine between the two
 // angles, squared. `to_lamp` is a unit vector.
 fn pt_lamp_cone(lamp: PtLamp, to_lamp: vec3<f32>) -> f32 {
@@ -29,7 +38,8 @@ fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> {
     if d2 >= lamp.range * lamp.range {
         return vec3<f32>(0.0);
     }
-    return lamp.light * pt_lamp_falloff(d2, lamp.range) * pt_lamp_cone(lamp, to * inverseSqrt(max(d2, 1e-6)));
+    let falloff = select(pt_lamp_falloff(d2, lamp.range), pt_lamp_natural(d2, lamp.range), (lamp.flags & PT_LAMP_NATURAL) != 0u);
+    return lamp.light * falloff * pt_lamp_cone(lamp, to * inverseSqrt(max(d2, 1e-6)));
 }
 
 // The interiors' ambient toward `dir`: the raster's indoor cube is ambient x (0.68 + 0.38 t), t the

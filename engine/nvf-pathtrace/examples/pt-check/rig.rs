@@ -249,6 +249,7 @@ impl Run<'_> {
             pixel_cone: 2.0 * (0.5 * camera.fov).tan() / self.size[1] as f32,
             accumulated: self.accumulated,
             view: 0,
+            bounce_gain: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));

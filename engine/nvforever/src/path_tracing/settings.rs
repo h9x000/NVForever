@@ -33,6 +33,20 @@ pub(crate) fn aid_asks() -> bool {
     crate::dev_aids::var(AID).is_some_and(|v| v.trim() == "1")
 }
 
+/// The developer aid: `name=number` pairs (`glow=3,sky=2`) in place of the tracer's own [design] numbers.
+pub(crate) const TUNE_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_TUNE";
+
+/// The number `name`, `own` unless the aid gives another.
+pub(super) fn tuned(name: &str, own: f32) -> f32 {
+    static GIVEN: OnceLock<Vec<(String, f32)>> = OnceLock::new();
+    let given = GIVEN.get_or_init(|| crate::dev_aids::var(TUNE_AID).map_or_else(Vec::new, |text| pairs(&text)));
+    given.iter().find(|(n, _)| n == name).map_or(own, |(_, v)| *v)
+}
+
+fn pairs(text: &str) -> Vec<(String, f32)> {
+    text.split(',').filter_map(|p| p.split_once('=')).filter_map(|(n, v)| Some((n.trim().to_string(), v.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v >= 0.0)?))).collect()
+}
+
 /// The run's choice by the row: the command line's value (`g`), then the INI's stored one, by the
 /// settings' own precedence (`rt_settings::decide`). `given`: the switches a `--play` run was given
 /// (`None`: no settings page, the INI is not read).

@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{self, FLAG_HAS_LAMP, MATERIAL_WORDS, NONE};
-use nvf_pathtrace::surface::{EXTRA_EMISSIVE, EXTRA_HEADER};
+use nvf_pathtrace::surface::{EXTRA_EMISSIVE, EXTRA_GLOW, EXTRA_HEADER};
 use slots::Slots;
 use std::collections::{HashMap, HashSet};
 use translate::{Draft, Place, Traced};
@@ -37,6 +37,11 @@ pub(crate) struct TablesReady;
 /// Rows, and words of `pt_extra`, the buffers start with; they double.
 const FIRST_ROWS: usize = 4096;
 const FIRST_EXTRA: usize = 16384;
+
+/// How many times brighter a window, a neon tube or a lamp's glass is to a ray than in the picture
+/// [design]: the picture holds them at about white, next to which the light they cast is that of a
+/// sheet of paper.
+const GLOW: f32 = 16.0;
 
 /// A row in use.
 struct Held {
@@ -75,6 +80,7 @@ impl Default for MaterialTable {
         let grey = Held { row: layout::Material::default(), slots: Vec::new(), extra: None };
         let mut extra = vec![0; EXTRA_HEADER];
         extra[EXTRA_EMISSIVE] = 1f32.to_bits();
+        extra[EXTRA_GLOW] = super::settings::tuned("glow", GLOW).to_bits();
         MaterialTable {
             rows: vec![Some(grey)],
             of: HashMap::new(),

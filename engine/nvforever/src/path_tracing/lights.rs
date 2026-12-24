@@ -39,6 +39,25 @@ pub(crate) const MOST_LAMPS: usize = 512;
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
 
+/// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
+/// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
+const SKY_GAIN: f32 = 2.5;
+
+/// And at night, where the lamps and the neon are to be seen by their own light [design].
+const NIGHT_SKY_GAIN: f32 = 0.7;
+
+/// How many times brighter a placed lamp is than the raster's [design]: its light has to come from its
+/// pool and off the walls, where the raster's reaches everywhere.
+const LAMP_GAIN: f32 = 1.5;
+
+/// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
+/// surface takes up; over two bounces they would dye a room.
+const LAMP_WHITE: f32 = 0.3;
+
+/// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
+/// paths bring themselves; what is left is for the sources a room lacks.
+const AMBIENT_SHARE: f32 = 0.35;
+
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
 
@@ -134,6 +153,8 @@ impl Lights<'_, '_> {
         let (world, camera) = (RenderLayers::layer(0), layers.cloned().unwrap_or_default());
         let shines = |shown: &InheritedVisibility, layers: Option<&RenderLayers>| shown.get() && layers.unwrap_or(&world).intersects(&camera);
 
+        let lamp_gain = super::settings::tuned("lamp", LAMP_GAIN);
+        let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
             if !shines(shown, layers) {
@@ -144,7 +165,10 @@ impl Lights<'_, '_> {
                 (None, Some(s)) => (s.color, s.intensity, s.range),
                 (None, None) => continue,
             };
+            let gain = if flashlight { 1.0 } else { lamp_gain };
             let light = lamp_light(color.to_linear(), intensity, exposure);
+            // As bright, less coloured.
+            let light = light.map(|v| (v + (luma(light) - v) * lamp_white) * gain);
             let position = at.translation();
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
@@ -158,7 +182,7 @@ impl Lights<'_, '_> {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
                 None => (Vec3::NEG_Y, 1.0, POINT),
             };
-            lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags: 0, id: entity.index_u32() });
+            lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags: layout::LAMP_NATURAL, id: entity.index_u32() });
         }
 
         let mut info = Info::default();
@@ -181,14 +205,16 @@ impl Lights<'_, '_> {
             if interior {
                 let daylight = self.emittance.as_ref().map_or(0.0, |e| e.weather_daylight_luma);
                 if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
-                    info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset)).max(Vec3::ZERO).to_array();
+                    info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
                 }
                 if crate::sky::interior_sun_unshadowed(sky) {
                     info.flags |= INFO_SUN_UNSHADOWED;
                 }
             } else {
                 info.flags |= INFO_SKY;
-                info.sky_scale = SKY_SHARE * preset;
+                let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
+                let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
+                info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
             }
         }
         let shining = lamps.len();
