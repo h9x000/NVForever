@@ -67,6 +67,9 @@ const PT_FOG_MOST: f32 = 12.0;
 // Nor nearer than this [design]: many lamps hang in the air with no fixture, and a hot core would show it.
 const PT_FOG_NEAR: f32 = 48.0;
 const PT_FOG_GLOW_NEAR: f32 = 16.0;
+// A light with no fixture is no brighter in the air than this share of its range away [design, by eye]:
+// it fills the room and draws no ball.
+const PT_FOG_FILL_NEAR: f32 = 0.4;
 // Points of glowing surfaces tried for a cell.
 const PT_FOG_GLOWS: u32 = 4u;
 // How far the sky's light in the air goes to grey [design]: dust is no blue haze.
@@ -90,7 +93,8 @@ fn pt_fog_lamp(lamp: PtLamp, p: vec3<f32>, view: vec3<f32>, half_width: f32) -> 
     var out: PtAirLight;
     let to = lamp.position - p;
     let d = max(length(to), 1e-3);
-    let held = max(d, max(half_width, PT_FOG_NEAR));
+    let bare = (lamp.flags & PT_LAMP_FILL) != 0u;
+    let held = max(d, max(half_width, select(PT_FOG_NEAR, max(PT_FOG_NEAR, PT_FOG_FILL_NEAR * lamp.range), bare)));
     if held >= lamp.range {
         return out;
     }
@@ -241,8 +245,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
     return out;
 }
 
-// The points a cell takes in the first frames after a reset. Cells that only come into view take one:
-// moving grass uncovers so many that the air took 1.3 ms, not 0.8 [observed: Goodsprings, 1080p].
+// The points a cell takes in the first frames after a reset. Cells that only come into view take one, so
+// that a turn of the camera costs no more than standing still [design].
 const PT_FOG_NEW_POINTS: u32 = 4u;
 // Each cell asks for the room's light every so many frames, its neighbours in other ones.
 const PT_FOG_ROOM_EVERY: f32 = 2.0;

@@ -45,6 +45,11 @@ fn pt_mirror_own(brightness: f32, next: f32) -> f32 {
     return saturate((brightness - next) / max(0.25 * brightness, 1e-9));
 }
 
+// A light that has no lamp (lamp_source.rs) is not mirrored.
+fn pt_mirror_shine(lamp: PtLamp) -> f32 {
+    return select(1.0, 0.0, (lamp.flags & PT_LAMP_FILL) != 0u);
+}
+
 // Lamps and sun on a surface. The strongest lamps are held against the scene; the others are as open as
 // those are in the mean. `fill`: the lamps' light there, whatever it faces and unshadowed.
 struct PtMirrorDirect { diffuse: vec3<f32>, specular: vec3<f32>, fill: vec3<f32> }
@@ -66,7 +71,7 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtM
         out.fill += light;
         let dir = to * inverseSqrt(max(d2, 1e-4));
         let diffuse = light * pt_diffuse(b, dir);
-        let specular = light * pt_specular(b, dir).value;
+        let specular = light * (pt_specular(b, dir).value * pt_mirror_shine(lamp));
         let sum = pt_luminance(diffuse * color + specular);
         if !(sum > 0.0) {
             continue;
@@ -102,7 +107,7 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32) -> PtM
         let dir = to / reach;
         let light = pt_lamp_light(lamp, p) * own;
         let diffuse = light * pt_diffuse(b, dir);
-        let specular = light * pt_specular(b, dir).value;
+        let specular = light * (pt_specular(b, dir).value * pt_mirror_shine(lamp));
         all_diffuse -= diffuse;
         all_specular -= specular;
         asked += bright[j] * own;
