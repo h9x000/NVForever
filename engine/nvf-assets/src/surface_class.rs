@@ -113,8 +113,17 @@ impl Class {
     }
 
     /// Whether the mean brightness of the colour picture is needed ([`Shape::luminance`]).
-    pub fn lifts(self) -> bool {
-        self.row().luminance > 0.0
+    pub fn measured(self) -> bool {
+        self.row().luminance > 0.0 || self.pales()
+    }
+
+    /// Whether the highlight weakens over a picture painted darker than the thing is ([`PALEST`]).
+    /// Not where dark and glossy is the thing itself (varnish, glaze, gun metal, rubber, people).
+    fn pales(self) -> bool {
+        matches!(
+            self,
+            Class::Plain | Class::Mineral | Class::Wood | Class::Metal | Class::RustyMetal | Class::PaintedMetal | Class::Plastic | Class::Leather | Class::Cloth | Class::Paper | Class::Organic
+        )
     }
 }
 
@@ -169,6 +178,11 @@ pub const LOOK_ENV_MASK: u32 = 1;
 
 /// The most a metal's colour is lifted.
 const MOST_GAIN: f32 = 12.0;
+/// The mean from which a colour picture stands for the thing's own brightness, and the least share of
+/// the highlight below it [design]. The game's pictures are three to five times darker than paint,
+/// vinyl or plaster is, and its light makes up for that in the diffuse part. A highlight has no
+/// colour, so at its real strength it would drown them in the lamps' own: red seats turned tan.
+const PALEST: (f32, f32) = (0.12, 0.3);
 /// The mask's spread is packed as its inverse over this.
 const MOST_INVERSE: f32 = 100.0;
 
@@ -193,7 +207,7 @@ impl Shape {
     /// shape's own. `stats`: the texture's texels, asked only of a metal.
     pub fn wear(&mut self, path: &str, stats: impl FnOnce() -> Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
-        self.luminance = if self.class.lifts() { stats().map_or(1.0, |s| s.luminance) } else { 1.0 };
+        self.luminance = if self.class.measured() { stats().map_or(1.0, |s| s.luminance) } else { 1.0 };
     }
 
     /// The look the shaders read: matte, smooth, reflectance | metal low, high, edge | the mask's
@@ -223,6 +237,7 @@ impl Shape {
         }
         let (matte, smooth) = (matte.clamp(0.04, 0.98), smooth.clamp(0.04, 0.98));
         let gain = if luminance > 0.0 { (luminance / self.luminance.max(1e-3)).clamp(1.0, MOST_GAIN) } else { 1.0 };
+        let f0 = if self.class.pales() { f0 * (self.luminance / PALEST.0).clamp(PALEST.1, 1.0) } else { f0 };
         let Mask { mean, spread } = self.mask;
         let weight = smoothstep(0.008, 0.03, spread);
         let head = self.class as u32 as f32 / 255.0;
@@ -434,6 +449,28 @@ mod tests {
 
     fn shape(class: Class, mask: Mask) -> Shape {
         Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07 }
+    }
+
+    #[test]
+    fn no_class_washes_a_colour_out() {
+        // Red vinyl as the game paints it, seen straight on in white light; the metal's lift, the
+        // highlight and the metal's own colour as the shaders put them together.
+        let red = [0.089f32, 0.034, 0.034];
+        let mean = 0.2126 * red[0] + 0.7152 * red[1] + 0.0722 * red[2];
+        let saturation = |c: [f32; 3]| (c[0] - c[1]) / c[0];
+        for class in Class::ALL.into_iter().filter(|c| c.pales()) {
+            let look = Shape { luminance: mean, ..shape(class, Mask { mean: 0.3, spread: 0.1 }) }.look();
+            for mask in [0.0, 0.3, 0.6] {
+                let [_, reflectance, metal, gain] = read_look(look, mask);
+                let lift = 1.0 + (gain.min(1.0 / red[0]).max(1.0) - 1.0) * metal;
+                let f0 = 0.16 * reflectance * reflectance * (1.0 - metal);
+                let seen = red.map(|c| c * lift + f0);
+                assert!(seen[1] == seen[2] && saturation(seen) > 0.8 * saturation(red), "{class:?} at {mask}: {seen:?}");
+            }
+            // A picture as bright as the thing keeps the whole highlight.
+            let bright = read_look(Shape { luminance: 0.3, ..shape(class, Mask { mean: 0.3, spread: 0.1 }) }.look(), 0.3);
+            assert!((0.16 * bright[1] * bright[1] - class.row().f0).abs() < 1e-3, "{class:?}");
+        }
     }
 
     #[test]
