@@ -21,6 +21,8 @@ pub(crate) fn look() -> TonePreset {
 
 fn own() -> TonePreset {
     TonePreset {
+        // Its own: a file may not take the name Default.
+        name: "Path tracing".into(),
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
         exposure: 0.0,
