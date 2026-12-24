@@ -32,6 +32,7 @@ pub(crate) mod frame;
 pub(crate) mod lights;
 pub(crate) mod look;
 pub(crate) mod materials;
+pub(crate) mod mirror;
 pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
@@ -143,6 +144,7 @@ impl Plugin for PathTracingPlugin {
         frame::build(app);
         trace::build(app);
         denoise::build(app);
+        mirror::build(app);
         rr::build(app);
     }
 }

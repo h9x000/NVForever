@@ -50,6 +50,7 @@ pub use pbr_field::ground::{ground_pack_requested, seed_ground_pack, GroundPack,
 pub use texture::{TextureCache, TextureWarmer, ALPHA_HEIGHT_DEPTH};
 
 pub mod nif_surface_blend;
+pub mod traced_mirror;
 
 #[cfg(test)]
 mod visual_bones_tests;

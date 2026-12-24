@@ -1593,6 +1593,10 @@ impl MaterialExtension for NifSurface {
         }
         // Last: it reads the depth write and alpha to coverage set above.
         blended_discard(descriptor, key.mesh_key);
+        // Path tracing: glass lit and mirrored by traced rays.
+        if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) {
+            crate::traced_mirror::opt_in(descriptor);
+        }
         Ok(())
     }
 }
@@ -2834,7 +2838,12 @@ mod tests {
         let apply = shader.find("@if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);").expect("apply_shade_light call");
         let light = shader.find("out.color = apply_pbr_lighting(pbr_input);").expect("single lighting call");
         assert!(apply < light, "shade-light override must be populated before apply_pbr_lighting");
-        assert_eq!(shader.matches("apply_pbr_lighting(").count(), 1, "nif_material.wesl must call apply_pbr_lighting once");
+        // Glass in a path traced run (NVF_TRACED_MIRROR) has the call's other form: the same one call,
+        // where the traced light does not take its place.
+        let traced = "} else {\n            out.color = apply_pbr_lighting(pbr_input);\n        }\n";
+        assert_eq!(shader.matches(traced).count(), 1);
+        assert!(shader.contains("@if(!NVF_TRACED_MIRROR) out.color = apply_pbr_lighting(pbr_input);"));
+        assert_eq!(shader.replace(traced, "").matches("apply_pbr_lighting(").count(), 1, "nif_material.wesl must call apply_pbr_lighting once");
         assert!(!shader.contains("with_shade_light"));
 
         // Vendored bevy_pbr reads the override strictly under `@if(SHADE_LIGHT)` inside the

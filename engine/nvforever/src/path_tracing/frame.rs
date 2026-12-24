@@ -80,6 +80,10 @@ pub(crate) struct Signals {
 #[derive(Resource, Default)]
 struct Eye(Option<(Entity, UpscaleCamera)>);
 
+/// Where [`Frame`] is made or taken away.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct FramePrepared;
+
 /// The developer aids, read once.
 #[derive(Resource, Default)]
 struct Aids {
@@ -176,7 +180,7 @@ pub(super) fn build(app: &mut App) {
         .init_resource::<Work>()
         .insert_resource(Aids::read())
         .add_systems(ExtractSchedule, extract)
-        .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups));
+        .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups).in_set(FramePrepared));
 }
 
 /// The world camera, by the filter every world system finds it by: never the Pip-Boy's, a menu's, a

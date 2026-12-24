@@ -108,6 +108,9 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_glowing, nvf_pt_surface};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL)) import nvf_assets::surface_pt::nvf_pt_metal_base;
+// Path tracing: what is seen through is lit and mirrored by traced rays (nvf_assets traced_mirror.rs;
+// nvf-pathtrace mirror.wgsl).
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass};
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -1687,7 +1690,15 @@ fn nif_fragment(
             }
             pbr_input = wet_ground(pbr_input, sky_weight, relief, colour_depth);
         }
-        out.color = apply_pbr_lighting(pbr_input);
+        @if(!NVF_TRACED_MIRROR) out.color = apply_pbr_lighting(pbr_input);
+        // Path tracing [design]: `pt_mirror_glass` below gives the colour, in a view with the traced
+        // scene; a shape that adds its light keeps this lighting.
+        @if(NVF_TRACED_MIRROR) let nvf_mirrors = pt_mirror_on() && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        @if(NVF_TRACED_MIRROR) if nvf_mirrors {
+            out.color = pbr_input.material.base_color;
+        } else {
+            out.color = apply_pbr_lighting(pbr_input);
+        }
         // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
         // surface_buffer.wesl): the normal and perceptual roughness the call above lit with, mark
         // 0, W 0; solid (skin, eyes and hair too). Unlit shapes: no data; never the first-person
@@ -1821,7 +1832,9 @@ fn nif_fragment(
         // the room it mirrors, which the tracer finds. In its place the surface reflects as much
         // head on as the weight above gave the cube (0.18, 0.08 without a mask; window glass a
         // reflectance of 1, F0 0.16) and is smoother by the same mask; Fresnel is the tracer's.
-        @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
+        // Glass that mirrors by traced rays (NVF_TRACED_MIRROR) takes the same.
+        @if(NVF_PT || NVF_TRACED_MIRROR) {
+        @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
             var nvf_pt_mask = 1.0;
             @if(VERTEX_UVS_A) if surface.env.y > 0.5 && surface.env.y < 1.5 {
                 nvf_pt_mask = env_mask_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
@@ -1839,6 +1852,14 @@ fn nif_fragment(
             pbr_input.material.reflectance = min(sqrt(nvf_pt_r * nvf_pt_r + nvf_pt_f0 / 0.16), vec3(1.0));
             let nvf_pt_rough = pbr_input.material.perceptual_roughness;
             pbr_input.material.perceptual_roughness = mix(nvf_pt_rough, min(nvf_pt_rough, select(0.35, 0.08, nvf_pt_window)), nvf_pt_env);
+        }
+        }
+        // Path tracing [design]: glass, in place of all the light above.
+        @if(NVF_TRACED_MIRROR) if nvf_mirrors {
+            let nvf_mirror_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+            var nvf_mirror_glow = pbr_input.material.emissive.rgb * mix(1.0, view.exposure, pbr_input.material.emissive.a);
+            @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) nvf_mirror_glow += hot_e;
+            out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)), nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED);
         }
         // NVForever path tracing surfaces: all four targets, in place of the two writers above; the
         // arms and weapon too. The holes' edge band is a colour of its own in the picture (below),

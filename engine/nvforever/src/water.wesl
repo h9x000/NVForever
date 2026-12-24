@@ -18,6 +18,8 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
+// Path tracing: the water lit and mirrored by traced rays (nvf-pathtrace mirror.wgsl).
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_lit, pt_mirror_seen, pt_mirror_water_roughness};
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
 @if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
@@ -272,6 +274,9 @@ fn shot_rings(g: vec2<f32>, surface_z: f32, t: f32, instance_index: u32) -> vec3
 // Distance along the wavy reflected ray at which the reflection texture is sampled: the
 // texture has no depth, so the wave offset is that of a point this far away [tuned by eye].
 const REFLECTION_SAMPLE_DISTANCE: f32 = 500.0;
+
+// Water's reflectance as Bevy counts it: 0.16 of its square is 0.02 head on [documented: index 1.33].
+@if(NVF_TRACED_MIRROR) const WATER_REFLECTANCE: f32 = 0.354;
 
 // Refraction: the scene behind the surface is sampled this far (in screen UV per unit of
 // view-space normal tilt) from the pixel, growing to that over this much water
@@ -831,7 +836,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.N = vec3(0.0, 1.0, 0.0);
     pbr.V = V;
     pbr.is_orthographic = view.clip_from_view[3].w == 1.0;
-    let diffuse = pbr_functions::apply_pbr_lighting(pbr).rgb;
+    @if(!NVF_TRACED_MIRROR) let diffuse = pbr_functions::apply_pbr_lighting(pbr).rgb;
+    // Path tracing [design]: lamps and sun with their shadows, and the highlights of both on the waves.
+    @if(NVF_TRACED_MIRROR) let nvf_mirrors = pt_mirror_on();
+    @if(NVF_TRACED_MIRROR) var diffuse = vec3(0.0);
+    @if(NVF_TRACED_MIRROR) var nvf_glints = vec3(0.0);
+    @if(NVF_TRACED_MIRROR) if nvf_mirrors {
+        // Discarded lanes send no rays.
+        if !hidden {
+            let light = pt_mirror_lit(pos, select(pbr.N, N, above), pbr.N, select(pbr.N, V, above), pbr.material.base_color.rgb, pt_mirror_water_roughness(water.surface.z, variance), WATER_REFLECTANCE, dist);
+            diffuse = light.diffuse * pbr.material.base_color.rgb;
+            nvf_glints = select(vec3(0.0), light.specular, above);
+        }
+    } else {
+        diffuse = pbr_functions::apply_pbr_lighting(pbr).rgb;
+    }
     let lit = select(diffuse, diffuse * body_colour, has_foam);
 
     // Reflection: the world (reflective types: the mirrored camera's texture when it shows
@@ -893,7 +912,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0 && (!other_view || in_texture);
         sky = select(sky_colour(R.y), world_reflection, mirror_here);
         // Discarded lanes can keep running as helpers. They need no reflection ray.
-        if !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
+        @if(!NVF_TRACED_MIRROR) if !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
+            traced = ssr(pos, R_level);
+        }
+        @if(NVF_TRACED_MIRROR) if !nvf_mirrors && !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
             traced = ssr(pos, R_level);
         }
         reflected = select(water.reflection.rgb, sky, water.reflection.a > 0.5);
@@ -927,6 +949,34 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 sun_visibility = nvf_sun_visibility(pos, sun.direction_to_light, 1.0, view_z);
             }
             reflected += spec * sun_light * sun_visibility;
+        }
+        // Path tracing [design]: water mirrors as water does, whatever its record's reflectivity, by
+        // one ray from the wave's normal. What it meets is fogged over its own way; the way from the
+        // water to the eye comes with the surface's own fog below. A ray turned down into the water
+        // meets it again and goes on up as steeply. Where one pixel's waves turn it by much, two rays
+        // stand for them, one deviation up and one down.
+        @if(NVF_TRACED_MIRROR) if nvf_mirrors {
+            fr = schlick;
+            reflected = vec3(0.0);
+            if !hidden {
+                let nvf_mirror_spread = sqrt(variance);
+                let nvf_mirror_rays = select(1, 2, nvf_mirror_spread > 0.01);
+                for (var i = 0; i < nvf_mirror_rays; i += 1) {
+                    let turned = f32((nvf_mirror_rays - 1) * (1 - 2 * i)) * nvf_mirror_spread;
+                    let nvf_mirror_ray = normalize(vec3(R.x, abs(R.y + turned) + 1.0e-3, R.z));
+                    // Ripples too fine for the waves' textures blur what is seen by a degree or so.
+                    let seen = pt_mirror_seen(pos, pbr.N, nvf_mirror_ray, max(nvf_mirror_spread, 0.02), dist);
+                    var light = seen.light;
+                    if seen.distance > 0.0 {
+                        var pbr_seen = pbr;
+                        pbr_seen.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+                        pbr_seen.world_position = vec4(view.world_position.xyz + nvf_mirror_ray * seen.distance, 1.0);
+                        light = pbr_functions::main_pass_post_lighting_processing(pbr_seen, vec4(light, 1.0)).rgb;
+                    }
+                    reflected += light / f32(nvf_mirror_rays);
+                }
+                reflected += nvf_glints / fr;
+            }
         }
     } else {
         // From below, the sky shows only within Snell's window (refractive index 1.33:

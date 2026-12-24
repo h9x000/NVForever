@@ -24,9 +24,27 @@ between the opaque pass and the water (`PtPass`) [design]:
    DLSS Ray Reconstruction acts it takes this stage's place.
 4. **Composite**: the light added to the picture, through the fog.
 
-Water, glass, particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map
-follow as without it. The light is linear, in Physical lighting's units, so Physical lighting is on with
+Particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map follow as without
+it, and so do water and glass but for their light (next). The light is linear, in Physical lighting's units, so Physical lighting is on with
 it whatever its row says.
+
+## Water and glass
+
+They are drawn after the composite, over the finished picture, by their own shaders, which trace rays of
+their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror.rs`; the def
+`NVF_TRACED_MIRROR`) [design]:
+
+- **What falls on them**: every lamp in reach and the sun. A shadow ray goes to the sun and to the three
+  lamps that give most there; the rest are dimmed by how open those three were.
+- **What they mirror**: one ray along the mirrored view. What it meets is lit in the same way, with a
+  constant share for the light that bounces; what it misses is the sky. By Fresnel's weight, over what is
+  seen through.
+- Nothing is random, so no denoiser has to know of it, ours or Ray Reconstruction.
+
+Which shapes: water, and what is blended by alpha and stands on its own (`nvf-assets/src/traced_mirror.rs`
+`nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
+come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
+(`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
 ## The run's choice
 
@@ -97,8 +115,11 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 
 ## Limits
 
-- Raster lamps and the sun still light what is blended (glass, particles, water), without shadows, since no
-  shadow maps are drawn [design].
+- Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
+  adds its light, refracts or is held in first person), without shadows, since no shadow maps are drawn
+  [design].
+- What water and glass mirror has no true bounce light, only an estimate, and water and panes are not seen
+  in it [design].
 - The clouds and the far landscape cast no shadow on the ground from their maps while it acts [design].
 - No shafts of light in the air: Volumetric light and Sun shafts are off [design].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
@@ -112,6 +133,7 @@ limit short, the known-crash rule of `rtgi_volume/admit.rs`), the scene calls
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.
