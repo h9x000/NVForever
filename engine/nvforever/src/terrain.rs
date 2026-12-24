@@ -50,6 +50,13 @@
 //! their *lit colours* were blended. The two agree where a layer is fully opaque or
 //! absent; in between, the bumps of two normal maps are mixed before the light falls on
 //! them [engineering choice: the interim technique above was to be replaced by this].
+//! Under path tracing (path_tracing.rs) the folded draw writes its blended surface for the tracer
+//! like any opaque one. A later layer's blended draw would come after the traced light with its
+//! own raster lighting, a patch that does not match the ground around it, and a quadrant stitched
+//! to its neighbours can have more than six layers (a seventh at Goodsprings [observed
+//! 2026-12-24]). So such a run draws only the [`FOLDED_LAYERS`] layers of a quadrant that cover
+//! the most ([`most_covering`]) [design]. A texture repeat that does not divide the cell still
+//! leaves the fifth and sixth blended.
 //! Without bindless textures (a material would need eight more textures than such a GPU
 //! can bind beside the standard ones) every layer keeps its blended draw.
 //!
@@ -2090,7 +2097,21 @@ pub fn stitch_layers(own: &[Layer], neighbours: &[Option<Vec<Layer>>; 4]) -> Vec
 fn quadrant_layers(layers: &[Layer], q: u8) -> Vec<(usize, &Layer)> {
     let mut layers: Vec<_> = layers.iter().enumerate().filter(|(_, l)| !l.base && l.quadrant == q).collect();
     layers.sort_by_key(|(_, l)| l.layer);
+    if bevy::core_pipeline::core_3d::nvf_surface_buffer_path_tracing() {
+        most_covering(&mut layers, FOLDED_LAYERS);
+    }
     layers
+}
+
+/// Keep the `most` layers with the largest summed opacity, in the order they were in (the
+/// earlier of two that cover the same): a path traced run's (module notes).
+fn most_covering(layers: &mut Vec<(usize, &Layer)>, most: usize) {
+    let covers = |l: &Layer| l.alpha.iter().map(|(_, a)| *a).sum::<f32>();
+    while layers.len() > most {
+        let least = layers.iter().enumerate().min_by(|(i, a), (j, b)| covers(a.1).total_cmp(&covers(b.1)).then(j.cmp(i))).map(|(i, _)| i);
+        let Some(least) = least else { return };
+        layers.remove(least);
+    }
 }
 
 /// One quadrant's meshes as drawn ([`build_quadrant`]): its base, the blended mesh of each
@@ -2692,6 +2713,22 @@ mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
     use fnv_world::land::SPACING;
+
+    /// A path traced run's layers of a quadrant with too many: the least covering go, the rest
+    /// stay in drawing order, and of two alike the later goes.
+    #[test]
+    fn a_path_traced_quadrant_keeps_the_most_covering_layers() {
+        let layer = |n: u16, a: f32| Layer { quadrant: 0, layer: n as _, base: false, texture: None, alpha: vec![(0, a), (1, a)] };
+        let all: Vec<Layer> = [0.5, 0.1, 0.9, 0.3, 0.1, 0.7].iter().enumerate().map(|(i, a)| layer(i as u16, *a)).collect();
+        let kept = |most: usize| {
+            let mut layers: Vec<_> = all.iter().enumerate().collect();
+            most_covering(&mut layers, most);
+            layers.into_iter().map(|(i, _)| i).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(6), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(kept(5), [0, 1, 2, 3, 5]);
+        assert_eq!(kept(3), [0, 2, 5]);
+    }
 
     #[test]
     fn terrain_keeps_the_ordinary_material_slab_limit() {
