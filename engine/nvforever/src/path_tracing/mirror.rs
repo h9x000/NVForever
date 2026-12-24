@@ -16,13 +16,15 @@ use bevy::render::{
 use bevy::shader::Shader;
 use nvf_pathtrace::mirror::{layouts, module, Mirror, GROUPS, LEAST_GROUPS};
 
+use super::fog::AirWork;
 use super::frame::{Frame, FramePrepared};
 use super::scene::{SceneBindings, SceneSystems};
 
 /// Where the shaders import the module from.
 const PATH: &str = "embedded://nvforever/path_tracing/mirror.wesl";
 
-/// `0`: water and glass keep the raster's light, to compare pictures and cost.
+/// `0`: water and glass keep the raster's light, to compare pictures and cost. `rest`: their pipelines can
+/// trace and are given no scene, as while path tracing is switched off.
 const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_MIRROR";
 
 /// Kept, or the module would go.
@@ -33,8 +35,10 @@ struct Module(#[allow(dead_code)] Handle<Shader>);
 #[derive(Resource)]
 struct Mirrors {
     mirror: Mirror,
-    /// The frame's uniform and the group made of it.
-    frame: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The frame's uniform and its air, and the group made of them.
+    frame: Option<((wgpu::Buffer, Option<wgpu::TextureView>), wgpu::BindGroup)>,
+    /// The developer aid's `rest`.
+    rest: bool,
 }
 
 pub(super) fn build(app: &mut App) {
@@ -50,11 +54,13 @@ pub(super) fn build(app: &mut App) {
 }
 
 /// Before any pipeline is made: which ones trace is theirs for the run.
+/// They stay while path tracing is switched off: [`prepare`] gives them no scene then.
 fn start(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>, pipelines: Res<PipelineCache>) {
-    if !super::on() {
+    if !super::able() {
         return;
     }
-    if crate::dev_aids::var(AID).is_some_and(|v| v.trim() == "0") {
+    let aid = crate::dev_aids::var(AID);
+    if aid.as_deref().is_some_and(|v| v.trim() == "0") {
         info!("path tracing: developer aid {AID}=0, water and glass keep the raster's light");
         return;
     }
@@ -72,18 +78,19 @@ fn start(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQue
     };
     nvf_assets::traced_mirror::set(layouts().into_iter().map(|(label, entries)| BindGroupLayoutDescriptor::new(label, &entries)).collect());
     commands.insert_resource(NvfPassBindGroups { first: GROUPS[0], view: None, others: mirror.without.to_vec() });
-    commands.insert_resource(Mirrors { mirror, frame: None });
+    commands.insert_resource(Mirrors { mirror, frame: None, rest: aid.is_some_and(|v| v.trim() == "rest") });
     // The last run's pipelines of water and glass can be made ahead.
     if let Some(list) = pipelines.pipeline_manifest() {
         list.admit_ray_queries();
     }
 }
 
-fn prepare(mut mirrors: ResMut<Mirrors>, mut groups: ResMut<NvfPassBindGroups>, frame: Option<Res<Frame>>, scene: Option<Res<SceneBindings>>, device: Res<RenderDevice>) {
+fn prepare(mut mirrors: ResMut<Mirrors>, mut groups: ResMut<NvfPassBindGroups>, frame: Option<Res<Frame>>, scene: Option<Res<SceneBindings>>, air: Res<AirWork>, device: Res<RenderDevice>) {
     let mirrors = &mut *mirrors;
-    groups.view = frame.zip(scene).filter(|_| super::on()).map(|(frame, scene)| {
-        if mirrors.frame.as_ref().is_none_or(|(buffer, _)| *buffer != frame.uniform) {
-            mirrors.frame = Some((frame.uniform.clone(), mirrors.mirror.frame(device.wgpu_device(), &frame.uniform)));
+    groups.view = frame.zip(scene).filter(|_| super::on() && !mirrors.rest).map(|(frame, scene)| {
+        let of = (frame.uniform.clone(), air.held().map(|air| air.sum().clone()));
+        if mirrors.frame.as_ref().is_none_or(|(held, _)| *held != of) {
+            mirrors.frame = Some((of, mirrors.mirror.frame(device.wgpu_device(), &frame.uniform, air.held())));
         }
         let own = mirrors.frame.iter().map(|(_, group)| group);
         (frame.view, own.chain([&scene.scene, &scene.arrays]).cloned().collect())

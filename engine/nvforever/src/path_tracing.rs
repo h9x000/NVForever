@@ -90,6 +90,12 @@ pub(crate) fn asked() -> bool {
     matches!(state(), ASKED | REFUSED)
 }
 
+/// Whether it may act in this run: asked for, and not refused by the device. What is made for the run
+/// goes by it, what a frame draws by [`on`].
+pub(crate) fn able() -> bool {
+    state() == ASKED
+}
+
 /// Whether path tracing acts: asked for, and not refused by the device.
 pub(crate) fn on() -> bool {
     state() == ASKED

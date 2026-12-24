@@ -281,6 +281,11 @@ pub(super) struct AirWork {
 }
 
 impl AirWork {
+    /// The grid as it stands: this frame's air once that is recorded.
+    pub(super) fn held(&self) -> Option<&Air> {
+        self.fog.as_ref().map(Fog::air)
+    }
+
     /// Frame `number`'s air.
     pub(super) fn air(&self, number: u32) -> Option<&Air> {
         self.fog.as_ref().filter(|_| self.of.is_some_and(|(n, _)| n == number)).map(Fog::air)

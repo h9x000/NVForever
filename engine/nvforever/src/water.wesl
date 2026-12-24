@@ -19,7 +19,7 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
 // Path tracing: the water lit and mirrored by traced rays (nvf-pathtrace mirror.wgsl).
-@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_lit, pt_mirror_seen, pt_mirror_tame, pt_mirror_water_roughness};
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_air, pt_mirror_on, pt_mirror_lit, pt_mirror_seen, pt_mirror_tame, pt_mirror_water_roughness};
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
 @if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
@@ -1002,7 +1002,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             reflected = vec3(0.0);
             if !hidden {
                 let nvf_mirror_spread = sqrt(variance);
-                let nvf_mirror_rays = select(1, 2, nvf_mirror_spread > 0.01);
+                let nvf_mirror_rays = select(1, 2, nvf_mirror_spread > 0.03);
                 for (var i = 0; i < nvf_mirror_rays; i += 1) {
                     let turned = f32((nvf_mirror_rays - 1) * (1 - 2 * i)) * nvf_mirror_spread;
                     let nvf_mirror_ray = normalize(vec3(R.x, abs(R.y + turned) + 1.0e-3, R.z));
@@ -1014,7 +1014,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         pbr_seen.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
                         pbr_seen.world_position = vec4(view.world_position.xyz + nvf_mirror_ray * seen.distance, 1.0);
                         light = pbr_functions::main_pass_post_lighting_processing(pbr_seen, vec4(light, 1.0)).rgb;
-                    } else {
+                    }
+                    // The air on its way, by the air in front of the eye.
+                    let nvf_air = pt_mirror_air(view.world_position.xyz + nvf_mirror_ray * 1.0e5, select(1.0e6, seen.distance, seen.distance > 0.0));
+                    light = light * nvf_air.a + nvf_air.rgb;
+                    if seen.distance <= 0.0 {
                         light = pt_mirror_tame(seen_sky(nvf_mirror_ray, nvf_mirror_spread, light), 1.0);
                     }
                     reflected += light / f32(nvf_mirror_rays);
@@ -1042,6 +1046,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // refracted scene (already fogged and tonemapped: a copy of the opaque pass).
     pbr.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
     colour = pbr_functions::main_pass_post_lighting_processing(pbr, colour);
+    // Path tracing: the air in front of the surface; what is refracted has its own already.
+    @if(NVF_TRACED_MIRROR) if nvf_mirrors {
+        let nvf_air = pt_mirror_air(pos, -1.0);
+        colour = vec4(colour.rgb * nvf_air.a + nvf_air.rgb, colour.a);
+    }
     var result = colour.rgb * colour.a + refracted * (1.0 - colour.a);
     // Screen-space reflection hits come from the opaque transmission copy, which is already
     // fogged at the hit's own distance (and tonemapped under TONEMAP_IN_SHADER). Swap the
