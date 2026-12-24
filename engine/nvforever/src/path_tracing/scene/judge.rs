@@ -8,26 +8,30 @@ use bevy::prelude::*;
 use nvf_assets::NifMaterial;
 use nvf_pathtrace::layout::{MASK_ACTOR, MASK_FIXTURE, MASK_FOLIAGE, MASK_PLAYER, MASK_WORLD};
 
-/// What a NIF material is to a ray.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Verdict {
-    /// A ray stops at it: at its whole triangles or its cut-out ones.
-    pub(super) solid: bool,
-}
+/// Whether a ray stops at a NIF material (at its whole triangles or its cut-out ones), or why not.
+pub(super) type Verdict = Result<(), &'static str>;
+
+/// Reasons that say a shape is not in the picture either.
+pub(super) const HIDDEN: &str = "hidden";
+pub(super) const ELSEWHERE: &str = "of another place or view";
 
 /// Solid nearly by the bounce light's rule (rtgi_collect/capture.rs `material`): added, multiplied,
-/// plainly blended and refracting shapes are passed; blended shapes with a cut stop a ray at it, those
-/// that write depth (hair) too, as the material table cuts them. Left out besides: blended decals (they lie in the surface
+/// plainly blended and refracting shapes are passed; blended shapes with a cut stop a ray at it, blended
+/// cut-outs (corn) and hair too, as the material table cuts them. Left out besides: blended decals (they lie in the surface
 /// under them, which holds their place; the roads are cut-out decal shapes with a height of their own,
 /// [observed: Goodsprings' road against the raster depth, 2026-12-24]), the first person's own copies, and the Pip-Boy's screen.
 pub(super) fn verdict(m: &NifMaterial) -> Verdict {
     let (b, x) = (&m.base, &m.extension);
-    let stops = match b.alpha_mode {
-        AlphaMode::Add | AlphaMode::Multiply => false,
-        AlphaMode::Blend | AlphaMode::Premultiplied => x.alpha_cut > 0.0,
-        _ => true,
-    };
-    Verdict { solid: stops && !x.refract && (!x.decal || !matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied)) && !x.first_person && !x.pipboy_screen }
+    let blended = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
+    let out = [
+        (x.first_person, "the first person's own"),
+        (x.pipboy_screen, "the Pip-Boy's screen"),
+        (x.refract, "refracting"),
+        (matches!(b.alpha_mode, AlphaMode::Add | AlphaMode::Multiply), "added or multiplied light"),
+        (x.decal && blended, "a blended decal"),
+        (blended && x.alpha_cut <= 0.0 && x.blended_cutout.is_none() && !x.hair, "blended without a cut"),
+    ];
+    out.iter().find(|o| o.0).map_or(Ok(()), |o| Err(o.1))
 }
 
 /// The layers an entity would be drawn on if no room or occlusion plane hid it: light comes round the
@@ -41,11 +45,11 @@ fn unhidden(layers: Option<&RenderLayers>, hidden: Option<&RoomHidden>, placed: 
 
 /// Whether an entity stands in the current place's light: on the place's own layer (never the staged
 /// place's, nor a menu's), or of the player's body, as the lamps' shadows take their casters
-/// (light_shadows.rs). The second: it is of the player's body.
-pub(super) fn placed_in(current: Slot, layers: Option<&RenderLayers>, hidden: Option<&RoomHidden>, placed: Option<&PlaceLayered>) -> (bool, bool) {
+/// (light_shadows.rs); `water` on the place's layer for it. The second: it is of the player's body.
+pub(super) fn placed_in(current: Slot, layers: Option<&RenderLayers>, hidden: Option<&RoomHidden>, placed: Option<&PlaceLayered>, water: bool) -> (bool, bool) {
     let layers = unhidden(layers, hidden, placed);
     let body = layers.intersects(&RenderLayers::from_layers(&[crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER]));
-    (body || layers.intersects(&RenderLayers::layer(current.place())), body)
+    (body || layers.intersects(&RenderLayers::layer(if water { current.layers().1 } else { current.place() })), body)
 }
 
 /// Whether a mesh with a visibility range stands in the scene at `distance` from the eye. A range is a
@@ -152,7 +156,7 @@ mod tests {
         let of = |mode, f: fn(&mut NifMaterial)| {
             let mut m = NifMaterial { base: StandardMaterial { alpha_mode: mode, ..default() }, extension: default() };
             f(&mut m);
-            verdict(&m).solid
+            verdict(&m).is_ok()
         };
         assert!(of(AlphaMode::Opaque, |_| {}) && of(AlphaMode::Mask(0.5), |_| {}));
         assert!(of(AlphaMode::Blend, |m| m.extension.alpha_cut = 0.5));
@@ -171,21 +175,24 @@ mod tests {
     #[test]
     fn a_wall_in_a_culled_room_still_stops_light_and_another_place_does_not() {
         let layer = RenderLayers::layer;
-        assert_eq!(placed_in(Slot::A, None, None, None), (true, false));
+        assert_eq!(placed_in(Slot::A, None, None, None, false), (true, false));
         // Hidden by its room or behind an occlusion plane.
-        assert_eq!(placed_in(Slot::A, Some(&layer(CULL_LAYER)), Some(&RoomHidden(None)), None), (true, false));
+        assert_eq!(placed_in(Slot::A, Some(&layer(CULL_LAYER)), Some(&RoomHidden(None)), None, false), (true, false));
         let b = PlaceLayered(Slot::B);
-        assert_eq!(placed_in(Slot::B, Some(&layer(CULL_LAYER)), Some(&RoomHidden(Some(layer(5)))), Some(&b)), (true, false));
+        assert_eq!(placed_in(Slot::B, Some(&layer(CULL_LAYER)), Some(&RoomHidden(Some(layer(5)))), Some(&b), false), (true, false));
         // The staged place, and the place left behind.
-        assert_eq!(placed_in(Slot::A, Some(&layer(5)), None, Some(&b)), (false, false));
-        assert_eq!(placed_in(Slot::A, Some(&layer(CULL_LAYER)), Some(&RoomHidden(Some(layer(5)))), Some(&b)), (false, false));
-        assert_eq!(placed_in(Slot::B, None, None, None), (false, false));
+        assert_eq!(placed_in(Slot::A, Some(&layer(5)), None, Some(&b), false), (false, false));
+        assert_eq!(placed_in(Slot::A, Some(&layer(CULL_LAYER)), Some(&RoomHidden(Some(layer(5)))), Some(&b), false), (false, false));
+        assert_eq!(placed_in(Slot::B, None, None, None, false), (false, false));
         // The player's body, seen or not, in any place; the first person's arms and a menu never.
         for l in [crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER] {
-            assert_eq!(placed_in(Slot::B, Some(&layer(l)), None, None), (true, true));
+            assert_eq!(placed_in(Slot::B, Some(&layer(l)), None, None, false), (true, true));
         }
+        let water = RenderLayers::layer(crate::reflection::WATER_LAYER);
+        assert_eq!(placed_in(Slot::A, Some(&water), None, None, true), (true, false));
+        assert_eq!(placed_in(Slot::B, Some(&water), None, Some(&PlaceLayered(Slot::A)), true), (false, false));
         for l in [crate::sky::ARMS_LAYER, crate::reflection::WATER_LAYER, 40] {
-            assert_eq!(placed_in(Slot::A, Some(&layer(l)), None, None), (false, false));
+            assert_eq!(placed_in(Slot::A, Some(&layer(l)), None, None, false), (false, false));
         }
     }
 
