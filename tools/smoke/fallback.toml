@@ -238,6 +238,10 @@ dir = "engine/nvf-coop"
 baseline = ["coop-online-local-duo-browse"]
 
 [[crate]]
+dir = "engine/nvf-pathtrace"
+baseline = ["path-tracing-interior", "path-tracing-outdoors"]
+
+[[crate]]
 dir = "engine/nvf-play"
 baseline = ["load-phases-goodsprings", "tiles-hud-hardcore", "tiles-container", "save-write", "save-load", "pause-mods-page"]
 

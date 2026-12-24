@@ -344,6 +344,7 @@ engine/         Bevy workspace (its own):
   nvforever     the game: world streaming, terrain, LOD, sky, water, trees, actors, AI,
                 combat, enhanced graphics, crash reports
   nvf-play      --play: player, physics, activation, menus, HUD, dialogue, audio, scripts
+  nvf-pathtrace the path tracer's kernels: tracing, denoising, the composite (design/path-tracing.md)
 schemas/fnv/    record layouts as data (fnv.schema/1)
 schemas/nif/    NIF block layouts as data (fnv.nif.schema/1)
 schemas/script/ script function catalogue as data

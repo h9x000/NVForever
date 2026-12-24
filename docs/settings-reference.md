@@ -2086,8 +2086,9 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   glowing surfaces, with their bounces. Physical lighting is on with it. The rows it replaces
   (the sun's, the clouds', the landscape's, the lamps' and the flashlight's shadows, Ambient occlusion,
   Sun shafts, Volumetric light, Subsurface scattering, both bounce lights and what needs them,
-  Mirrored reflections, the reflections on authored materials) are greyed and rest while it is on,
-  each with its value kept; multisampling rests too. Needs a GPU and driver with ray queries: where
+  Mirrored reflections, the reflections on authored materials, Colour grade) are greyed and rest while
+  it is on, each with its value kept; multisampling rests too. The Default Tonemapping preset gives way
+  to a look made for traced light; a preset picked by name stays. Needs a GPU and driver with ray queries: where
   the device refuses it, the rows' own lighting draws and the row says why; while on it can
   still be turned off, and once off it is greyed. The known-crash rule of Ray-traced bounce
   light (below) holds for it too. Read at the start, in play only. Off by default and in every
@@ -2196,7 +2197,8 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   without a restart. Editing an
   active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
   Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
-  falls back to Default. HDR calibration stays the display's own.
+  falls back to Default. While Path tracing acts, Default is a look made for traced light.
+  HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
 
@@ -2212,6 +2214,8 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 
 - On the page: On: the picture is graded by the worldspace's, the weather's and the cell's
   image space. Off: the picture as lit, for comparisons.
+- Greyed while Path tracing is on ("Not with Path tracing."), its value kept: traced light has colours
+  of its own.
 - Command-line switches: `--no-grade`
 - Registered in `engine/nvforever/src/settings.rs`
 
