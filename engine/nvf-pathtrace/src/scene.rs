@@ -32,8 +32,8 @@ const GROUP: u32 = 64;
 pub enum JobKind {
     /// Its joints' place, in scene space.
     Skin { joint_at: u32, weight_at: u32, first_joint: u32 },
-    /// Each leaf card in a plane of its own, in the mesh's space.
-    Leaves { corner_at: u32 },
+    /// Each card in a plane of its own, in the mesh's space, as whole vertices.
+    Cards { corner_at: u32, uv_at: u32, color_at: u32, upright: bool },
 }
 
 /// One mesh's vertices to move: offsets in words into a vertex, as [`crate::layout::Geometry`]'s.
@@ -50,11 +50,11 @@ pub struct Job {
 
 impl Job {
     pub fn words(&self) -> [u32; JOB_WORDS] {
-        let (joint_at, weight_at, first_joint, corner_at) = match self.kind {
-            JobKind::Skin { joint_at, weight_at, first_joint } => (joint_at, weight_at, first_joint, 0),
-            JobKind::Leaves { corner_at } => (0, 0, 0, corner_at),
+        let (skin, corner_at, cards) = match self.kind {
+            JobKind::Skin { joint_at, weight_at, first_joint } => ([joint_at, weight_at, first_joint], 0, [0; 3]),
+            JobKind::Cards { corner_at, uv_at, color_at, upright } => ([0; 3], corner_at, [uv_at, color_at, u32::from(upright)]),
         };
-        [self.first_vertex, self.vertices, self.stride, self.normal_at, joint_at, weight_at, first_joint, corner_at, self.out_at, 0, 0, 0]
+        [self.first_vertex, self.vertices, self.stride, self.normal_at, skin[0], skin[1], skin[2], corner_at, self.out_at, cards[0], cards[1], cards[2]]
     }
 }
 
@@ -63,7 +63,7 @@ impl Job {
 pub struct Deformer {
     layout: wgpu::BindGroupLayout,
     skin: wgpu::ComputePipeline,
-    leaves: wgpu::ComputePipeline,
+    cards: wgpu::ComputePipeline,
 }
 
 impl Deformer {
@@ -88,8 +88,8 @@ impl Deformer {
                     cache: None,
                 })
             };
-            let (skin, leaves) = (pipeline("skin"), pipeline("leaves"));
-            Deformer { layout, skin, leaves }
+            let (skin, cards) = (pipeline("skin"), pipeline("cards"));
+            Deformer { layout, skin, cards }
         })
     }
 
@@ -114,7 +114,7 @@ impl Deformer {
     pub fn record(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, row: u32, job: &Job) {
         pass.set_pipeline(match job.kind {
             JobKind::Skin { .. } => &self.skin,
-            JobKind::Leaves { .. } => &self.leaves,
+            JobKind::Cards { .. } => &self.cards,
         });
         pass.set_bind_group(0, group, &[row * JOB_STRIDE as u32]);
         pass.dispatch_workgroups(job.vertices.div_ceil(GROUP), 1, 1);
@@ -275,7 +275,7 @@ mod tests {
         assert!(matches!(job.inner, naga::TypeInner::Struct { span, .. } if span as usize == 4 * JOB_WORDS));
         let skin = Job { first_vertex: 1, vertices: 2, stride: 3, normal_at: 4, kind: JobKind::Skin { joint_at: 5, weight_at: 6, first_joint: 7 }, out_at: 9 };
         assert_eq!(skin.words(), [1, 2, 3, 4, 5, 6, 7, 0, 9, 0, 0, 0]);
-        assert_eq!(Job { kind: JobKind::Leaves { corner_at: 8 }, ..skin }.words(), [1, 2, 3, 4, 0, 0, 0, 8, 9, 0, 0, 0]);
+        assert_eq!(Job { kind: JobKind::Cards { corner_at: 8, uv_at: 10, color_at: 11, upright: true }, ..skin }.words(), [1, 2, 3, 4, 0, 0, 0, 8, 9, 10, 11, 1]);
     }
 
     #[test]
