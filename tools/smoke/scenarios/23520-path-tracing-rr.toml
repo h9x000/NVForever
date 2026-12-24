@@ -1,0 +1,30 @@
+[[scenario]]
+name = "path-tracing-rr"
+source = "docs/design/dlss-ray-reconstruction.md: DLSS Ray Reconstruction draws in Super Resolution's place at the same mode, and its options are set again after a drain when the output size changes"
+note = "needs NVF_DLSS_DIR with sl.dlss_d.dll and nvngx_dlssd.dll beside the others, an RTX card and an nvforever built with --features dev-aids. The guides are made up (NVF_PLAY_DEBUG_RAY_RECONSTRUCTION=neutral) and the colour is the ordinary raster picture: this checks the feature, the tags, the sizes and the resets, not the path tracer's picture."
+areas = ["graphics"]
+paths = ["engine/nvforever/src/path_tracing/rr.rs", "engine/nvf-pathtrace/src/guides*", "engine/nvf-pathtrace/src/guides/**", "engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**"]
+requires = ["NVF_DLSS_DIR", "NVF_SMOKE_DEV_AIDS"]
+env = { WGPU_BACKEND = "vulkan", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_DEBUG_PATH_TRACING = "1", NVF_PLAY_DEBUG_RAY_RECONSTRUCTION = "neutral", NVF_DLSSG_RESIZE = "12:1600x900" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--upscaler", "dlss", "--upscaler-quality", "quality", "--no-voice", "--no-lodgen"]
+run_seconds = 20
+expect = [
+  { re = 'DLSS-RR: supported=true', label = "Ray Reconstruction supported on the adapter" },
+  { text = "path tracing: DLSS Ray Reconstruction denoises and upscales", label = "Ray Reconstruction chosen" },
+  { re = 'DLSS: recreate: .*, Ray Reconstruction: GPU drained, slFreeResources\(DLSS, viewport 0\) eOk', label = "Super Resolution's resources freed when Ray Reconstruction takes over" },
+  { re = 'DLSS-RR: evaluate active: Quality \(MaxQuality\), 1280x720 output, HDR on, 853x480 -> 1280x720', label = "Quality at 1280x720" },
+  { re = 'DLSS: recreate: .*, Ray Reconstruction: GPU drained, slFreeResources\(DLSS-RR, viewport 0\) eOk', label = "its own resources freed at the new size" },
+  { re = 'DLSS-RR: evaluate active: Quality \(MaxQuality\), 1600x900 output, HDR on, \d+x\d+ -> 1600x900', label = "Quality at 1600x900" },
+  { re = 'DLSS: output observed: .*1600x900 output.*, Ray Reconstruction', label = "its output seen after the black pre-clear" },
+  { re = 'DLSS: evaluates: ([1-9]\d*) ok, 0 failed', label = "evaluates ok, none failed" },
+  "DLSS: shutdown: slFreeResources(DLSS-RR, viewport 0) eOk",
+]
+forbid = [
+  { re = '\]\[streamline\]\[error\]', label = "an error from Streamline (a tag, a format or an option it refuses)" },
+  { re = 'DLSS-RR: .*given up for this session', label = "Ray Reconstruction given up on" },
+  { re = 'DLSS-RR: not available', label = "Ray Reconstruction not available" },
+  { re = 'DLSS: output not (observed|valid)', label = "a black picture, or NaN" },
+  { text = "slEvaluateFeature: ", label = "a failed evaluate" },
+  { text = "Validation Error", label = "a Vulkan validation error" },
+  { text = "Shader validation error", label = "a shader validation error" },
+]

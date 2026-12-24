@@ -279,7 +279,7 @@ impl OutputProof {
                 self.observed += 1;
                 return Some((
                     Level::INFO,
-                    format!("output observed: {}, generation {generation}, mean RGB {r:.4} {gr:.4} {b:.4} over {texels} texels, model {}", g.key.key.describe(), g.key.model.name()),
+                    format!("output observed: {}, generation {generation}, mean RGB {r:.4} {gr:.4} {b:.4} over {texels} texels, {}", g.key.key.describe(), if g.key.rr { "Ray Reconstruction".to_string() } else { format!("model {}", g.key.model.name()) }),
                 ));
             }
             Some(Sample::NotFinite { bad, texels }) => {
@@ -375,10 +375,15 @@ impl OptionsKey {
         if self.rr { FEATURE_DLSS_RR } else { FEATURE_DLSS }
     }
 
+    /// The key's text for the log, naming Ray Reconstruction when it draws.
+    fn drawn_by(&self) -> String {
+        if self.rr { format!("{}, Ray Reconstruction", self.key.describe()) } else { self.key.describe() }
+    }
+
     /// For the log: the key's text, then `model <name>` (`model Default` when NVIDIA picks).
     pub(super) fn describe(&self) -> String {
         if self.rr {
-            return format!("{}, Ray Reconstruction", self.key.describe());
+            return self.drawn_by();
         }
         format!("{}, model {}", self.key.describe(), self.model.name())
     }
@@ -615,8 +620,8 @@ impl Evaluator {
                 if freed.is_ok() { Level::INFO } else { Level::WARN },
                 format!(
                     "recreate: {} -> {}: GPU drained, slFreeResources({}, viewport {VIEWPORT}) {} (model {} -> {})",
-                    previous.map_or_else(|| "none".to_string(), |k| k.key.describe()),
-                    wanted.key.describe(),
+                    previous.map_or_else(|| "none".to_string(), |k| k.drawn_by()),
+                    wanted.drawn_by(),
                     feature_name(self.feature),
                     freed.name(),
                     previous.map_or("none", |k| k.model.name()),
