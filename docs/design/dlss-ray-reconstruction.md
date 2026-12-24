@@ -110,3 +110,29 @@ a new size, or a change between the two drains the GPU and frees the old one wit
 In a build with the developer aids, `NVF_PLAY_DEBUG_PATH_TRACING=1` with
 `NVF_PLAY_DEBUG_RAY_RECONSTRUCTION=neutral` gives it made-up guides for whatever is drawn: grey
 albedo, roughness 1, normals from the depth. This proves the calls, sizes and resets, not the picture.
+
+## Measured
+
+[observed: 2026-12-24, RTX 5090, NGX 310.9.16, the neutral guides, Prospector Saloon, output
+1920x1080]
+
+| Mode | Render size | Video memory, Ray Reconstruction's own estimate |
+|---|---|---|
+| Native AA | 1920x1080 | 345 MB |
+| Quality | 1280x720 | 182 MB |
+| Balanced | 1114x626 | 163 MB |
+| Performance | 960x540 | 128 MB |
+
+No evaluate failed and NGX reported no error in any of them, through a change of the window's size,
+and with Frame Generation's options on beside it; each switch and the shutdown freed its resources
+(`slFreeResources` eOk). By eye the picture matched Super Resolution's in the same view. With the
+two files missing, Super Resolution drew and the log named them. Scenarios: `path-tracing-rr`,
+`path-tracing-rr-dlssg`.
+
+Not measured: generated frames beside it (Frame Generation presented none, with or without Ray
+Reconstruction, because the game's window could not be held in front that day), and the reflections'
+motion, which needs traced light.
+
+On that PC a driver setting made Streamline take NVIDIA's own copies of its plugins from
+`C:\ProgramData\NVIDIA\NGX\models` ("OTA override enabled via DRS key"), although NVForever leaves
+the updater off. That applies to every DLSS feature, and those copies are not the ones NVForever checks.
