@@ -221,6 +221,9 @@ pub(crate) struct Props {
     shader: bool,
     /// The shape is a shadow patch baked into its model ([`baked_shadow_patch`]).
     pub(crate) shadow_patch: bool,
+    /// What its model's collision is made of ([`collision_family`]; set by the model loader, in a
+    /// path traced run only).
+    pub(crate) family: Option<crate::surface_class::Class>,
 }
 
 impl Props {
@@ -1163,6 +1166,76 @@ pub fn format_lacks_alpha(format: bevy::render::render_resource::TextureFormat) 
     )
 }
 
+/// The class of a model's collision shapes (`crate::surface_class::family`): the material each
+/// stores, a packed mesh's parts by their vertices (docs/spec-notes/collision.md).
+pub(crate) fn collision_family(file: &NifFile, dec: &Decoded) -> Option<crate::surface_class::Class> {
+    let code = |s: &fnv_nif::Struct| s.strukt("material").and_then(|m| m.int("material")).and_then(|m| u32::try_from(m).ok());
+    let mut found = Vec::new();
+    for (i, block) in dec.blocks.iter().enumerate() {
+        let Ok(block) = block else { continue };
+        let ty = file.blocks[i].type_name.as_str();
+        if matches!(ty, "bhkBoxShape" | "bhkSphereShape" | "bhkCapsuleShape" | "bhkMultiSphereShape" | "bhkConvexVerticesShape" | "bhkNiTriStripsShape") {
+            found.extend(code(block).map(|m| (m, 8)));
+        }
+        if let Some(parts) = block.list("sub_shapes") {
+            for part in parts {
+                if let fnv_nif::Value::Struct(part) = part {
+                    let vertices = part.int("num_vertices").and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
+                    found.extend(code(part).map(|m| (m, u32::from(vertices))));
+                }
+            }
+        }
+    }
+    crate::surface_class::family(found)
+}
+
+/// A shape's facts for the path tracer's classes (`crate::surface_class`), of the material just
+/// built for it; none for skin, eyes and hair, whose own values stand, and for what is not lit.
+fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, textures: &impl TextureSource) -> Option<crate::surface_class::Shape> {
+    use crate::surface_class::{Class, Mask, Role, Shape};
+    if props.unlit || props.refraction.is_some() || props.skin || props.eye || props.hair {
+        return None;
+    }
+    let x = &material.extension;
+    let mirrors = x.env_cube.is_some();
+    let role = if props.no_authored || props.lod_building {
+        Role::Distant
+    } else if mirrors && x.env_how.z > 0.5 {
+        Role::Window
+    } else if x.outfit_kind == OUTFIT_LEATHER {
+        Role::Leather
+    } else if x.outfit_kind == OUTFIT_CLOTH {
+        Role::Cloth
+    } else if x.outfit_kind == OUTFIT_METAL {
+        Role::Armour
+    } else {
+        Role::Thing
+    };
+    // The environment map's own mask where it has one (nif_material.wesl reads its red channel, mode
+    // 1), else the normal map's alpha where that is a mask.
+    let env_mask = env_mask.filter(|_| mirrors && x.env.y == 1.0);
+    let normal = props.textures.get(1).filter(|_| material.base.specular_texture.is_some());
+    let mask = match (env_mask, normal) {
+        (Some(path), _) => textures.texel_stats(path).map(|s| s.red),
+        (None, Some(path)) => textures.texel_stats(path).map(|s| s.alpha),
+        (None, None) => None,
+    };
+    let mut shape = Shape {
+        role,
+        family: props.family,
+        specular: props.specular,
+        glossiness: props.glossiness.unwrap_or(10.0),
+        mirrors,
+        env_mask: env_mask.is_some(),
+        mask: mask.unwrap_or(Mask::default()),
+        class: Class::Plain,
+        luminance: 1.0,
+    };
+    let diffuse = props.textures.first().map_or("", String::as_str);
+    shape.wear(diffuse, || textures.texel_stats(diffuse));
+    Some(shape)
+}
+
 /// The falloff to draw a shape's material with. Falloff scales alpha, so only blended
 /// materials use it [hypothesis: on alpha-tested or opaque shapes it would only cut holes;
 /// 15 of the 1,108 visible shapes in `Fallout - Meshes.bsa` that switch the falloff on
@@ -1326,6 +1399,11 @@ pub(crate) trait TextureSource {
     fn solid_texels(&self, _raw_path: &str) -> crate::texture::SolidTexels {
         crate::texture::SolidTexels::None
     }
+    /// The mean and spread of the texture's texels (`texture::WorkerTextures::texel_stats`): asked
+    /// only in a path traced run. Every production source answers.
+    fn texel_stats(&self, _raw_path: &str) -> Option<crate::texture::TexelStats> {
+        None
+    }
     /// The key a NIF texture path loads under (`texture::resolved_path` over this source's
     /// VFS): the diffuse's key is what an authored set is looked up by.
     fn resolve(&self, raw_path: &str) -> String;
@@ -1371,6 +1449,9 @@ impl TextureSource for StoreTextures<'_> {
     }
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.textures.workers.solid_texels(raw_path, self.data)
+    }
+    fn texel_stats(&self, raw_path: &str) -> Option<crate::texture::TexelStats> {
+        self.textures.workers.texel_stats(raw_path, self.data)
     }
 
     fn resolve(&self, raw_path: &str) -> String {
@@ -1973,6 +2054,11 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         let image = if game_drawable { textures.texture(slot, false) } else { None };
         crate::authored::apply_game_height(&mut material, image, game_drawable, drawn_tangents)
     });
+    if crate::surface_class::active() {
+        let class = surface_shape(props, &material, props.textures.get(5).filter(|t| !t.is_empty()).map(String::as_str), textures);
+        material.extension.look = class.as_ref().map_or(Vec4::ZERO, |class| class.look().into());
+        material.extension.class = class;
+    }
     // The authored set last, over the legacy values chosen above and after the extension's
     // `emissive_rule` is assigned (its w lane carries the mark). Shapes that may take a set
     // keep their legacy look for later swaps (`crate::authored::LegacyLook`).
@@ -4524,6 +4610,68 @@ mod bc5_material_tests {
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\male\headhuman.dds")));
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\head\earshuman.dds")));
         assert!(!is_body_skin_shape(&Props::default(), Some(r"textures\characters\female\upperbodyfemale.dds")));
+    }
+
+    /// Textures with these texels, whatever their path: a replacer's.
+    struct Texels(Option<crate::texture::TexelStats>);
+
+    impl TextureSource for Texels {
+        fn texture(&mut self, _: &str, _: bool) -> Option<Handle<Image>> {
+            None
+        }
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool {
+            false
+        }
+        fn alpha_is_mask(&self, _: &str) -> bool {
+            false
+        }
+        fn alpha_is_opaque(&self, _: &str) -> bool {
+            true
+        }
+        fn texel_stats(&self, _: &str) -> Option<crate::texture::TexelStats> {
+            self.0
+        }
+        fn resolve(&self, raw_path: &str) -> String {
+            raw_path.into()
+        }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> {
+            None
+        }
+        fn authored_on(&self) -> bool {
+            false
+        }
+    }
+
+    /// The path tracer's class of a shape over the masks a texture pack may bring: none, flat white,
+    /// flat black, the game's own.
+    #[test]
+    fn a_texture_packs_masks_keep_a_shapes_class() {
+        use crate::surface_class::{read_look, Class, Mask};
+        use crate::texture::TexelStats;
+        let of = |name: &str, masked: bool, alpha: Option<Mask>| {
+            let props = Props { textures: vec![format!(r"textures\clutter\{name}.dds"), "n.dds".into()], specular: true, ..Default::default() };
+            let mask = masked.then(|| Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(7), std::marker::PhantomData));
+            let material = nif_material(StandardMaterial { normal_map_texture: mask.clone(), specular_texture: mask, ..default() });
+            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, alpha, red: Mask::default() }));
+            surface_shape(&props, &material, None, &texels).expect("lit")
+        };
+        for (name, class) in [("metalbox", Class::Metal), ("bathroomtile", Class::Tile), ("curtain01", Class::Cloth), ("thing07", Class::Plain)] {
+            let vanilla = of(name, true, Some(Mask { mean: 0.14, spread: 0.09 }));
+            assert_eq!(vanilla.class, class);
+            let middle = read_look(vanilla.look(), 0.14);
+            let flat = |mean| Some(Mask { mean, spread: 0.0 });
+            for (what, shape) in [("no mask", of(name, false, None)), ("white", of(name, true, flat(1.0))), ("black", of(name, true, flat(0.0))), ("unread", of(name, true, None))] {
+                assert_eq!(shape.class, class, "{what}");
+                for mask in [0.0, 1.0] {
+                    let got = read_look(shape.look(), mask);
+                    assert!((got[0] - middle[0]).abs() < 0.02 && (got[2] - middle[2]).abs() < 0.03, "{name}, {what}: {got:?}, not {middle:?}");
+                }
+            }
+        }
+        // Nothing of it without the run's choice: no look, and the uniform's lanes as they were.
+        assert!(!crate::surface_class::active());
+        let skin = Props { skin: true, ..Default::default() };
+        assert_eq!(surface_shape(&skin, &nif_material(default()), None, &Texels(None)), None);
     }
 
     #[test]
