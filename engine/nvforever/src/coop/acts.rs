@@ -9,6 +9,12 @@
 //! - A guest's copy ([`CopyActs`]) plays what it was told in order, each once, as soon as it
 //!   has the weapon for it out. A count its pose brings that nothing was told of (a host
 //!   without the lane, a lost packet) plays a plain attack.
+//! - Whether an NPC swims or is in the air (#6407) is a state, told when it changes and again
+//!   while it lasts ([`StateSent`]); a guest's copy takes it when it is drawn at that moment
+//!   ([`CopyMoves`]), as its pose is drawn a little behind.
+//! - Whether an actor limps (#6408) is told the same way: the host's NPCs' by the host, a
+//!   player's by its own game. A hit reaction is told once, by the host, for its NPCs and for
+//!   the players' stand-ins ([`reactions_out`], [`reactions_in`]).
 
 use super::*;
 use crate::attack_anims::{Power, SwingPick};
@@ -20,6 +26,14 @@ use nvf_coop::acts::{Act, Attack, Swing, What, Who};
 pub(super) struct NpcActs {
     pub attacks: u16,
     reloads: u16,
+    /// Whether it swims and whether it is in the air, and how often that changed.
+    moves: (bool, bool),
+    moved: u16,
+    /// Whether it limps, and how often that changed.
+    limps: bool,
+    limped: u16,
+    /// Its hit reactions.
+    reacted: u16,
 }
 
 impl NpcActs {
@@ -34,6 +48,31 @@ impl NpcActs {
         };
         *count = count.wrapping_add(1);
         Some(Act { who: Who::Npc(a.actor), count: *count, what })
+    }
+
+    /// Whether it swims or is in the air now. A swimmer is not in the air.
+    pub fn moves(&mut self, swimming: bool, in_air: bool) {
+        let now = (swimming, in_air && !swimming);
+        if self.moves != now {
+            (self.moves, self.moved) = (now, self.moved.wrapping_add(1));
+        }
+    }
+
+    /// Whether it limps on a crippled leg now.
+    pub fn limps(&mut self, on: bool) {
+        if self.limps != on {
+            (self.limps, self.limped) = (on, self.limped.wrapping_add(1));
+        }
+    }
+
+    /// [`Self::moves`] and [`Self::limps`] as the guests are told them; nothing for one that
+    /// only ever walked.
+    pub fn states(&self, actor: u32) -> impl Iterator<Item = Act> {
+        let (swimming, in_air) = self.moves;
+        let act = |count, what| Act { who: Who::Npc(actor), count, what };
+        let moves = (self.moved != 0 || swimming || in_air).then(|| act(self.moved, What::Moves { swimming, in_air }));
+        let limps = (self.limped != 0 || self.limps).then(|| act(self.limped, What::Limps { on: self.limps }));
+        moves.into_iter().chain(limps)
     }
 }
 
@@ -183,6 +222,8 @@ impl CopyActs {
                 self.waiting.push_back(Waiting { count, since: now, did: Did::Attack(Some(k)) });
             }
             What::Reload { round } => self.waiting.push_back(Waiting { count: 0, since: now, did: Did::Reload(round) }),
+            // States ([`CopyMoves`], [`remote_limps`]), and what is not its combat's to play.
+            What::Moves { .. } | What::Limps { .. } | What::Reacts { .. } => {}
         }
     }
 
@@ -229,9 +270,172 @@ impl CopyActs {
     }
 }
 
-/// How long something told waits for its weapon to be out, seconds [design: an attack shown
-/// later than this answers nothing on the screen].
+/// How long something told waits for its weapon to be out, or a hit reaction for its body,
+/// seconds [design: an attack shown later than this answers nothing on the screen].
 pub(super) const WAIT: f32 = 1.0;
+
+/// What was told of a state of an actor ([`What::Moves`], [`What::Limps`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StateSent {
+    count: u16,
+    /// When it was told last, and when it was first told this (seconds of `Time`).
+    at: f32,
+    since: f32,
+}
+
+impl StateSent {
+    /// Whether `a` is told now: when it changed, and every [`STATE_AGAIN`] while it lasts
+    /// (swimming, in the air, limping) and for [`STATE_SETTLE`] after it ended. `sent`: what
+    /// was told before.
+    pub fn due(sent: &mut Option<Self>, a: &Act, now: f32) -> bool {
+        let walks = matches!(a.what, What::Moves { swimming: false, in_air: false } | What::Limps { on: false });
+        let since = match sent {
+            // It takes one it was told nothing of for a walker.
+            None if walks => return false,
+            Some(s) if s.count == a.count => {
+                if now - s.at < STATE_AGAIN || (walks && now - s.since > STATE_SETTLE) {
+                    return false;
+                }
+                s.since
+            }
+            _ => now,
+        };
+        *sent = Some(Self { count: a.count, at: now, since });
+        true
+    }
+}
+
+/// How often a state is told again, and for how long after its actor is back on its feet
+/// (seconds) [design: a guest that lost all copies of a packet is put right within about a
+/// second].
+const STATE_AGAIN: f32 = 1.0;
+const STATE_SETTLE: f32 = 3.0;
+/// How long a copy keeps on with what it was told and is told no more (seconds) [design:
+/// three of those lost in a row].
+const STATE_LOST: f32 = 4.0;
+
+/// Whether this player limps, and what the others were told of it.
+#[derive(Default)]
+pub(super) struct OwnLimp {
+    on: bool,
+    count: u16,
+    sent: Option<StateSent>,
+}
+
+impl OwnLimp {
+    /// What the others are told now, if anything. `limbs`: this player's; it limps as its own
+    /// body does (`limping.rs`: a crippled leg, not under Ignore Crippled Limbs).
+    pub fn due(&mut self, limbs: Option<&nvf_play::combat::PlayerLimbs>, now: f32) -> Option<(u16, What)> {
+        let on = limbs.is_some_and(|l| !l.ignore_crippled && crate::limping::LEGS.iter().any(|&c| l.crippled(c)));
+        if self.on != on {
+            (self.on, self.count) = (on, self.count.wrapping_add(1));
+        }
+        let what = What::Limps { on };
+        StateSent::due(&mut self.sent, &Act { who: Who::Player(0), count: self.count, what }, now).then_some((self.count, what))
+    }
+}
+
+/// The host's: each hit reaction begun here goes to the guests, its NPCs' and those of the
+/// stand-ins of the players, which every player but its own sees.
+pub(super) fn reactions_out(mut coop: ResMut<Coop>, mut began: MessageReader<crate::deaths::HitReacted>) {
+    if !coop.is_host() || coop.peers.is_empty() {
+        began.clear();
+        return;
+    }
+    for h in began.read() {
+        let coop = &mut *coop;
+        let player = coop.peers.iter().find(|(_, p)| p.actor.is_some_and(|a| a.0 == h.form_id)).map(|(&id, _)| id);
+        // Another place a hit reaction has (-1: none told) is the torso's, as the clip is.
+        let location = u8::try_from(h.location).ok().filter(|l| *l <= nvf_coop::acts::LOCATION_LAST).unwrap_or(0);
+        let n = coop.npc_attacks.entry(h.form_id).or_default();
+        n.reacted = n.reacted.wrapping_add(1);
+        let who = player.map_or(Who::Npc(h.form_id), Who::Player);
+        coop.repl.npc_acts.push(Act { who, count: n.reacted, what: What::Reacts { location } });
+    }
+}
+
+/// A guest's: the hit reactions the host told, played on the copies here. One whose body is
+/// not here yet (still loading) waits for it, [`WAIT`] at most.
+pub(super) fn reactions_in(time: Res<Time>, mut coop: ResMut<Coop>, bodies: Query<&nvf_play::RefVisual, With<crate::locomotion::Locomotion>>, mut out: MessageWriter<nvf_play::combat::ForcedHitReaction>) {
+    if coop.reactions.is_empty() {
+        return;
+    }
+    let here: HashSet<u32> = bodies.iter().map(|b| b.0).collect();
+    for (form_id, location) in reactions_due(&mut coop, time.elapsed_secs(), |r| here.contains(&r)) {
+        out.write(nvf_play::combat::ForcedHitReaction { form_id, location: i32::from(location), by: "the host's hit" });
+    }
+}
+
+/// The reactions to play now, by reference and hit location; what waits for its body stays.
+fn reactions_due(coop: &mut Coop, now: f32, here: impl Fn(u32) -> bool) -> Vec<(u32, u8)> {
+    let Coop { reactions, peers, .. } = coop;
+    let mut due = Vec::new();
+    reactions.retain(|&(who, location, heard)| {
+        let was = due.len();
+        match who {
+            Who::Npc(r) => due.extend(here(r).then_some((r, location))),
+            Who::Player(id) => due.extend(peers.get(&id).into_iter().flat_map(|p| p.references(id)).filter(|&r| here(r)).map(|r| (r, location))),
+        }
+        due.len() == was && now - heard < WAIT
+    });
+    due
+}
+
+/// Who limps here by another game's word (`limping.rs`): on a guest the host's NPCs it told
+/// of, and the other players' bodies.
+pub(super) fn remote_limps(time: Res<Time>, coop: Res<Coop>, limps: Option<ResMut<crate::limping::RemoteLimps>>) {
+    let Some(mut limps) = limps else { return };
+    // One told no more does not limp on ([`STATE_LOST`]).
+    let t = time.elapsed_secs();
+    let on = |(on, at): (bool, f32)| on && t - at <= STATE_LOST;
+    let npcs = coop.npc_limps.iter().filter(|(r, _)| coop.npcs.contains_key(r)).map(|(&r, &told)| (r, on(told)));
+    let players = coop.peers.iter().filter_map(|(&id, p)| Some((id, p, on(p.limps?)))).flat_map(|(id, p, on)| p.references(id).map(move |r| (r, on)));
+    let now: HashMap<u32, bool> = npcs.chain(players).collect();
+    if limps.0 != now {
+        limps.0 = now;
+    }
+}
+
+/// How one of the host's NPCs moves, on a guest.
+#[derive(Debug, Default)]
+pub(super) struct CopyMoves {
+    /// Whether it swims and whether it is in the air at the moment it is drawn at.
+    pub swimming: bool,
+    pub in_air: bool,
+    /// What was told after that moment, and when it was heard.
+    ahead: VecDeque<(f32, bool, bool)>,
+    /// When it was last told.
+    heard: f32,
+}
+
+impl CopyMoves {
+    pub fn told(&mut self, now: f32, swimming: bool, in_air: bool) {
+        self.heard = now;
+        let last = self.ahead.back().map_or((self.swimming, self.in_air), |&(_, s, a)| (s, a));
+        if last != (swimming, in_air) {
+            self.ahead.push_back((now, swimming, in_air));
+        }
+    }
+
+    /// Its copy is drawn as it was at `at`.
+    pub fn drawn_at(&mut self, at: f32) {
+        while let Some(&(_, swimming, in_air)) = self.ahead.front().filter(|(heard, ..)| *heard <= at) {
+            (self.swimming, self.in_air) = (swimming, in_air);
+            self.ahead.pop_front();
+        }
+    }
+
+    /// Not told for longer than it is told again: its host started again, or the news that it
+    /// ended was lost. It walks.
+    pub fn lost(&self, now: f32) -> bool {
+        now - self.heard > STATE_LOST
+    }
+
+    /// It walks and nothing else was told: the same as nothing kept.
+    pub fn walks(&self) -> bool {
+        !self.swimming && !self.in_air && self.ahead.is_empty()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -303,7 +507,7 @@ mod tests {
         assert_eq!(n.note(&asked(false, Move::Reload, None, None), None), Some(Act { who: Who::Npc(7), count: 1, what: What::Reload { round: false } }));
         assert_eq!(n.note(&asked(false, Move::ReloadRound, None, None), None), Some(Act { who: Who::Npc(7), count: 2, what: What::Reload { round: true } }));
         assert_eq!((n.note(&asked(true, Move::BlockHit, None, None), None), n.note(&asked(true, Move::Recoil, None, None), None)), (None, None));
-        assert_eq!(n, NpcActs { attacks: 1, reloads: 2 });
+        assert_eq!(n, NpcActs { attacks: 1, reloads: 2, ..NpcActs::default() });
         assert_eq!((copied_reload(7, None, false).kind, copied_reload(7, None, true).kind), (Move::Reload, Move::ReloadRound));
     }
 
@@ -476,5 +680,182 @@ mod tests {
         assert_eq!(plays(&mut c, 0.0, true), [POWER]);
         c.told(&act(2, attack::POWER), 0.0);
         assert_eq!(plays(&mut c, 0.0, true), [POWER]);
+    }
+
+    /// #6407: swimming and in the air are told when they change, a swimmer is not in the
+    /// air, and an NPC that only walks is told nothing of.
+    #[test]
+    fn how_an_npc_moves_is_told_when_it_changes() {
+        let mut n = NpcActs::default();
+        n.moves(false, false);
+        assert_eq!(n.states(7).count(), 0);
+        let mut say = |swimming, in_air| {
+            n.moves(swimming, in_air);
+            n.states(7).next().map(|a| (a.count, a.what))
+        };
+        assert_eq!(say(true, true), Some((1, What::Moves { swimming: true, in_air: false })));
+        assert_eq!(say(true, false), Some((1, What::Moves { swimming: true, in_air: false })));
+        assert_eq!(say(false, true), Some((2, What::Moves { swimming: false, in_air: true })));
+        assert_eq!(say(false, false), Some((3, What::Moves { swimming: false, in_air: false })));
+    }
+
+    #[test]
+    fn how_an_npc_moves_is_told_again_while_it_lasts() {
+        let act = |count, swimming| Act { who: Who::Npc(7), count, what: What::Moves { swimming, in_air: false } };
+        let mut sent = None;
+        assert!(!StateSent::due(&mut sent, &act(4, false), 0.0), "a walker is what the guest takes it for");
+        assert!(StateSent::due(&mut sent, &act(5, true), 0.0));
+        assert!(!StateSent::due(&mut sent, &act(5, true), 0.5));
+        for t in 1..20 {
+            assert!(StateSent::due(&mut sent, &act(5, true), t as f32), "still swimming at {t}");
+        }
+        assert!(StateSent::due(&mut sent, &act(6, false), 19.1), "out of the water, at once");
+        assert!(StateSent::due(&mut sent, &act(6, false), 20.2));
+        assert!(!StateSent::due(&mut sent, &act(6, false), 30.0), "told often enough");
+    }
+
+    /// A copy is drawn a little behind: it leaves the ground when its pose does.
+    #[test]
+    fn a_copy_moves_as_it_did_when_it_is_drawn() {
+        let mut c = CopyMoves::default();
+        c.told(1.0, false, true);
+        c.told(1.2, false, true);
+        c.told(1.5, false, false);
+        for (at, in_air) in [(0.9, false), (1.0, true), (1.4, true), (1.5, false)] {
+            c.drawn_at(at);
+            assert_eq!((c.in_air, c.swimming), (in_air, false), "at {at}");
+        }
+        assert!(c.walks());
+        // Two changes between two frames: the newest.
+        c.told(2.0, false, true);
+        c.told(2.1, true, false);
+        assert!(!c.walks());
+        c.drawn_at(3.0);
+        assert!(c.swimming && !c.in_air);
+    }
+
+    /// Its host started again, or the news that it ended was lost: it does not swim on.
+    #[test]
+    fn a_copy_told_no_more_walks_again() {
+        let mut m = CopyMoves::default();
+        m.told(1.0, true, false);
+        m.drawn_at(1.0);
+        m.told(1.0 + STATE_AGAIN, true, false);
+        assert!(m.swimming && !m.lost(1.0 + STATE_LOST) && !m.lost(2.0 + STATE_LOST));
+        assert!(m.lost(2.1 + STATE_LOST));
+    }
+
+    /// #6408: a limp is told when it begins and ends, beside how the NPC moves.
+    #[test]
+    fn a_limp_is_told_when_it_begins_and_ends() {
+        let mut n = NpcActs::default();
+        n.limps(false);
+        assert_eq!(n.states(7).count(), 0);
+        n.limps(true);
+        n.limps(true);
+        n.moves(true, false);
+        let told: Vec<_> = n.states(7).map(|a| (a.count, a.what)).collect();
+        assert_eq!(told, [(1, What::Moves { swimming: true, in_air: false }), (1, What::Limps { on: true })]);
+        n.limps(false);
+        assert_eq!(n.states(7).last().map(|a| (a.count, a.what)), Some((2, What::Limps { on: false })));
+        let mut sent = None;
+        let act = |on: bool| Act { who: Who::Npc(7), count: u16::from(!on) + 1, what: What::Limps { on } };
+        assert!(StateSent::due(&mut sent, &act(true), 0.0) && StateSent::due(&mut sent, &act(true), 1.0) && StateSent::due(&mut sent, &act(false), 1.1));
+        assert!(!StateSent::due(&mut sent, &act(false), 9.0));
+    }
+
+    #[test]
+    fn a_player_tells_its_limp_unless_it_ignores_it() {
+        let mut limbs = nvf_play::combat::PlayerLimbs::default();
+        let mut own = OwnLimp::default();
+        assert_eq!(own.due(Some(&limbs), 0.0), None);
+        // The left leg: Left Mobility Condition, 29.
+        limbs.condition[4] = 0.0;
+        assert_eq!(own.due(Some(&limbs), 0.1), Some((1, What::Limps { on: true })));
+        assert_eq!(own.due(Some(&limbs), 0.2), None);
+        limbs.ignore_crippled = true;
+        assert_eq!(own.due(Some(&limbs), 0.3), Some((2, What::Limps { on: false })));
+        // An arm does not limp.
+        assert_eq!(OwnLimp::default().due(Some(&nvf_play::combat::PlayerLimbs { condition: [100.0, 100.0, 0.0, 0.0, 100.0, 100.0, 100.0], ..Default::default() }), 0.0), None);
+    }
+
+    /// The host tells the reactions of its NPCs and of the players' stand-ins, these by the
+    /// player; a guest's game tells none.
+    #[test]
+    fn the_hosts_hit_reactions_go_out_a_stand_ins_by_its_player() {
+        use crate::deaths::HitReacted;
+        let mut app = App::new();
+        app.add_message::<HitReacted>().add_systems(Update, reactions_out);
+        let mut coop = Coop::new("Host".into());
+        coop.host_local(None).expect("a loopback lobby");
+        coop.peers.insert(2, Peer { actor: Some(FormId(0x00AB_0001)), ..Default::default() });
+        app.insert_resource(coop);
+        for (form_id, location) in [(0x0010_4C16, 3), (0x00AB_0001, 0), (0x0010_4C16, -1)] {
+            app.world_mut().write_message(HitReacted { form_id, location });
+        }
+        app.update();
+        let told: Vec<_> = app.world().resource::<Coop>().repl.npc_acts.iter().map(|a| (a.who, a.count, a.what)).collect();
+        let at = |location| What::Reacts { location };
+        assert_eq!(told, [(Who::Npc(0x0010_4C16), 1, at(3)), (Who::Player(2), 1, at(0)), (Who::Npc(0x0010_4C16), 2, at(0))]);
+    }
+
+    #[test]
+    fn a_guest_plays_the_reactions_it_was_told_once_the_body_is_here() {
+        let mut coop = Coop::new("Guest".into());
+        coop.peers.insert(3, Peer::default());
+        coop.reactions = vec![(Who::Npc(7), 5, 0.0), (Who::Npc(8), 1, 0.0), (Who::Player(3), 2, 0.0), (Who::Player(4), 2, 0.0)];
+        assert_eq!(reactions_due(&mut coop, 0.0, |r| r != 8), [(7, 5), (PUPPET_REF + 3, 2)], "8's body is not here, nor is player 4");
+        assert!(reactions_due(&mut coop, 0.5, |_| false).is_empty());
+        assert_eq!(reactions_due(&mut coop, 0.6, |_| true), [(8, 1)], "it came in time, and what played does not play again");
+        coop.reactions = vec![(Who::Npc(8), 1, 0.0)];
+        assert!(reactions_due(&mut coop, WAIT, |_| false).is_empty());
+        assert!(coop.reactions.is_empty(), "let go: a stagger this late answers nothing");
+    }
+
+    /// A limp told before its NPC's first pose is kept, so one that came near or a guest that
+    /// joined late has it as soon as the NPC is here.
+    #[test]
+    fn a_limp_told_before_its_npc_is_here_is_kept() {
+        use crate::limping::RemoteLimps;
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<RemoteLimps>().add_systems(Update, remote_limps);
+        let mut coop = Coop::new("Guest".into());
+        coop.npc_limps = [(9, (true, 0.0))].into();
+        app.insert_resource(coop);
+        app.update();
+        assert!(app.world().resource::<RemoteLimps>().0.is_empty());
+        app.world_mut().resource_mut::<Coop>().npcs.insert(9, NpcTrack::default());
+        app.update();
+        assert_eq!(app.world().resource::<RemoteLimps>().0, HashMap::from([(9, true)]));
+    }
+
+    /// A guest that joins while an NPC limps is told at once: what the others were told is
+    /// kept for each of them.
+    #[test]
+    fn a_guest_that_joins_late_is_told_of_a_limp_that_lasts() {
+        let mut npc = NpcActs::default();
+        npc.limps(true);
+        let limp = npc.states(9).find(|a| matches!(a.what, What::Limps { .. })).expect("told while it lasts");
+        let (mut first, mut late) = (None, None);
+        assert!(StateSent::due(&mut first, &limp, 0.0));
+        assert!(!StateSent::due(&mut first, &limp, 0.5));
+        assert!(StateSent::due(&mut late, &limp, 0.5));
+    }
+
+    #[test]
+    fn a_guest_has_the_limps_it_was_told() {
+        use crate::limping::RemoteLimps;
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<RemoteLimps>().add_systems(Update, remote_limps);
+        let mut coop = Coop::new("Guest".into());
+        coop.peers.insert(3, Peer { limps: Some((true, 0.0)), ..Default::default() });
+        coop.peers.insert(1, Peer::default());
+        coop.npcs.insert(9, NpcTrack::default());
+        coop.npcs.insert(11, NpcTrack::default());
+        coop.npc_limps = [(9, (true, 0.0)), (10, (true, 0.0)), (11, (true, -5.0))].into();
+        app.insert_resource(coop);
+        app.update();
+        // One that said nothing is left to this game's own limbs.
+        assert_eq!(app.world().resource::<RemoteLimps>().0, HashMap::from([(9, true), (11, false), (PUPPET_REF + 3, true)]), "9 was told just now, 11 too long ago");
     }
 }

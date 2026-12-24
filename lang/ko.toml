@@ -5,10 +5,16 @@
 name = "한국어"
 
 [words]
+"Enter: Save   Esc: Cancel" = "Enter: 저장   Esc: 취소"
+"Esc: Cancel" = "Esc: 취소"
 "Import original game save" = "원작 세이브 가져오기"
 "Browse for save file..." = "세이브 파일 찾아보기..."
 "Fallout: New Vegas Save" = "Fallout New Vegas 세이브"
+"Left/Right: Adjust   Enter: Accept   Esc: Cancel" = "좌/우: 조정   Enter: 적용   Esc: 취소"
+"Left/Right: Adjust   Enter: Accept   R: Default   Esc: Cancel" = "좌/우: 조정   Enter: 적용   R: 기본값   Esc: 취소"
 "Looking for original saves…" = "원작 세이브 찾는 중…"
+"Mod Configuration ({count})" = "모드 설정 ({count})"
+"Press a control..." = "조작 키를 누르세요..."
 "Restart required" = "재시작 필요"
 "Waiting for file selection…" = "파일 선택 대기 중…"
 "Importing save…" = "세이브 가져오는 중…"
@@ -3212,6 +3218,8 @@ name = "한국어"
 "The host did not answer." = "호스트가 응답하지 않았습니다."
 "The host is busy. Try again in a moment." = "호스트가 바쁩니다. 잠시 뒤 다시 시도하세요."
 "The lobby's difficulty lock is on." = "로비의 난이도가 고정되어 있습니다."
+"Lock V.A.T.S. style" = "V.A.T.S. 방식 고정"
+"Off: each player keeps their own V.A.T.S. style. Any other style is what the V.A.T.S. key starts for every player in the lobby, the host too; their own rows are greyed." = "끄기: 각 플레이어가 자신의 V.A.T.S. 방식을 유지합니다. 방식을 지정하면 호스트를 포함한 로비의 모든 플레이어가 V.A.T.S. 키를 눌렀을 때 지정한 방식으로 시작되며, 개인 V.A.T.S. 방식 설정을 변경할 수 없습니다."
 "Too far away to talk." = "너무 멀어서 대화할 수 없습니다."
 
 # Co-op voice chat

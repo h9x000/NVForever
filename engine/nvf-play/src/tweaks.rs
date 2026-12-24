@@ -4206,6 +4206,7 @@ mod tests {
         app.insert_resource(IdleHold {
             added: None,
             frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+            ..Default::default()
         });
         control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::LastWeapon, true);
         app.update();
@@ -4249,6 +4250,7 @@ mod tests {
         app.insert_resource(IdleHold {
             added: None,
             frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+            ..Default::default()
         });
         control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::DropWeapon, true);
         app.update();

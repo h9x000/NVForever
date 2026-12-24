@@ -886,9 +886,8 @@ pub enum Event {
     /// a new stream from the host on a guest, id 0): what was sent on it before may be
     /// lost, so the layer above sends its whole state again.
     RelReset { id: u8 },
-    /// Guest `id`'s game started again (the host's: a Hello with a new token at the guest's
-    /// address, within the grace): its counters start over. A known token coming back
-    /// (the host was silent a while) is not this: nothing of its was lost.
+    /// The host recognized a new run for guest `id` by a new token or a local
+    /// port handoff. The guest's counters start over.
     Restarted { id: u8 },
     /// Some of the host's NPCs, as it draws them (guests only).
     Npcs(Vec<NpcState>),
@@ -1690,12 +1689,12 @@ impl Session {
         }
     }
 
-    /// This player's own newest attack, its state's `count`th: to the host, or from the host
-    /// to every guest that negotiated the lane ([`COPIES`] times). Sent before the state
-    /// that counts it.
-    pub fn send_own_attack(&self, count: u16, attack: acts::Attack) {
+    /// What this player did, its `count`th of that kind: to the host, or from the host to
+    /// every guest that negotiated the lane ([`COPIES`] times). An attack goes before the
+    /// state that counts it, with that state's count.
+    pub fn send_own_act(&self, count: u16, what: acts::What) {
         let Some(id) = self.id() else { return };
-        self.to_all_copies(&Msg::Acts(vec![Act { who: Who::Player(id), count, what: acts::What::Attack(attack) }]));
+        self.to_all_copies(&Msg::Acts(vec![Act { who: Who::Player(id), count, what }]));
     }
 
     /// Guest `except`'s door [`Event::Door`], once the game's own checks passed: to every
@@ -3266,9 +3265,9 @@ impl Link {
         self.with(|s| s.send_npc_acts(to, acts));
     }
 
-    /// [`Session::send_own_attack`].
-    pub fn send_own_attack(&self, count: u16, attack: acts::Attack) {
-        self.with(|s| s.send_own_attack(count, attack));
+    /// [`Session::send_own_act`].
+    pub fn send_own_act(&self, count: u16, what: acts::What) {
+        self.with(|s| s.send_own_act(count, what));
     }
 
 
@@ -5543,6 +5542,15 @@ mod tests {
         assert!(fresh(8, 7) && !fresh(7, 8) && !fresh(7, 7));
         assert!(fresh(1, 5000));
         assert!(fresh(0, u32::MAX));
+    }
+
+    #[test]
+    fn a_sequence_gap_does_not_tell_an_observer_that_a_guest_restarted() {
+        let (_, _, mut observer, now) = host_with_raw_guest();
+        observer.guest_handle(Msg::State { id: 2, seq: 5000, state: state(1.0) }, addr(1), now);
+        observer.take_events();
+        observer.guest_handle(Msg::State { id: 2, seq: 1, state: state(2.0) }, addr(1), now);
+        assert_eq!(observer.take_events(), vec![Event::State { id: 2, state: state(2.0) }]);
     }
 
     /// A guest whose packets stop is lost, not dropped, and gets its own id back when it

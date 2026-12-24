@@ -286,6 +286,13 @@ fn one_script_package<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<F
     })
 }
 
+/// `RefExtra::put_from`: two places, each a cell and a position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PutFrom {
+    pub from: (FormId, [f32; 3]),
+    pub to: (FormId, [f32; 3]),
+}
+
 /// Per-reference state the Layer 4 world does not keep.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefExtra {
@@ -397,12 +404,22 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// Where the actor stood when it was put at the place of a package no door leads to,
+    /// and where that was (cell, position): from there it goes back the same way, as no
+    /// door leads back either (`fnv_ai`, packages.md §11, issue #2405).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub put_from: Option<PutFrom>,
     /// The actor reached the location of a current package whose type has no done state
     /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
     /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
     /// is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_reached: bool,
+    /// The current package's begin script made the package's own conditions fail: the
+    /// periodic choice lets it go on to its goal ([`Game::update_package`], #9863). Cleared
+    /// when a package is chosen, or once the conditions pass again.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_begun_past: bool,
     /// The last periodic choice (or schedule duration end) wanted another package but
     /// Continue If PC Near held the current one with the player in the cell: what
     /// IsContinuingPackagePCNear reads ([`Game::continuing_package_pc_near`], #7376).
@@ -777,7 +794,7 @@ pub struct FormChanges {
     pub lod_apocalypse: bool,
 }
 
-/// Runtime-only bookkeeping for #4345; never saved or replicated.
+/// Runtime bookkeeping for #4345. Only positive membership can enter a game checkpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AidEffectState {
     #[default]
@@ -2672,6 +2689,12 @@ pub struct Game<'a> {
     /// Doors locked or unlocked by packages' door flags (`crate::ai`), for the engine's
     /// log: actor, package, locked (else unlocked), how many. Not part of the saved state.
     pub package_door_notes: Vec<(FormId, FormId, bool, usize)>,
+    /// Actors whose last choice found no package: every package of their list with why it
+    /// was turned down (`crate::ai`, #9863). Not part of the saved state.
+    pub package_refusals: BTreeMap<FormId, Vec<(FormId, crate::package::PackageCheck)>>,
+    /// Those of [`Game::package_refusals`] that are new or have other reasons since the
+    /// engine's log last took them. Not part of the saved state.
+    pub package_none_notes: BTreeSet<FormId>,
     /// A script moved the clock by more than [`crate::ai::SCRIPT_HOUR_JUMP`] since the
     /// engine last took it ([`Game::take_hour_jump`], #2353). Not part of the saved state.
     pub hour_jump: Option<HourJump>,
@@ -2757,6 +2780,9 @@ pub struct Game<'a> {
     /// actor ([`Game::coop_actors`]), as that player's game told it (`crate::coop`, the
     /// trigger notes). Only forms that are perks of the load order. Not saved.
     pub coop_player_perks: BTreeMap<FormId, BTreeSet<FormId>>,
+    /// A co-op host's: the weapon each other player's actor has in hand, as its player last
+    /// told it (none: bare hands). Its inventory in this world does not hold it. Not saved.
+    pub coop_weapons: BTreeMap<FormId, FormId>,
     /// A co-op host's: the player a perk-trigger script run is on behalf of, while it runs
     /// (another player's actor that walked into a perk trigger): the script's `player` is
     /// that player for `HasPerk`, and what it shows or plays for "the player" goes to that
@@ -3319,6 +3345,10 @@ pub struct Game<'a> {
     /// The reference whose own OnLoad block is running now, if any (the innermost);
     /// not saved. SetUnconscious reads it (`RefExtra::unconscious_on_load`).
     pub onload_of: Option<FormId>,
+    /// The OnLoad blocks of a place are running because it loads ([`Game::set_loaded`]),
+    /// or those left over by a restored save, not one queued by an Enable or a placing
+    /// during play; not saved. See [`Game::dressing_place`].
+    pub place_loading: bool,
     /// Encounter zones given their level so far (`crate::zones`, when a cell loads: the
     /// zone's first entry); not saved. For the game digest test aid.
     pub zone_levels_set: u64,
@@ -3629,6 +3659,13 @@ pub struct GameSnapshot {
     pub forms: FormChanges,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<ActiveEffect>,
+    /// Native checkpoint membership: (effect ID, first marked ID), not FormIDs.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_aid_ingestions"
+    )]
+    pub aid_ingestions_v1: Vec<(u32, u32)>,
     #[serde(default)]
     pub next_effect: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3943,7 +3980,33 @@ impl GameSnapshot {
         self.sim.deleted_created.retain(|_, &mut b| !gone(b));
         n += before - self.sim.deleted_created.len();
         let before = self.effects.len();
-        self.effects.retain(|e| !gone(e.effect) && !gone(e.source) && !gone(e.target) && !e.script.is_some_and(&gone));
+        // Validate relationships against the pre-cleanup list: once a bad
+        // anchor or dangling row is gone, it can look like valid history.
+        self.aid_ingestions_v1 =
+            checked_aid_memberships(&self.effects, self.next_effect, &self.aid_ingestions_v1);
+        let mut unreliable_aid_pools = BTreeSet::new();
+        let has_memberships = !self.aid_ingestions_v1.is_empty();
+        self.effects.retain(|e| {
+            let keep = !gone(e.effect)
+                && !gone(e.source)
+                && !gone(e.target)
+                && !e.script.is_some_and(&gone);
+            if !keep
+                && has_memberships
+                && e.change.is_some_and(|c| {
+                    c.kind == crate::aid::ChangeKind::Modifier
+                        && c.applied != 0.0
+                        && !c.permanent_pool
+                        && matches!(
+                            c.code,
+                            crate::actor_values::HEALTH | crate::actor_values::ENDURANCE
+                        )
+                })
+            {
+                unreliable_aid_pools.insert(e.target);
+            }
+            keep
+        });
         n += before - self.effects.len();
         // A co-op player's effects go as the game's own player's do; its inventory and
         // values are keyed by form, which the remap already dropped.
@@ -3953,6 +4016,24 @@ impl GameSnapshot {
             n += before - p.effects.len();
         }
         let live: BTreeSet<u32> = self.effects.iter().map(|e| e.id).collect();
+        if has_memberships {
+            let withheld: BTreeSet<_> = self
+                .effects
+                .iter()
+                .filter(|e| unreliable_aid_pools.contains(&e.target))
+                .map(|e| e.id)
+                .collect();
+            // Reject whole groups, not individual rows, and keep the sanitized
+            // result in the snapshot: other loaders can serialize it again.
+            let groups: BTreeSet<_> = self
+                .aid_ingestions_v1
+                .iter()
+                .filter(|(id, _)| !live.contains(id) || withheld.contains(id))
+                .map(|(_, group)| *group)
+                .collect();
+            self.aid_ingestions_v1
+                .retain(|(_, group)| !groups.contains(group));
+        }
         let before = self.instances.len();
         self.instances.retain(|(k, inst)| {
             let key_gone = match k {
@@ -3984,6 +4065,39 @@ impl GameSnapshot {
         }
         n
     }
+}
+
+fn checked_aid_memberships(
+    effects: &[ActiveEffect],
+    next_effect: u32,
+    memberships: &[(u32, u32)],
+) -> Vec<(u32, u32)> {
+    crate::aid::aid_ingestion_slots(effects, next_effect, memberships)
+        .into_iter()
+        .map(|(index, group)| (effects[index].id, group))
+        .collect()
+}
+
+/// Check the saved relationships before FormIDs are rewritten. A lossy remap
+/// (for example a malformed header with duplicate plugin names) cannot turn
+/// distinct actors or sources into evidence of a shared ingestion.
+pub fn aid_ingestions_before_remap(
+    game: &serde_json::Value,
+    memberships: &[(u32, u32)],
+) -> Vec<(u32, u32)> {
+    #[derive(serde::Deserialize)]
+    struct EffectList {
+        effects: Vec<ActiveEffect>,
+        next_effect: u32,
+    }
+    if memberships.is_empty() {
+        return Vec::new();
+    }
+    serde::Deserialize::deserialize(game)
+        .map(|saved: EffectList| {
+            checked_aid_memberships(&saved.effects, saved.next_effect, memberships)
+        })
+        .unwrap_or_default()
 }
 
 pub const SNAPSHOT_FORMAT: &str = "fnv.game.state/1";
@@ -4607,6 +4721,8 @@ impl<'a> Game<'a> {
             brought_along: BTreeSet::new(),
             door_pursuits: Default::default(),
             package_door_notes: Vec::new(),
+            package_refusals: BTreeMap::new(),
+            package_none_notes: BTreeSet::new(),
             hour_jump: None,
             rest: Default::default(),
             detection: Default::default(),
@@ -4638,6 +4754,7 @@ impl<'a> Game<'a> {
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
             coop_player_perks: BTreeMap::new(),
+            coop_weapons: BTreeMap::new(),
             coop_acting: None,
             coop_notices: Vec::new(),
             coop_player_vars: BTreeMap::new(),
@@ -4797,6 +4914,7 @@ impl<'a> Game<'a> {
             restored_onload: Vec::new(),
             onload_runs: 0,
             onload_of: None,
+            place_loading: false,
             zone_levels_set: 0,
             scripts_held: BTreeSet::new(),
             door_gates: Default::default(),
@@ -7852,6 +7970,7 @@ impl<'a> Game<'a> {
         }
         // After a restore (`Game::queue_template_onloads`): alive when its turn comes.
         let due = self.restored_onload.clone();
+        let outer_loading = std::mem::replace(&mut self.place_loading, true);
         for r in due {
             if !self.restored_onload.contains(&r) {
                 continue;
@@ -7861,6 +7980,7 @@ impl<'a> Game<'a> {
                 self.ref_event(r, event::ON_LOAD, None, None);
             }
         }
+        self.place_loading = outer_loading;
         for (r, ev, by) in std::mem::take(&mut self.queued_ref_events) {
             if world_logic || r == FormId::PLAYER_REF {
                 self.ref_event(r, ev, Some(Value::Ref(r.0)), by);
@@ -9932,6 +10052,14 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether a reference's own OnLoad block is running because its place loads: a limb it
+    /// takes now dresses the place (docs/spec-notes/dismemberment.md §5, #9164). One that a
+    /// script enabled or placed during play runs its OnLoad in front of the player, and its
+    /// limbs go as any other's.
+    pub fn dressing_place(&self) -> bool {
+        self.place_loading && self.onload_of.is_some()
+    }
+
     /// Make `cells` the loaded set; scripted references now in newly loaded cells get
     /// OnLoad, disabled actors except (#6018) [hypothesis: OnLoad runs when the cell a
     /// reference is in now is loaded; observed for a disabled non-actor, below; a moved one
@@ -10012,6 +10140,7 @@ impl<'a> Game<'a> {
                 (refs, others)
             })
             .collect();
+        let outer_loading = std::mem::replace(&mut self.place_loading, true);
         for (refs, others) in chosen {
             for r in refs {
                 // A disabled actor runs no OnLoad here (#6018); Enable queues one
@@ -10034,6 +10163,7 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        self.place_loading = outer_loading;
         (crate::ext_calls::EXTENDER.jg8_loaded)(self, &first_seen, levels_before);
         for cell in left {
             self.queue_code_mod_event(crate::code_mod::Event::Cell { cell, attached: false });
@@ -11883,6 +12013,16 @@ impl<'a> Game<'a> {
                 .iter()
                 .map(ActiveEffect::without_aid_runtime_state)
                 .collect(),
+            aid_ingestions_v1: self
+                .effects
+                .iter()
+                .filter(|e| {
+                    !self.coop_guest
+                        && self.as_player(e.target) != FormId::PLAYER_REF
+                        && !self.world.is_transient_reference(e.target)
+                })
+                .filter_map(|e| Some((e.id, e.ingestion_group()?)))
+                .collect(),
             next_effect: self.next_effect,
             image_modifiers: self.image_modifiers.clone(),
             locks: self.locks.clone(),
@@ -12112,6 +12252,7 @@ impl<'a> Game<'a> {
         }
         let pos: u128 = s.rng_word_pos.parse().map_err(|_| format!("bad rng_word_pos {:?}", s.rng_word_pos))?;
         g.rng.set_word_pos(pos);
+        g.restore_aid_ingestions(&s.aid_ingestions_v1);
         Ok(g)
     }
 
@@ -12270,6 +12411,14 @@ pub fn arg_json(data: &GameData, a: &ArgValue) -> serde_json::Value {
         ArgValue::Vars(v) => json!(v.iter().map(|x| x.num()).collect::<Vec<_>>()),
         ArgValue::Int32(i) => json!(i),
     }
+}
+
+/// Read optional instance membership in both identity and remapped native loads.
+pub fn deserialize_aid_ingestions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(u32, u32)>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
 }
 
 /// The position of effect `id` in `effects`: `hint` when the effect there has that id,
