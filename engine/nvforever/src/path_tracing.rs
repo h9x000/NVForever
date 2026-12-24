@@ -39,6 +39,7 @@ pub(crate) mod mirror;
 pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
+pub(crate) mod shade;
 pub(crate) mod trace;
 pub(crate) mod water_guides;
 pub(crate) mod window;
@@ -167,6 +168,7 @@ impl Plugin for PathTracingPlugin {
         settings::build(app);
         scene::build(app);
         materials::build(app);
+        shade::build(app);
         lights::build(app);
         clouds::build(app);
         frame::build(app);
