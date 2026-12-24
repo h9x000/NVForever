@@ -588,6 +588,13 @@ pub struct SessionLight {
     preset_scale: f32,
 }
 
+impl SessionLight {
+    /// The base object (LIGH) the light was placed from.
+    pub(crate) fn base(&self) -> u32 {
+        self.base
+    }
+}
+
 #[cfg(test)]
 impl SessionLight {
     pub(crate) fn test_stub() -> Self {

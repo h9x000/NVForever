@@ -216,6 +216,8 @@ impl Lamp {
 pub const LAMP_NATURAL: u32 = 1;
 /// `Lamp::flags`: it flickers, moves or has just been lit.
 pub const LAMP_QUICK: u32 = 2;
+/// `Lamp::flags`: it stands for bounced light and has no lamp; neither a highlight nor the air shows it.
+pub const LAMP_FILL: u32 = 4;
 
 /// `PtCloud`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -113,7 +113,8 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let lobe = pt_specular(v.bsdf, way.dir);
         let light = way.light * every;
         let diffuse = light * pt_diffuse(v.bsdf, way.dir);
-        let specular = light * lobe.value * pt_direct_part(way.density, lobe.density * specular_chance, shares);
+        let shine = select(1.0, 0.0, (lamp.flags & PT_LAMP_FILL) != 0u);
+        let specular = light * lobe.value * (shine * pt_direct_part(way.density, lobe.density * specular_chance, shares));
         let wanted = pt_luminance(diffuse * v.diffuse_color + specular);
         if wanted > 0.0 {
             pt_offer(&first, way.dir, way.reach, diffuse, specular, wanted, row, false);
@@ -202,7 +203,7 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
         let r2 = lamp.radius * lamp.radius;
         let along = dot(to, dir);
         let off2 = max(d2 - along * along, 0.0);
-        if d2 >= lamp.range * lamp.range || along <= 0.0 || off2 >= r2 || r2 >= 0.95 * d2 {
+        if (lamp.flags & PT_LAMP_FILL) != 0u || d2 >= lamp.range * lamp.range || along <= 0.0 || off2 >= r2 || r2 >= 0.95 * d2 {
             continue;
         }
         let sin2 = r2 / d2;

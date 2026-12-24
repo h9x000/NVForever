@@ -49,6 +49,7 @@ struct PtInfo {
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
 const PT_LAMP_QUICK: u32 = 2u;       // it flickers, moves or has just been lit: what is averaged over frames hurries
+const PT_LAMP_FILL: u32 = 4u;        // it stands for bounced light and has no lamp: no highlight on a surface, no glow round it in the air
 const PT_INFO_SKY: u32 = 1u;         // a ray that misses sees the sky cube (exteriors), else `ambient`
 
 // `flags`: its material's (PT_FLAG_*), here so that a ray's candidates need no material row. `tag`:
