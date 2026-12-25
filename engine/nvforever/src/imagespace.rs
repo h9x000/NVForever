@@ -89,7 +89,9 @@ pub struct ImageSpaceGrade {
     /// Depth of field: strength, distance, range (game units), the target's distance
     /// along the view (below 0: the point under the screen's centre).
     pub dof: Vec4,
-    /// Depth of field: use target (0/1), the flags, the camera's near plane.
+    /// Depth of field: use target (0/1), the flags, the camera's near plane, and whether what is
+    /// sharp stays out of the blur beside it (0/1; path tracing's alone [design]: without it the
+    /// picture stays as it was).
     pub dof_mode: Vec4,
     /// Motion blur: the strength (set by `update_grade`; `update_motion` turns it into
     /// the exposure in frames, 0 for none), the depth nearer than which the player's own
@@ -901,7 +903,7 @@ pub(crate) fn update_grade(
         // the grade).
         vats_tint: vats_tint(nvf_play::interface::AMBER_RGB).with_w(if vats.as_deref().is_some_and(|v| v.style() == nvf_play::vats_classic::VatsStyle::Classic) { nvf_play::vats_classic::DARKEN } else { 0.0 }),
         dof: Vec4::new(dof.strength, dof.distance, dof.range, focus),
-        dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), 0.0),
+        dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), f32::from(u8::from(crate::path_tracing::on()))),
         motion: Vec4::new(motion, near.map_or(0.0, |n| n / MOTION_SHARP), MOTION_MAX_REACH, 0.0),
         reproject: Mat4::IDENTITY,
         photo: combine_post_look(preset_vals.post.finish(), photo.as_deref().map_or([0.0; 4], |p| p.finish())),
