@@ -112,11 +112,15 @@ fn the_refusal_wakes_the_rows_readers() {
     let mut world = World::new();
     let g = everything();
     world.insert_resource(g);
+    world.insert_resource(crate::sky::SkyState::default());
     let follow = world.register_system(follow);
     let changed = |world: &mut World| {
         world.clear_trackers();
         world.run_system(follow).unwrap();
-        world.is_resource_changed::<Graphics>()
+        let changed = world.is_resource_changed::<Graphics>();
+        // The sky sets a room's fog and clear colour again, which are others while it acts.
+        assert_eq!(world.is_resource_changed::<crate::sky::SkyState>(), changed);
+        changed
     };
     test_as(false, || {
         assert!(!changed(&mut world));

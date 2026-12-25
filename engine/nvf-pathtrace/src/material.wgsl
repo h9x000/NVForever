@@ -36,8 +36,9 @@ struct PtSurface {
     has_lamp: bool,
 }
 
-// ---- Vertex fetch, until scene.wgsl's is merged: attributes as contract.wgsl's PtGeometry places
-// them, 32-bit floats and 32-bit indices. ----
+// ---- Vertex fetch: attributes as contract.wgsl's PtGeometry places them, 32-bit floats and 32-bit
+// indices. scene.wgsl has its own for rays; this one stands apart, so that surface.rs checks this file
+// without the scene's structures. ----
 
 struct PtMVertices {
     geometry: PtGeometry,

@@ -48,7 +48,7 @@ itself is given up on. An error that NGX only logs counts as a failed call.
 | `kBufferTypeAlbedo` | Rgba16Float | base colour x (1 - metallic), linear | 0.5 |
 | `kBufferTypeSpecularAlbedo` | Rgba16Float | the split sum's weight of F0, by the guide's own fit | 0 |
 | `kBufferTypeNormalRoughness` | Rgba16Float | world shading normal; roughness in alpha | 0, 0 |
-| `kBufferTypeSpecularHitDistance` | R32Float | the specular ray's length in units; none: 65504 | 65504 |
+| `kBufferTypeSpecularHitDistance` | R32Float | the specular ray's length in units; one that met nothing: 60000 | 65504 |
 
 All at the render size [documented: the guide, 3.4.1 to 3.4.9]. They come from the raster surfaces
 (`contract.wgsl`, "THE SURFACES"), so only the hit distance has noise.
@@ -58,6 +58,9 @@ All at the render size [documented: the guide, 3.4.1 to 3.4.9]. They come from t
 - **Normals** are world space, as the guide requires when Ray Reconstruction works out the
   reflections' motion itself (3.4.3), which it does here from the hit distance and the matrices
   (3.4.9): the engine has no specular motion vectors.
+- **The hit distance** of a pixel whose first ray was a diffuse one, and that has no highlight, is its
+  neighbours' of the same kind of surface (the harmonic mean of the nearest eight, else of the ring around
+  them) [design]: "far away" there would have the reflection move as the sky's does.
 - **Specular albedo** is checked against a numerical integral of GGX with Smith's masking, within
   0.015 (`guides/tests.rs`).
 - **Depth and motion** are the ones Super Resolution gets: the first person's depth unsqueezed, the

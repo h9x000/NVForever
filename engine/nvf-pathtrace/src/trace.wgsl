@@ -141,8 +141,9 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var s = pt_surface(hit, next.dir, width);
         s.ng = select(s.ng, -s.ng, dot(s.ng, next.dir) > 0.0);
         s.ns = select(s.ns, -s.ns, dot(s.ns, s.ng) < 0.0);
-        if !(s.has_lamp && !next.specular) {
-            found += s.emissive * (pt_path_part(v, s, hit, next, points) * pt_glow_gain());
+        let shape = select(1.0, select(0.0, pt_lamps_shape(v.bsdf.alpha), next.specular), s.has_lamp);
+        if shape > 0.0 {
+            found += s.emissive * (shape * pt_path_part(v, s, hit, next, points) * pt_glow_gain());
         }
         if bounce == 0u { seen += carried * found; } else { bounced += carried * found; }
         if s.unlit {

@@ -379,6 +379,9 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
         s.rows(|r| {
             r.enabled(on, Some("Path tracing is off."), |r| {
                 for row in rows(window.tab) {
+                    if let Some(heading) = row.heading {
+                        r.heading(heading);
+                    }
                     if let Some(value) = line(r, &row) {
                         asks.push(Ask::Give(row.name, value));
                     }

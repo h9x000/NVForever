@@ -4,8 +4,9 @@
 //! `crate::dlss::download`; `docs/dlss.md` says it for players.
 //!
 //! - **The choice** [design: #2250]: "Download DLSS…" is a choice of the Upscaler row while
-//!   any of the ten upscaling, frame generation or Ray Reconstruction files are missing (Windows with Vulkan,
-//!   [`offered`]) and no download has installed them this session.
+//!   any of the eight upscaling and frame generation files is missing, or one of the two Ray
+//!   Reconstruction files in a run that asked for path tracing (Windows with Vulkan, [`offered`]),
+//!   and no download has installed them this session. The download then fetches all ten.
 //!   Picking it opens the dialog and changes nothing in the row; while a
 //!   download runs it reads "Downloading DLSS… n%" and picking it shows the dialog again.
 //! - **Licence first** [design: the maintainer's condition on #2250]: the dialog shows NVIDIA's
@@ -145,8 +146,9 @@ impl Drop for TestOfferProbe {
     }
 }
 
-/// [design] Offer the download on Windows while any of the ten files is missing and the
-/// loader has no other refusal, unless a download installed them this session. If the folder
+/// [design] Offer the download on Windows while a file this run can use is missing
+/// ([`files_missing`]) and the loader has no other refusal, unless a download installed them this
+/// session. If the folder
 /// cannot be resolved, retain an offer only for the loader's FilesMissing reason.
 pub(crate) fn offered(reason: Option<crate::upscaler::Unavailable>) -> bool {
     let phase = download::current().map(|h| h.progress().phase);
@@ -160,12 +162,14 @@ pub(crate) fn offered(reason: Option<crate::upscaler::Unavailable>) -> bool {
     #[cfg(test)]
     let probe = || None;
     #[cfg(not(test))]
-    let probe = || download::target_folder().ok().map(|folder| files_missing(&folder));
+    let probe = || download::target_folder().ok().map(|folder| files_missing(&folder, crate::path_tracing::asked()));
     OFFER_CACHE.lock().unwrap_or_else(PoisonError::into_inner).offered(cfg!(windows), reason, phase, now, probe)
 }
 
-fn files_missing(folder: &std::path::Path) -> bool {
-    download::DOWNLOAD_FILES.iter().any(|file| !folder.join(file.name).is_file())
+/// Whether one of the files is missing. Ray Reconstruction's two count only in a run with path tracing
+/// (`traced`), the one thing that uses them: without it an install of the other eight is whole.
+fn files_missing(folder: &std::path::Path, traced: bool) -> bool {
+    download::DOWNLOAD_FILES.iter().filter(|file| traced || !nvf_dlss_files::RR_FILES.contains(&file.name)).any(|file| !folder.join(file.name).is_file())
 }
 
 /// The share of the archive's bytes fetched, in percent (0 until the directory was read).
@@ -584,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn the_offer_checks_all_ten_files_for_ready_and_missing_loaders() {
+    fn the_offer_checks_all_ten_files_for_ready_and_missing_loaders_and_eight_without_path_tracing() {
         let root = std::env::temp_dir().join(format!("nvf-download-offer-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&root).unwrap();
         let now = Instant::now();
@@ -592,11 +596,15 @@ mod tests {
             std::fs::write(root.join(file.name), b"test fixture").unwrap();
         }
         for reason in [None, Some(crate::upscaler::Unavailable::FilesMissing)] {
-            assert!(!OfferCache::default().offered(true, reason, None, now, || Some(files_missing(&root))));
+            for traced in [true, false] {
+                assert!(!OfferCache::default().offered(true, reason, None, now, || Some(files_missing(&root, traced))));
+            }
             for file in download::DOWNLOAD_FILES {
                 let path = root.join(file.name);
                 std::fs::remove_file(&path).unwrap();
-                assert!(OfferCache::default().offered(true, reason, None, now, || Some(files_missing(&root))), "{} missing", file.name);
+                assert!(OfferCache::default().offered(true, reason, None, now, || Some(files_missing(&root, true))), "{} missing", file.name);
+                let only_traced = nvf_dlss_files::RR_FILES.contains(&file.name);
+                assert_eq!(OfferCache::default().offered(true, reason, None, now, || Some(files_missing(&root, false))), !only_traced, "{} missing without path tracing", file.name);
                 std::fs::write(path, b"test fixture").unwrap();
             }
         }

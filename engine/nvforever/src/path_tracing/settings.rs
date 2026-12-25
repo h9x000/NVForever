@@ -156,11 +156,11 @@ pub(crate) fn lamp_choice(choice: usize) -> usize {
 /// Why the device refused path tracing in this run ([`refused`]).
 static REASON: OnceLock<String> = OnceLock::new();
 
-/// The device cannot trace paths (scene.rs, once, as the renderer is made), with why in a few plain
-/// words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
+/// The device cannot trace paths (scene.rs, once, as the renderer is made; trace.rs, where a kernel is not
+/// made), with why in a few plain words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
 /// are lifted ([`super::refuse`]). What the start fixed ([`at_start`]) stays for this run.
 pub(crate) fn refused(reason: String) {
-    if !super::on() {
+    if !super::kept() {
         return;
     }
     warn!("path tracing: refused: {reason}. The rows' own lighting draws instead; Physical lighting stays on and the reflections on authored materials stay off until the next start");
@@ -257,10 +257,11 @@ fn turned(was: Option<bool>, on: bool) -> bool {
 }
 
 /// Say the start's line once the rows are read, and when it stops or starts to act mark [`Graphics`] changed (its
-/// values untouched), so what follows it by change detection reads [`effective`] again.
+/// values untouched), so what follows it by change detection reads [`effective`] again; and have the sky
+/// set a room's fog and clear colour again (lights.rs `indoor_air`).
 fn follow(
     graphics: Option<ResMut<Graphics>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    sky: Option<ResMut<crate::sky::SkyState>>,
     lamps: Option<Res<crate::light_shadows::LightShadows>>,
     msaa: Option<Res<crate::graphics::MsaaSetting>>,
     mut was: Local<Option<bool>>,
@@ -269,6 +270,9 @@ fn follow(
     let on = super::on();
     if turned(*was, on) {
         graphics.set_changed();
+        if let Some(mut sky) = sky {
+            sky.refresh();
+        }
     } else if on && was.is_none() {
         let mut off = taken_away(&graphics);
         let others = [

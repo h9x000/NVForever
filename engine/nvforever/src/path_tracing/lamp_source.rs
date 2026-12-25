@@ -446,8 +446,9 @@ pub(super) fn judge(
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
         let reference = reference.map(|r| r.0);
         let model = reference.and_then(|r| {
+            // Asked again while the world's data is not there: only its own word is kept.
+            let w = world?;
             let model = sources.models.entry(r).or_insert_with(|| {
-                let w = world?;
                 let p = w.index.placement(w.lo, w.schema, r)?;
                 fnv_world::placed::base_object(w.lo, w.schema, p.base?)?.model
             });
@@ -543,6 +544,10 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
             real_part: 1.0,
         });
     }
+    if things.world.is_none() {
+        // Nothing was looked up: asked again.
+        sources.bases.clear();
+    }
     // The same order whatever the tables': which way round a pair is asked goes by it.
     lamps.sort_by_key(|l| l.entity);
     let filter = nvf_play::occlusion::sound_filter();
@@ -607,6 +612,19 @@ mod tests {
         ] {
             assert_eq!(role(id), want, "{id}");
         }
+    }
+
+    #[test]
+    fn nothing_is_known_of_a_base_before_the_worlds_data_is_there() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<LampSources>();
+        world.init_resource::<Assets<NifMaterial>>();
+        world.init_resource::<Time<Real>>();
+        world.spawn((MeshMaterial3d::<NifMaterial>::default(), GlobalTransform::IDENTITY, Aabb::default(), RefVisual(0x1234)));
+        world.run_system_once(judge).unwrap();
+        let sources = world.resource::<LampSources>();
+        assert!(sources.models.is_empty() && sources.bases.is_empty(), "no answer is kept that nobody gave");
     }
 
     #[test]

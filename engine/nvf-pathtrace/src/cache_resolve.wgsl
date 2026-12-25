@@ -25,7 +25,7 @@ fn pt_cache_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = id.x;
     let row = PT_CACHE_WORDS * slot;
     let key = pt_cache_new[row];
-    let count = pt_cache_new[row + 4u];
+    let count = min(pt_cache_new[row + 4u], PT_CACHE_FULL);   // the others came too late for the sum
     var c = pt_cache_kept[slot];
     if key != 0u {
         c = PtCached(key, 0u, 0u, 0u, 0.0, 0.0);

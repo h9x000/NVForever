@@ -36,9 +36,10 @@ impl Status {
         self.gpus.iter().any(|g| is_rtx(g))
     }
 
-    /// Every one of the ten files is there.
-    pub fn complete(&self) -> bool {
-        self.upscaling == FILES.len() && self.frame_generation == FG_FILES.len() && self.ray_reconstruction == RR_FILES.len()
+    /// Every file the game can use is there: all ten with `path_tracing`, else the eight without Ray
+    /// Reconstruction's two, which nothing but path tracing uses.
+    pub fn complete(&self, path_tracing: bool) -> bool {
+        self.upscaling == FILES.len() && self.frame_generation == FG_FILES.len() && (!path_tracing || self.ray_reconstruction == RR_FILES.len())
     }
 }
 
@@ -139,9 +140,11 @@ mod tests {
         assert!(!is_rtx("NVIDIA GeForce GTX 1080"));
         assert!(!is_rtx("AMD Radeon RX 7900 XTX"));
         let s = Status { windows: true, gpus: vec!["Intel(R) UHD Graphics".into(), "NVIDIA GeForce RTX 3060".into()], folder: Err(String::new()), upscaling: 4, frame_generation: 3, ray_reconstruction: 2 };
-        assert!(s.rtx() && !s.complete());
-        assert!(!Status { frame_generation: 4, ray_reconstruction: 1, ..s.clone() }.complete());
-        assert!(Status { frame_generation: 4, ..s }.complete());
+        assert!(s.rtx() && !s.complete(true) && !s.complete(false));
+        let eight = Status { frame_generation: 4, ray_reconstruction: 1, ..s.clone() };
+        assert!(!eight.complete(true));
+        assert!(eight.complete(false), "an install from before path tracing is whole while that is off");
+        assert!(Status { frame_generation: 4, ..s }.complete(true));
     }
 
     #[test]
