@@ -63,10 +63,19 @@ pub fn nif_marks(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
     key.decal && stands_in(key, mesh_key)
 }
 
+/// Whether a NIF surface multiplies the picture behind it, a mark or not: it traces nothing, but has to know the
+/// air in front, which it must not darken.
+pub fn nif_shades(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_MULTIPLY && of_the_world(key)
+}
+
 fn stands_in(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
     let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
-    (blend == MeshPipelineKey::BLEND_ALPHA || blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
-        && !(key.refract || key.first_person || key.add_linear || key.pipboy_screen)
+    (blend == MeshPipelineKey::BLEND_ALPHA || blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA) && of_the_world(key)
+}
+
+fn of_the_world(key: &NifSurfaceKey) -> bool {
+    !(key.refract || key.first_person || key.add_linear || key.pipboy_screen)
         && !(key.terrain_layer || key.lod_terrain || key.skin || key.eye || key.hair || key.foliage)
 }
 
@@ -167,6 +176,7 @@ mod tests {
             NifSurfaceKey { pipboy_screen: true, ..glass },
         ] {
             assert!(!nif_mirrors(&key, blend), "{key:?}");
+            assert_eq!(nif_shades(&key, MeshPipelineKey::BLEND_MULTIPLY), key.decal, "{key:?}");
         }
     }
 }

@@ -1638,7 +1638,7 @@ impl MaterialExtension for NifSurface {
         // Last: it reads the depth write and alpha to coverage set above.
         blended_discard(descriptor, key.mesh_key);
         // Path tracing: glass lit and mirrored by traced rays.
-        if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) {
+        if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) || crate::traced_mirror::nif_shades(&key.bind_group_data, key.mesh_key) {
             crate::traced_mirror::opt_in(descriptor);
         } else if crate::traced_mirror::nif_marks(&key.bind_group_data, key.mesh_key) {
             crate::traced_mirror::opt_in_mark(descriptor);

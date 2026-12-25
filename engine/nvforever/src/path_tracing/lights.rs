@@ -218,9 +218,6 @@ const OFF_BULBS: f32 = 0.04;
 /// [design, by eye]: the shafts of fog.rs light the air alone.
 pub(super) const WINDOW_LIGHT: f32 = 8.0;
 
-/// How much of it is left at night, when the weathers still give the panes a blue half of it [design].
-const WINDOW_NIGHT: f32 = 0.1;
-
 /// The luma of the daylight from which on a room has all of its day.
 const FULL_DAY: f32 = 0.4;
 
@@ -524,8 +521,8 @@ impl Lights<'_, '_> {
         // The windows' daylight on what stands in it.
         let own = super::settings::tuned("air-window", super::fog::WINDOW);
         if interior && own > 0.0 {
-            let night = self.sky.as_ref().map_or(0.0, |s| crate::tone_presets::day_sunset_night_weights(s.sun_elevation()).2);
-            let light = super::settings::tuned("window-light", WINDOW_LIGHT) * (1.0 + (WINDOW_NIGHT - 1.0) * night) * by_day.windows;
+            // Little of it at night is in the shafts (fog.rs).
+            let light = super::settings::tuned("window-light", WINDOW_LIGHT) * by_day.windows;
             lamps.extend(window_lamps(shafts, light / own, soft));
         }
 

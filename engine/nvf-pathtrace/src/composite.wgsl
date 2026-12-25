@@ -21,12 +21,12 @@ fn pt_whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 // The air in front of `depth`: rgb its light, a the share of what lies behind that comes through.
 // Across the picture a cubic B-spline of four bilinear reads (C. Sigg and M. Hadwiger, "Fast
-// Third-Order Texture Filtering", GPU Gems 2, 2005) [documented]: the cells are some 12 pixels wide.
+// Third-Order Texture Filtering", GPU Gems 2, 2005) [documented]: the cells are some 6 pixels wide.
 fn pt_air_before(uv: vec2<f32>, depth: f32) -> vec4<f32> {
     if pt_fog.curve.z <= 0.0 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    let cells = vec3<f32>(PT_FOG_CELLS);
+    let cells = vec3<f32>(PT_FOG_SUM_CELLS);
     // A cell holds the sum up to its far side.
     let slice = pt_fog_slice(min(depth, pt_fog.curve.z));
     let z = clamp(slice - 0.5, 0.5, cells.z - 0.5) / cells.z;
