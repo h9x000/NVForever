@@ -298,7 +298,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **What things are made of** (`nvf-assets/src/surface_class.rs`): the texture's name, then its folder and the
   model's collision give each shape a class with a roughness, a reflectance and a share of metal; the normal
   map's alpha moves between their ends by its own mean and spread. Stone, plain dirt and old wood are matt, hair
-  and skin have a broad dim highlight. Bare metal needs a name that says so: a model that merely collides as
+  and skin have a broad dim highlight. Bare metal needs a name that says so and names no stone as well (the
+  highways' `concretemetalbase01` is concrete [observed: Lonesome Road's barriers]): a model that merely collides as
   metal, or lies in a folder of vehicles, is `Coated`, since its picture is often a sheet of wood, cloth and
   paint [observed: `examples/surface_survey.rs`, which lists every shape's class and numbers]. Such a sheet is
   worn metal after all where its mask swings by half its mean or more and it is kept with things of metal or has

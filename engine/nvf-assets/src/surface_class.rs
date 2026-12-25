@@ -442,7 +442,12 @@ pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
         // A front with its windows painted on is glass where its mask says so; a named object is not.
         return last(&file, OBJECTS).unwrap_or(Class::Window);
     }
-    let named = |text: &str| last(text, SUBSTANCES).or_else(|| last(text, OBJECTS));
+    // Stone and metal in one name is a sheet of both, or stone on a metal frame: never bare metal, as the
+    // highways' concrete of Lonesome Road was, which shone like crumpled foil.
+    let named = |text: &str| match last(text, SUBSTANCES) {
+        Some(c) if c.row().luminance > 0.0 && SUBSTANCES.iter().any(|(word, class)| *class == Class::Mineral && text.contains(word)) => Some(Class::Mineral),
+        found => found.or_else(|| last(text, OBJECTS)),
+    };
     let under = |name: &str| folder.split('\\').any(|part| part == name);
     if under("weapons") {
         return Class::Weapon;
@@ -536,8 +541,8 @@ const TRAPS: &[(&str, &str)] = &[
     ("businessman", "_"), ("busted", "_"), ("livingroom", "_"), ("mudcrab", "_"), ("milestone", "_"), ("barkeep", "_"), ("embark", "_"), ("hideout", "_"),
     ("hider", "_"), ("drugs", "_"), ("rugged", "_"), ("struggle", "_"), ("metalcan", "can"), ("american", "_"), ("mexican", "_"), ("company", "_"),
     ("hatch", "_"), ("projectile", "_"), ("that", "_"), ("latin", "_"), ("platinum", "chrome"), ("testing", "_"), ("meeting", "_"), ("setting", "_"), ("marigold", "_"),
-    ("rocket", "_"), ("rocker", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
-    ("bookshel", "bkcase"), ("bushulk", "bus"), ("planter", "stone"),
+    ("rephqrocket", "rephqship"), ("rocket", "_"), ("rocker", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
+    ("bookshel", "bkcase"), ("bushulk", "bus"), ("planter", "stone"), ("dlcanch", "_"), ("dirty", "_"),
 ];
 
 /// Words that name a substance.
@@ -551,7 +556,7 @@ const SUBSTANCES: &[(&str, Class)] = {
         ("concrete", Mineral), ("cement", Mineral), ("asphalt", Mineral), ("brick", Mineral), ("stone", Mineral), ("rock", Mineral), ("cliff", Mineral),
         ("plaster", Mineral), ("stucco", Mineral), ("adobe", Mineral), ("dirt", Mineral), ("sand", Mineral), ("gravel", Mineral), ("rubble", Mineral),
         ("mud", Mineral), ("ground", Mineral), ("cinder", Mineral), ("drywall", Mineral), ("road", Mineral), ("sidewalk", Mineral), ("cave", Mineral),
-        ("canyon", Mineral), ("boulder", Mineral), ("ash", Mineral),
+        ("canyon", Mineral), ("boulder", Mineral), ("ash", Mineral), ("clay", Mineral), ("rooftile", Mineral),
         ("marble", Tile), ("tile", Tile), ("terrazzo", Tile), ("tarazzo", Tile), ("linoleum", Tile), ("porcelain", Tile), ("ceramic", Tile), ("granite", Tile),
         ("urinal", Tile), ("toilet", Tile), ("sink", Tile), ("bathtub", Tile),
         ("glass", Glass), ("window", Glass), ("bottle", Glass), ("mirror", Glass),
@@ -588,7 +593,7 @@ const OBJECTS: &[(&str, Class)] = {
         ("toaster", PaintedMetal), ("hydrant", PaintedMetal), ("safe", PaintedMetal), ("gurney", PaintedMetal), ("transformer", PaintedMetal),
         ("ebox0", PaintedMetal), ("vent01", PaintedMetal), ("meterbox", PaintedMetal), ("maildrop", PaintedMetal), ("postalbox", PaintedMetal), ("lunchbox", PaintedMetal), ("satdish", PaintedMetal),
         ("sewerlid", PaintedMetal), ("punchpress", PaintedMetal), ("harmonica", PaintedMetal), ("autowheel", PaintedMetal), ("shovel", PaintedMetal), ("artillery", PaintedMetal),
-        ("legatearmor", PaintedMetal), ("legatecustom", PaintedMetal), ("surgicaltray", PaintedMetal), ("turbineshaft", PaintedMetal), ("rephqrocket", PaintedMetal), ("mccomplane", PaintedMetal),
+        ("legatearmor", PaintedMetal), ("legatecustom", PaintedMetal), ("surgicaltray", PaintedMetal), ("turbineshaft", PaintedMetal), ("rephqship", PaintedMetal), ("mccomplane", PaintedMetal),
         ("bed", Cloth), ("coat", Cloth), ("shirt", Cloth), ("dress", Cloth), ("outfit", Cloth), ("suit", Cloth), ("hat", Cloth),
         ("wallpaper", Paper), ("ceiling", Mineral),
     ]
@@ -711,6 +716,44 @@ mod tests {
             assert_eq!(thing(path), Class::Plain, "{path}");
         }
         assert_eq!(thing(r"textures\clutter\sandbags01.dds"), Class::Cloth);
+    }
+
+    /// Lonesome Road's barriers, highway pillars and broken edges shone like crumpled foil.
+    #[test]
+    fn stone_with_metal_in_its_name_is_stone() {
+        let steel = family([(5, 1)]);
+        for path in [
+            r"textures\architecture\wasteland\concretemetalbase01.dds",
+            r"textures\architecture\wasteland\concretemetalbase01lod.dds",
+            r"textures\architecture\urban\concretemetalquad01.dds",
+            r"textures\architecture\x\rustybrick01.dds",
+            r"textures\architecture\x\brickrusty01.dds",
+            r"textures\architecture\urban\edgetrim01.dds",
+            r"textures\architecture\suburban\rooftile01.dds",
+            r"textures\nvdlc02\clutter\junk\nvdlc02claypot01_d.dds",
+            r"textures\dungeons\vault\vconcrete03.dds",
+            r"textures\dungeons\vaultruined\vconcreter01.dds",
+        ] {
+            for family in [None, steel, Some(Class::Mineral)] {
+                assert_eq!(classify(path, Role::Thing, family), Class::Mineral, "{path}");
+            }
+            let look = Shape { luminance: 0.1, ..shape(classify(path, Role::Thing, steel), Mask { mean: 0.065, spread: 0.037 }) }.look();
+            for mask in [0.0, 0.1, 1.0] {
+                let [roughness, _, metal, gain] = read_look(look, mask);
+                assert!(roughness > 0.8 && metal == 0.0 && gain == 1.0, "{path} at {mask}");
+            }
+        }
+        // Metal alone stays metal, in a folder of stone too; the vaults' sheets stay steel.
+        assert_eq!(thing(r"textures\architecture\urban\metalworkquad01.dds"), Class::RustyMetal, "scrap in the rubble");
+        assert_eq!(thing(r"textures\architecture\x\metalwork02.dds"), Class::Metal);
+        assert_eq!(thing(r"textures\dlc03\architecture\concretewall\militaryrazorwire01.dds"), Class::Metal);
+        assert_eq!(thing(r"textures\dungeons\vault\vpipecap01.dds"), Class::PaintedMetal);
+        assert_eq!(thing(r"textures\dungeons\vaultruined\metaledgetrim01.dds"), Class::Metal);
+        assert_eq!(thing(r"textures\clutter\jukebox\jukeboxdirty.dds"), Class::Plastic, "dirty is not of dirt");
+        // The headquarters' own rockets, and no weapon's.
+        assert_eq!(thing(r"textures\architecture\repconhq\rephqrocket01.dds"), Class::PaintedMetal);
+        // No "can" in a prefix.
+        assert_eq!(classify(r"textures\landscape\dlcanch\dlcanch_snow_softsnow.dds", Role::Thing, Some(Class::Mineral)), Class::Mineral);
     }
 
     #[test]

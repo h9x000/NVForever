@@ -3,10 +3,16 @@
 # texture pack's file of the same name is of the same class. Without this file's lines the words and
 # the collision material decide, as for every other texture.
 
-# Vault and utility rooms: steel, on models whose collision often says stone.
+# Vault and utility rooms: steel, on models whose collision often says stone; but for their concrete
+# (the first line that fits counts).
+dungeons\vault\vconcrete* Mineral
+dungeons\vaultruined\vconcrete* Mineral
 dungeons\vault\v* PaintedMetal
 dungeons\vaultruined\v* PaintedMetal
 dungeons\utility\utility* PaintedMetal
+dlcanch\dungeons\utility\dlcanchutilitydoor01.dds PaintedMetal
+dlcanch\dungeons\utility\dlcanchutilityframesheet01.dds PaintedMetal
+dlcanch\creatures\snowsentrybot\dlcanchsnowbot.dds PaintedMetal
 furniture\vault\vfurniture01.dds PaintedMetal
 
 # Office furniture of sheet steel.
@@ -97,3 +103,11 @@ projectiles\357shell.dds Brass
 
 # Concrete on a model that collides as metal.
 dungeons\metro\platforms\platformwall01.dds Mineral
+dungeons\metro\station\metstation02.dds Mineral
+architecture\citadel\citadelwall01.dds Mineral
+architecture\urban\wall01.dds Mineral
+architecture\urban\edgetrim01.dds Mineral
+architecture\urban\crackdecal03.dds Mineral
+
+# Scrap in the rubble piles: rusty sheets, rods and beams, no bare steel.
+architecture\urban\metalworkquad01.dds RustyMetal
