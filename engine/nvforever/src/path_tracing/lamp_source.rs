@@ -256,7 +256,7 @@ fn named(path: &str, words: &[&str]) -> bool {
 }
 
 /// Whether a lamp of this model burns with a flame: a fire, or an oil lamp.
-fn flame(path: &str) -> bool {
+pub(super) fn flame(path: &str) -> bool {
     burns(path) || named(path, &["lantern"])
 }
 

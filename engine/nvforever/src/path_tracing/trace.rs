@@ -144,7 +144,7 @@ pub(super) fn record(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures)>,
     frame: Option<Res<Frame>>,
     (bindings, emitters): (Option<Res<SceneBindings>>, Option<Res<SceneEmitters>>),
-    kernels: Res<Kernels>,
+    (kernels, air): (Res<Kernels>, Res<super::fog::AirWork>),
     mut work: ResMut<Work>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
@@ -159,7 +159,7 @@ pub(super) fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_trace");
-    let traced = Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 };
+    let traced = Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0, windows: air.windows() };
     let cache = diagnostics.time_span(ctx.command_encoder(), "nvf_path_cache");
     let aimed = tracer.light_cache(device, ctx.command_encoder(), &frame.uniform, &surfaces, &traced, raw);
     cache.end(ctx.command_encoder());

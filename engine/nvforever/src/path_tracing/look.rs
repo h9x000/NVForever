@@ -88,6 +88,8 @@ pub(super) fn given() -> TonePreset {
     look
 }
 
+/// The interior's exposure, in stops, keeps rooms moody at every hour; at -0.6 about a fifth of the General Store
+/// at night lies below 8 of 255 [measured].
 fn own() -> TonePreset {
     TonePreset {
         // Its own: a file may not take the name Default.
@@ -95,7 +97,7 @@ fn own() -> TonePreset {
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
         exposure: 0.0,
-        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.2) },
+        exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.4) },
         // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: 1.03 already
         // sinks a dark corner to black.
         post_saturation: 1.1,

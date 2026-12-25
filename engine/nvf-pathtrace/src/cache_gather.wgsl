@@ -11,6 +11,11 @@
 // This frame's samples: PT_CACHE_WORDS a cell, its key where it is new, the light's sum, their number.
 @group(0) @binding(6) var<storage, read_write> pt_cache_new: array<atomic<u32>>;
 
+// The windows' daylight (window.wgsl).
+@group(0) @binding(7) var<storage, read> pt_shafts: array<PtShaft>;
+@group(0) @binding(8) var pt_light_panes: texture_3d<f32>;
+@group(0) @binding(9) var pt_light_sampler: sampler;
+
 const PT_CACHE_BLOCK: u32 = 5u;
 const PT_CACHE_WAY: u32 = 4u;            // the surfaces of a path; the last lights the one before alone
 // What a surface sends on is held to this where PtFrame's `bounce_gain` raises it: the gain counts again at

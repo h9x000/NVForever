@@ -1,13 +1,13 @@
 // A path's surfaces [design]: what lamps, the sun and glowing surfaces bring one directly, and where its
 // next ray goes. For trace.wgsl and cache_gather.wgsl, after contract.wgsl, the scene's library,
-// common.wgsl, aim.wgsl, cache.wgsl, lamp_ray.wgsl and source.wgsl.
+// common.wgsl, aim.wgsl, cache.wgsl, lamp_ray.wgsl, source.wgsl and window.wgsl.
 //
 // Who may find what, so that nothing is counted twice:
-// - a lamp's or the sun's light on the diffuse part: the direct ray alone;
+// - a lamp's, the sun's or a window's light on the diffuse part: the direct ray alone;
 // - on the specular part: the direct ray and the path's specular ray share it by their densities
 //   (E. Veach's balance heuristic) where the surface is smooth, else the direct ray alone;
 // - a glowing surface that is listed (aim.wgsl): the direct ray and the path's, on both parts, again by
-//   their densities; one that is not, the path's rays alone; one a placed lamp stands for
+//   their densities (so a window's panes give the light they scatter); one that is not, the path's rays alone; one a placed lamp stands for
 //   (`has_lamp`), the specular rays of near mirrors alone (`pt_lamps_shape`): elsewhere the lamp's
 //   highlight is that light.
 
@@ -82,6 +82,57 @@ fn pt_offer(k: ptr<function, PtKept>, dir: vec3<f32>, reach: f32, diffuse: vec3<
     } else {
         (*k).choose = ((*k).choose - chance) / (1.0 - chance);
     }
+}
+
+// How often a surface that is not seen itself asks for the windows' daylight, which then counts for the others too:
+// more than half of what it costs was theirs [measured].
+const PT_WINDOWS_ASKED: f32 = 0.34;
+
+// One of the windows whose daylight falls on `v`, by what each would bring unshadowed.
+fn pt_window_kept(v: PtVertex) -> PtKept {
+    var kept: PtKept;
+    let at_random = pt_random2();
+    var choose = pt_random2().x;
+    // Chosen by what is quickly known, and the surface asked once, for the one.
+    for (var i = 0u; i < PT_MOST_SHAFTS && pt_shafts[i].length > 0.0; i++) {
+        // The way to the opening is nearly the axis: most of what faces away is known by that, without its map.
+        let faces = -dot(v.bsdf.n, pt_shafts[i].axis);
+        if v.bsdf.transmission <= 0.0 && faces < -0.3 {
+            continue;
+        }
+        let share = pt_window_share(i, v.position);
+        if share <= 1e-3 {
+            continue;
+        }
+        let wanted = share * pt_luminance(pt_shafts[i].light) * (0.1 + abs(faces));
+        kept.total += wanted;
+        let chance = wanted / kept.total;
+        if choose < chance {
+            choose /= chance;
+            kept.wanted = wanted;
+            kept.from_row = i;
+            kept.reach = share;
+        } else {
+            choose = (choose - chance) / (1.0 - chance);
+        }
+    }
+    if kept.wanted <= 0.0 {
+        return kept;
+    }
+    let light = pt_shafts[kept.from_row].light * (pt_shafts[kept.from_row].falls.x * kept.reach);
+    let beam = pt_window_beam(kept.from_row, v.position, at_random);
+    kept.reach = beam.reach;
+    kept.dir = beam.dir;
+    kept.diffuse = light * pt_diffuse(v.bsdf, beam.dir);
+    // A smooth surface shows the panes themselves.
+    let shine = smoothstep(0.1, PT_SHARE_ALPHA, v.bsdf.alpha);
+    if shine > 0.0 {
+        kept.specular = light * (pt_specular(v.bsdf, beam.dir).value * shine);
+    }
+    if pt_luminance(kept.diffuse + kept.specular) <= 0.0 {
+        kept.wanted = 0.0;
+    }
+    return kept;
 }
 
 // `traced`: the path goes on from here, so its rays find a part of the light. `points`: how many of the
@@ -172,6 +223,26 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
                 brightest = shine;
                 out.reach = max(k.reach, 0.01);
             }
+        }
+    }
+
+    // The daylight that falls in at the windows, for one of those whose light is due here a ray of its own: its
+    // edges are sharp, and where it is shadowed the lamps' rays would be spent on it.
+    let asked = select(PT_WINDOWS_ASKED, 1.0, rays == 2u);
+    if pt_shafts[0].falls.x > 0.0 && (asked == 1.0 || pt_random2().x < asked) {
+        let window = pt_window_kept(v);
+        if window.wanted > 0.0 {
+            // As in the air (fog.wgsl) up to the window, whose own glass and frame are in the opening. A shadow's leak
+            // (`pt_frame.shadow_leak`) is not for it: it would stand in the next room.
+            let to = window.reach - PT_HOUSING;
+            var through = vec3(window.total / (window.wanted * asked));
+            if to > 0.5 * v.lift {
+                through *= pt_light_through(pt_start(v, window.dir), window.dir, 0.5 * v.lift, to, pt_rays(PT_MASK_ALL, v.skip));
+            }
+            out.diffuse += window.diffuse * through;
+            let shine = window.specular * through;
+            out.reach = select(out.reach, window.reach, pt_luminance(shine) > pt_luminance(out.specular));
+            out.specular += shine;
         }
     }
 

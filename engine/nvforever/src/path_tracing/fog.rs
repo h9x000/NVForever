@@ -33,7 +33,7 @@ use fnv_world::lighting::CellLighting;
 use fnv_world::sky::smoothstep;
 use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
+use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, Windows, MOST_SHAFTS};
 use std::collections::HashMap;
 
 use super::frame::{surfaces, Frame, Work};
@@ -141,6 +141,8 @@ const WINDOW_NIGHT: f32 = 0.1;
 /// bars of a window are seen in the air some metres into the room, the wall between two windows all the way;
 /// and a thing at hand keeps its blacks, where the same dust four metres on veils them.
 pub(super) const PANE_SPREAD: f32 = 0.01;
+/// And on the floor and the walls, whose bars are seen for themselves: their edges are softer the farther in.
+pub(super) const FLOOR_SPREAD: f32 = 0.02;
 pub(super) const BEGINS: f32 = 300.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
@@ -194,6 +196,7 @@ fn placed(beam: &RayBeam, at: &Affine3A) -> Option<Shaft> {
         half_b: half(beam.half_b),
         lean: [beam.lean[0] * along / wide, beam.lean[1] * along / high],
         light: [1.0; 3],
+        falls: [0.0; 2],
     })
 }
 
@@ -279,7 +282,7 @@ struct Kept {
 #[derive(Resource, Clone, Debug, Default)]
 pub(super) struct Seen {
     medium: Option<Medium>,
-    pub(super) shafts: Vec<Shaft>,
+    shafts: Vec<Shaft>,
     /// Worldspace, or an interior: another one starts anew.
     place: u32,
 }
@@ -304,9 +307,6 @@ impl Place<'_, '_> {
         // A new place, or far off: at once.
         kept.ground = if (feet - kept.ground).abs() > HEIGHT { feet } else { kept.ground + (feet - kept.ground) * step };
         let amount = tuned("air", 1.0);
-        if amount <= 0.0 {
-            return None;
-        }
         let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             let own = room(cell);
@@ -336,12 +336,15 @@ impl Place<'_, '_> {
         let mut shafts: Vec<Shaft> = Vec::new();
         if let (true, Some(emittance)) = (sky.interior.is_some(), self.emittance.as_deref()) {
             let night = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation()).2;
-            let gain = tuned("air-window", WINDOW) * (1.0 + (WINDOW_NIGHT - 1.0) * night);
+            let own = tuned("air-window", WINDOW).max(1e-3);
+            let gain = own * (1.0 + (WINDOW_NIGHT - 1.0) * night);
+            let by_day = super::lights::ByDay::now(super::lights::room_day(Some(sky), Some(emittance)));
+            let falls = [tuned("window-light", super::lights::WINDOW_LIGHT).max(0.0) * by_day.windows / own, tuned("window-spread", FLOOR_SPREAD)];
             for (window, _, at) in self.windows.iter().filter(|(_, shown, _)| shown.get()) {
-                let Some(day) = emittance.daylight(sky, window.xemi) else { continue };
+                let Some(day) = emittance.daylight(sky, window.xemi).map(super::lights::window_white) else { continue };
                 let light = [day.red, day.green, day.blue].map(|v| v * gain);
-                if light.iter().any(|v| *v > 1e-3) {
-                    shafts.extend(window.stand(at).map(|s| Shaft { light: std::array::from_fn(|i| light[i] * s.light[i]), ..s }));
+                if light.iter().any(|v| *v > 1e-3 * own) {
+                    shafts.extend(window.stand(at).map(|s| Shaft { light: std::array::from_fn(|i| light[i] * s.light[i]), falls, ..s }));
                 }
             }
             if shafts.len() > MOST_SHAFTS {
@@ -350,7 +353,8 @@ impl Place<'_, '_> {
                 shafts.truncate(MOST_SHAFTS);
             }
         }
-        Some(Seen { medium: Some(Medium { drift: kept.drift.to_array(), ..medium }), shafts, place })
+        // Without air the windows light the room all the same.
+        Some(Seen { medium: (amount > 0.0).then_some(Medium { drift: kept.drift.to_array(), ..medium }), shafts, place })
     }
 }
 
@@ -371,14 +375,19 @@ fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>,
     }
 }
 
-/// Render world: the grid, while there is air, and the frame it holds.
+/// Render world: the grid, while there is air, and the frame it holds; and the room's windows, if it has any.
 #[derive(Resource, Default)]
 pub(super) struct AirWork {
+    windows: Option<Windows>,
     fog: Option<Fog>,
     of: Option<(u32, u32)>,
 }
 
 impl AirWork {
+    pub(super) fn windows(&self) -> Option<&Windows> {
+        self.windows.as_ref()
+    }
+
     /// The grid as it stands and the mean light in its cells: this frame's once that is recorded.
     pub(super) fn held(&self) -> Option<(&Air, &wgpu::TextureView)> {
         self.fog.as_ref().map(|fog| (fog.air(), fog.mean_next()))
@@ -388,6 +397,35 @@ impl AirWork {
     pub(super) fn air(&self, number: u32) -> Option<&Air> {
         self.fog.as_ref().filter(|_| self.of.is_some_and(|(n, _)| n == number)).map(Fog::air)
     }
+}
+
+/// The windows as they stand, ahead of the tracer, whose surfaces they light.
+#[allow(clippy::too_many_arguments)]
+fn look(
+    frame: Option<Res<Frame>>,
+    (bindings, emitters): (Option<Res<SceneBindings>>, Option<Res<SceneEmitters>>),
+    (kernels, seen, origin): (Res<Kernels>, Res<Seen>, Res<SceneOrigin>),
+    mut air: ResMut<AirWork>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+    view: ViewQuery<Entity>,
+    mut ctx: RenderContext,
+) {
+    let entity = view.into_inner();
+    let Some(frame) = frame.filter(|f| f.view == entity && f.traced) else { return };
+    if seen.shafts.is_empty() {
+        air.windows = None;
+        return;
+    }
+    let (Some(bindings), Some(emitters), Some(fogger), Some(tracer)) = (bindings, emitters, kernels.fogger(), kernels.tracer()) else { return };
+    let device = device.wgpu_device();
+    let windows = air.windows.get_or_insert_with(|| Windows::new(device));
+    let shafts: Vec<Shaft> = seen.shafts.iter().map(|s| Shaft { a: (Vec3::from(s.a) - origin.0).to_array(), ..*s }).collect();
+    windows.write(&queue, &shafts);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_windows");
+    fogger.look(device, ctx.command_encoder(), &frame.uniform, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], windows);
+    span.end(ctx.command_encoder());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,22 +441,21 @@ fn record(
     let (entity, buffer, prepass) = view.into_inner();
     let Some(frame) = frame.filter(|f| f.view == entity && f.traced) else { return };
     let Some(medium) = seen.medium else {
-        *air = AirWork::default();
+        (air.fog, air.of) = (None, None);
         return;
     };
     let (Some(bindings), Some(emitters), Some(fogger), Some(tracer), Some(no_motion)) = (bindings, emitters, kernels.fogger(), kernels.tracer(), work.no_motion()) else { return };
     let Some(surfaces) = surfaces(buffer, prepass, &no_motion) else { return };
     let device = device.wgpu_device();
-    let AirWork { fog, of } = &mut *air;
+    let AirWork { windows, fog, of } = &mut *air;
     let fog = fog.get_or_insert_with(|| Fog::new(device));
     let goes_on = !frame.reset && *of == Some((frame.number.wrapping_sub(1), seen.place));
-    let shafts: Vec<Shaft> = seen.shafts.iter().map(|s| Shaft { a: (Vec3::from(s.a) - origin.0).to_array(), ..*s }).collect();
     let medium = Medium { ground: medium.ground - origin.0.y, ..medium };
-    fog.write(&queue, &medium, &shafts, !goes_on);
+    fog.write(&queue, &medium, windows.as_ref(), !goes_on);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_fog");
-    fogger.record(device, ctx.command_encoder(), &frame.uniform, surfaces.depth, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], fog);
+    fogger.record(device, ctx.command_encoder(), &frame.uniform, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], (surfaces.depth, windows.as_ref()), fog);
     span.end(ctx.command_encoder());
     *of = Some((frame.number, seen.place));
 }
@@ -428,13 +465,13 @@ pub(crate) fn sun_glare() -> f32 {
     if tuned("air", 1.0) > 0.0 { tuned("sun-glare", 0.0) } else { 1.0 }
 }
 
-/// The share each kind of painted light is drawn with now.
-fn painted_shares() -> [f32; PaintedLight::ALL.len()] {
+/// The share each kind of painted light is drawn with now. `bulbs`: what the lamps' bulbs shine (lights.rs).
+fn painted_shares(bulbs: f32) -> [f32; PaintedLight::ALL.len()] {
     let acts = super::on() && tuned("air", 1.0) > 0.0;
     PaintedLight::ALL.map(|kind| match kind {
         _ if !acts => 1.0,
         PaintedLight::Beam => tuned("air-cards", PAINTED).min(1.0),
-        PaintedLight::Glow | PaintedLight::Halo => tuned("air-halos", PAINTED).min(1.0),
+        PaintedLight::Glow | PaintedLight::Halo => tuned("air-halos", PAINTED).min(1.0) * bulbs,
     })
 }
 
@@ -446,8 +483,10 @@ fn set_painted_shares(shares: [f32; PaintedLight::ALL.len()]) {
 
 /// Keep the painted light at its share: all of it when one changes, else what has just been made (a
 /// model read while it changed). The copies an outside source colours are emittance.rs's to write.
-fn paint(mut materials: ResMut<Assets<NifMaterial>>, mut added: MessageReader<AssetEvent<NifMaterial>>, emittance: Option<ResMut<crate::emittance::EmittanceState>>) {
-    let shares = painted_shares();
+fn paint(mut materials: ResMut<Assets<NifMaterial>>, mut added: MessageReader<AssetEvent<NifMaterial>>, emittance: Option<ResMut<crate::emittance::EmittanceState>>, sky: Option<Res<crate::sky::SkyState>>) {
+    // In few steps: each writes all the materials.
+    let bulbs = super::lights::ByDay::now(super::lights::room_day(sky.as_deref(), emittance.as_deref())).bulbs;
+    let shares = painted_shares((bulbs * 8.0).round() / 8.0);
     let new: Vec<AssetId<NifMaterial>> = added.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
     let changed = PaintedLight::ALL.map(painted_share) != shares.map(Some);
     if !changed && new.is_empty() {
@@ -474,14 +513,14 @@ fn paint(mut materials: ResMut<Assets<NifMaterial>>, mut added: MessageReader<As
 }
 
 pub(super) fn build(app: &mut App) {
-    set_painted_shares(painted_shares());
+    set_painted_shares(painted_shares(1.0));
     app.add_systems(Update, (fit.run_if(super::kept), paint.run_if(super::asked).before(crate::emittance::update_emittance)));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()
         .init_resource::<AirWork>()
         .add_systems(ExtractSchedule, extract.run_if(super::on))
-        .add_systems(Core3d, record.after(super::trace::record).in_set(PtPass::Trace));
+        .add_systems(Core3d, (look.before(super::trace::record), record.after(super::trace::record)).in_set(PtPass::Trace));
 }
 
 #[cfg(test)]
