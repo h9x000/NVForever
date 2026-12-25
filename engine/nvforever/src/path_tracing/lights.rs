@@ -518,7 +518,8 @@ const SAID_EVERY: u32 = 300;
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<super::lamp_source::LampSources>().add_systems(Last, super::lamp_source::judge.run_if(super::kept));
-    app.init_resource::<super::shine::Shines>().add_systems(Last, super::shine::judge.after(super::lamp_source::judge).run_if(super::on));
+    app.init_resource::<super::shine::Shines>().add_systems(Last, (super::shine::judge, super::shine::hang).chain().after(super::lamp_source::judge).run_if(super::on));
+    app.add_systems(Last, super::shine::take_down.run_if(not(super::on)));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()
