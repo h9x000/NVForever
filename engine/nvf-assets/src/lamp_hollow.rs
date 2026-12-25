@@ -203,14 +203,15 @@ fn settled(from: (f32, f32, Vec3A, Vec3A), shape: &[Triangle]) -> (f32, f32, Vec
     best
 }
 
-/// The point moved out along `out` to the rim, where the last of the sides end: half of a bulb there looks
-/// out, and by that alone a lamp is seen from the side to be on. A stand in the middle is no side.
+/// The point moved out along `out` to the rim, where half of the sides end (a rim is seldom even): half
+/// of a bulb there looks out, and by that alone a lamp is seen from the side to be on. A stand in the
+/// middle is no side.
 fn at_rim(at: Vec3A, out: Vec3A, shape: &[Triangle]) -> Vec3A {
     let (u, v) = out.any_orthonormal_pair();
     let around = Around::new(at, shape);
     let sides = |far: f32| {
         let ways = (0..12).map(|i| (i as f32 / 12.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| u * c + v * s);
-        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 4
+        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 6
     };
     let rim = (1..=RIM).map(|i| 0.5 * i as f32).take_while(|far| sides(*far)).last().unwrap_or(0.0);
     at + out * rim
