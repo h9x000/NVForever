@@ -161,6 +161,8 @@ struct PtAir { light: vec3<f32>, mean: vec3<f32>, quick: bool }
 // The light a unit of scattering at `p` sends to the eye, `view` the way there from the eye.
 fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool) -> PtAir {
     var out: PtAir;
+    let sun = pt_luminance(pt_info.sun_light);
+    let day = (pt_info.flags & PT_INFO_SKY) != 0u && sun > PT_FOG_DAY;
     // Lamps in reach, glowing surfaces and shafts: one kept of a few, by the light it would bring unshadowed (as `pt_direct`).
     let pick = pt_random2();
     let glow_at = pt_random2().x;
@@ -205,7 +207,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
             choose = (choose - chance) / (1.0 - chance);
         }
     }
-    if kept_target > 0.0 {
+    // By day no ray goes to lamps too dim to see beside the sky.
+    if kept_target > 0.0 && (!day || total > PT_FOG_DIM * sun) {
         var through = vec3(0.0);
         if kept.shaft {
             // Up to the window, whose own glass and frame are in the opening.
@@ -243,7 +246,6 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         var found = vec3(0.0);
         // By day the sky outshines what glows and is not listed [design]: whether the ray gets there is all to
         // ask, and what it meets on the way is not shaded.
-        let day = (pt_info.flags & PT_INFO_SKY) != 0u && pt_luminance(pt_info.sun_light) > PT_FOG_DAY;
         var hit: PtHit;
         var through = vec3(0.0);
         var open = false;
@@ -283,6 +285,9 @@ const PT_FOG_ROOM_EVERY: f32 = 2.0;
 // The sun's light from which on it is day enough for that ray to ask for the sky alone: the moon gives 0.8,
 // a low sun 14 [observed].
 const PT_FOG_DAY: f32 = 2.0;
+// The least light of lamps that counts then, as a share of the sun's: under a hundredth of the sky's in the
+// air [design].
+const PT_FOG_DIM: f32 = 0.0005;
 
 // The frame's place in a cell: R2 (M. Roberts, 2018) [documented] over 16 frames, a shift of its own for
 // each column, the same along it.
