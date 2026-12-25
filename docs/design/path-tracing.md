@@ -165,6 +165,8 @@ Reconstruction or the upscaler.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
   water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
+  Flat clouds whose high-noon colour a weather left unset (black; 48 of FalloutNV.esm's 63 weathers have such a
+  layer) keep the day's (`lights.rs` `unset_noon`), not a black deck in a bright sky (gWastelandCloudy).
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes, whatever that row
   says ("The clouds").
 

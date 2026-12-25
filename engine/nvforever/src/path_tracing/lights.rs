@@ -599,6 +599,27 @@ pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
     low_sun(cloud, at_the_clouds(degrees), lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
 }
 
+/// A layer's colours by the time of day (JIP `SetWeatherRGBColor`'s, in place of the weather's own).
+type CloudColors = [[Option<[u8; 3]>; 6]; 4];
+
+/// The colours `given` with the day's at high noon as well, where the weather left layer `layer`'s black there: 48 of
+/// FalloutNV.esm's 63 weathers have such a layer [observed: PNAM], and its flat clouds went black toward noon in a
+/// bright sky (gWastelandCloudy). `None` where nothing is to mend, and unless path tracing acts.
+pub(crate) fn unset_noon(weather: &fnv_world::sky::Weather, layer: usize, given: Option<&CloudColors>) -> Option<CloudColors> {
+    use fnv_world::sky::TimeOfDay::{Day, HighNoon};
+    if !super::on() || given.and_then(|g| g.get(layer)?[HighNoon as usize]).is_some() {
+        return None;
+    }
+    let own = weather.cloud_colors.get(layer)?;
+    let day = given.and_then(|g| g[layer][Day as usize]).or(own.get(Day as usize).copied())?;
+    let unset = *own.get(HighNoon as usize)? == [0; 3] && day != [0; 3];
+    unset.then(|| {
+        let mut colors = given.copied().unwrap_or_default();
+        colors[layer][HighNoon as usize] = Some(day);
+        colors
+    })
+}
+
 /// The linear colour of a room's fog: `fog` itself unless path tracing acts.
 pub(crate) fn indoor_air(fog: [f32; 3]) -> [f32; 3] {
     if !super::on() {
@@ -906,6 +927,24 @@ mod tests {
             assert!(sun[0] > 4.0 * sun[2], "{sun:?}");
             assert_eq!(night_clouds(cloud, [cloud; 2], 40.0), (cloud, [cloud; 2]), "high sun");
             assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
+        });
+    }
+
+    #[test]
+    fn a_noon_colour_left_unset_is_the_days_only_with_path_tracing() {
+        let six = |noon: [u8; 3]| vec![[90; 3], [240, 230, 220], [80; 3], [9; 3], noon, [0; 3]];
+        let w = fnv_world::sky::Weather { cloud_colors: vec![six([0; 3]), six([70; 3]), vec![[200; 3]; 4]], ..Default::default() };
+        assert_eq!(unset_noon(&w, 0, None), None, "off: the weather's own");
+        crate::path_tracing::test_as(false, || {
+            let c = fnv_world::sky::Climate { sunrise: (6.0, 8.0), sunset: (18.0, 20.0), ..Default::default() };
+            let mended = unset_noon(&w, 0, None);
+            let at = |hour: f32| w.cloud_color_with(&c, 0, hour, mended.as_ref());
+            assert!(luma(w.cloud_color(&c, 0, 12.0)) == 0.0 && at(12.0) == at(8.0), "{:?}", at(12.0));
+            assert_eq!(at(7.0), w.cloud_color(&c, 0, 7.0), "the sunrise as it was");
+            assert_eq!((unset_noon(&w, 1, None), unset_noon(&w, 2, None), unset_noon(&w, 3, None)), (None, None, None));
+            let mut given = CloudColors::default();
+            given[0][fnv_world::sky::TimeOfDay::HighNoon as usize] = Some([0; 3]);
+            assert_eq!(unset_noon(&w, 0, Some(&given)), None, "a mod's black is meant");
         });
     }
 

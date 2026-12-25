@@ -2496,7 +2496,9 @@ impl SkyState {
         if let Some(tint) = self.codemod_override.as_deref().and_then(|o| o.cloud_tint) {
             return tint;
         }
-        w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id))
+        let given = self.weather_visual_overrides.cloud_colors.get(&w.form_id);
+        let noon = crate::path_tracing::lights::unset_noon(w, layer, given);
+        w.cloud_color_with(&self.climate, layer, self.hour, noon.as_ref().or(given))
     }
 
     /// Effective per-time-of-day image-space adapters for weather `weather_id`: authored
