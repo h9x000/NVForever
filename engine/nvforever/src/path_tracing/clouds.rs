@@ -18,7 +18,7 @@ use nvf_pathtrace::layout::{bytes, Cloud, CLOUD_WORDS};
 
 /// How much of a cloud's shade the traced sun takes, over what the raster's does [design]: that one keeps a
 /// fifth of the sun under the thickest cloud, for want of the light the clouds and the sky send there.
-const SHADE: f32 = 1.15;
+pub(super) const SHADE: f32 = 1.15;
 
 /// Render world: the clouds' map as published this frame.
 #[derive(Resource, Default)]

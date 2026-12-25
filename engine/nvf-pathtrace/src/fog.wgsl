@@ -77,8 +77,14 @@ const PT_FOG_FILL_NEAR: f32 = 0.4;
 const PT_FOG_GLOWS: u32 = 4u;
 // How far the sky's light in the air goes to grey [design]: dust is no blue haze.
 const PT_FOG_SKY_GREY: f32 = 0.7;
-// A shaft's border, as a share of its half width, over which it fades.
+// A shaft's border, as a share of its half width, over which it fades: in the opening and at its end. What
+// it gains it gains on both sides: a dirty pane and a hazy sky spread the light, and windows side by side
+// melt into each other away from their wall [design].
 const PT_SHAFT_SOFT: f32 = 0.25;
+const PT_SHAFT_SOFT_END: f32 = 0.9;
+// Where along it, as a share of its length, the light begins to go, and where none is left [design].
+const PT_SHAFT_FADE: f32 = 0.3;
+const PT_SHAFT_GONE: f32 = 1.7;
 
 // L. Henyey and J. Greenstein's phase function [documented]; `cosine` between the light's way and the
 // way to the eye. Its mean over the sphere is 1 / 4 pi.
@@ -125,17 +131,18 @@ fn pt_fog_shaft(s: PtShaft, p: vec3<f32>, view: vec3<f32>) -> PtAirLight {
     let across = vec2(dot(rel, s.u), dot(rel, s.v));
     let along = dot(rel, s.axis) - dot(across, vec2(s.lean_u, s.lean_v));
     let t = along / s.length;
-    if t <= 0.0 || t >= 1.5 {
+    if t <= 0.0 || t >= PT_SHAFT_GONE {
         return out;
     }
     let size = max(mix(s.halves.xy, s.halves.zw, t), vec2(1e-2));
     let place = across / size;
-    let edge = 1.0 - smoothstep(vec2(1.0 - PT_SHAFT_SOFT), vec2(1.0), abs(place));
-    let share = edge.x * edge.y * (1.0 - smoothstep(0.8, 1.5, t));
+    let soft = mix(PT_SHAFT_SOFT, PT_SHAFT_SOFT_END, min(t, 1.0));
+    let edge = 1.0 - smoothstep(vec2(1.0 - soft), vec2(1.0 + soft - PT_SHAFT_SOFT), abs(place));
+    let share = edge.x * edge.y * (1.0 - smoothstep(PT_SHAFT_FADE, PT_SHAFT_GONE, t));
     if share <= 0.0 {
         return out;
     }
-    let from_at = place * s.halves.xy;
+    let from_at = clamp(place, vec2(-1.0), vec2(1.0)) * s.halves.xy;
     let to = s.a + s.u * from_at.x + s.v * from_at.y + s.axis * dot(from_at, vec2(s.lean_u, s.lean_v)) - p;
     let d = max(length(to), 1e-3);
     out.dir = to / d;
@@ -154,6 +161,8 @@ struct PtAir { light: vec3<f32>, mean: vec3<f32>, quick: bool }
 // The light a unit of scattering at `p` sends to the eye, `view` the way there from the eye.
 fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool) -> PtAir {
     var out: PtAir;
+    let sun = pt_luminance(pt_info.sun_light);
+    let day = (pt_info.flags & PT_INFO_SKY) != 0u && sun > PT_FOG_DAY;
     // Lamps in reach, glowing surfaces and shafts: one kept of a few, by the light it would bring unshadowed (as `pt_direct`).
     let pick = pt_random2();
     let glow_at = pt_random2().x;
@@ -198,7 +207,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
             choose = (choose - chance) / (1.0 - chance);
         }
     }
-    if kept_target > 0.0 {
+    // By day no ray goes to lamps too dim to see beside the sky.
+    if kept_target > 0.0 && (!day || total > PT_FOG_DIM * sun) {
         var through = vec3(0.0);
         if kept.shaft {
             // Up to the window, whose own glass and frame are in the opening.
@@ -233,12 +243,24 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         let z = 1.0 - 2.0 * u.x;
         let r = sqrt(max(1.0 - z * z, 0.0));
         let dir = vec3(r * cos(2.0 * PT_PI * u.y), z, r * sin(2.0 * PT_PI * u.y));
-        let hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
         var found = vec3(0.0);
-        if hit.t < 0.0 {
+        // By day the sky outshines what glows and is not listed [design]: whether the ray gets there is all to
+        // ask, and what it meets on the way is not shaded.
+        var hit: PtHit;
+        var through = vec3(0.0);
+        var open = false;
+        if day {
+            through = pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            open = any(through > vec3(0.0));
+        } else {
+            hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            through = hit.through;
+            open = hit.t < 0.0;
+        }
+        if open {
             let sky = pt_miss(dir);
             found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY);
-        } else {
+        } else if !day {
             let s = pt_surface(hit, dir, 0.25 * hit.t);
             // What is listed is asked directly, above.
             if !s.has_lamp && pt_glow_density(hit.instance, hit.primitive) <= 0.0 {
@@ -248,7 +270,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        let met = min(found * hit.through, vec3(PT_FOG_MOST)) * PT_FOG_ROOM_EVERY;
+        let met = min(found * through, vec3(PT_FOG_MOST)) * PT_FOG_ROOM_EVERY;
         out.light += met * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * pt_fog.room);
         out.mean += met;
     }
@@ -260,6 +282,12 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
 const PT_FOG_NEW_POINTS: u32 = 4u;
 // Each cell asks for the room's light every so many frames, its neighbours in other ones.
 const PT_FOG_ROOM_EVERY: f32 = 2.0;
+// The sun's light from which on it is day enough for that ray to ask for the sky alone: the moon gives 0.8,
+// a low sun 14 [observed].
+const PT_FOG_DAY: f32 = 2.0;
+// The least light of lamps that counts then, as a share of the sun's: under a hundredth of the sky's in the
+// air [design].
+const PT_FOG_DIM: f32 = 0.0005;
 
 // The frame's place in a cell: R2 (M. Roberts, 2018) [documented] over 16 frames, a shift of its own for
 // each column, the same along it.

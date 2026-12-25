@@ -75,7 +75,7 @@ const FORWARD_INDOORS: f32 = 0.5;
 pub(super) const EVEN: f32 = 0.15;
 /// How bright smoke and dust are drawn, against a white puff in the light there [design]: at 1 the game's
 /// thin smoke is hardly seen.
-const SMOKE: f32 = 2.0;
+pub(super) const SMOKE: f32 = 2.0;
 
 /// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
@@ -96,8 +96,9 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
 /// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon and
-/// Doc Mitchell's house at noon with the air at three quarters: plain against the dark, no white sheet [design].
-pub(super) const WINDOW: f32 = 50.0;
+/// Doc Mitchell's house at noon with the air at three quarters: seen against the dark, the seats behind it
+/// clear [design].
+pub(super) const WINDOW: f32 = 20.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
