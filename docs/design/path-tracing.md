@@ -162,6 +162,21 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
 
+All of this is the look **Neutral**. The window switches between it and others (`path_tracing/looks.rs`) [design:
+owner 2026-12-24]. A look is a table of numbers by `settings::tuned`'s names, laid under the player's own, and the
+picture's values; all are chosen by eye, and nothing is taken from the files of the games they are named after.
+
+- **Vanilla-like**: the original's colours and brightness on traced light: its Colour grade (`SkyState::graded`,
+  the number `grade`; it rests in every other look), its lamps' colours, all its fake lights, much ambient light without corners, hardly any haze.
+  Judged beside the raster picture, not beside the original.
+- **Inspired by Cyberpunk**: coloured lamps, signs that light the street, dark rooms with thick air, a wide glow.
+- **Inspired by The Witcher 3**: a warm low sun, haze in the distance, rich warm colours.
+- **Inspired by Resident Evil**: pale and dark, little light without a source, thick air, wide soft shadows.
+- **Inspired by GTA 6**: a strong sun under a blue sky, golden evenings, neon nights, the richest colours.
+
+In every look the contrast stays at 1 or below and the shadows are opened: above 1 the grade's contrast takes a dark
+corner below black [observed: the first round of tuning].
+
 ## The run's choice
 
 `path_tracing::settings::decide`, before the renderer is made: `--graphics-only path-tracing`, then the
@@ -243,16 +258,41 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Path tracing** off is the raster lighting as after a refusal: Physical lighting stays, and so does all
   else the start fixed. The scene's structures are kept up meanwhile, so this is no measure of the raster
   lighting's speed.
+- **Look** chooses one of the looks above, or one's own. One's own numbers lie over it whichever it is; **Reset all**
+  takes them away and leaves the look. **Ctrl+F11** goes to the next look without the window.
+- **F4 held** shows what "Hold F4 to see" names, without one's own numbers: another look, or path tracing off (which is
+  on instead where it was off). Let go, all is as before; so it is once anything else is changed. It works with the
+  window closed too, and rests where a game control is bound to F4.
 - **My changes** lays one's own numbers aside and takes them back.
 - The tabs: **Lights** (lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill light,
   bounces, light through skin), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
   Reconstruction, the reference, the light cache, the debug views), **Fakes** (what the game paints or
-  places to stand for light and shade, each from none to as the game has it).
+  places to stand for light and shade, each from none to as the game has it), **Scene** (below).
 - **Shadow strength** below 1 lets that much of a source's light through what stands before it
   (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
   so: it is there to try.
-- **Save** writes the numbers to `path-tracing-window.txt` in NVForever's home, read at the next start.
-  They are also logged at each close, as the aid `..._TUNE=` below takes them.
+- **Contact shade (AO)**: the bounced light is less in a corner by itself, for the rays that would bring it meet
+  something near that is dark too. The number is times that (`PtFrame::contact`, common.wgsl `pt_contact`): 1 is
+  what the rays find, bit for bit, above it corners and contacts go darker, below it lighter. It acts on what the
+  first diffuse ray from the seen surface brings back from nearer than its **reach** (70 units, a metre): not on
+  lamps, sun, glowing things and the open sky, not in reflections, and not in the light cache's cells, which other
+  surfaces read. Not real either. The shade painted into the game's surfaces has its rows under **Fakes**.
+- **Save** writes the look, what F4 shows and the numbers to `path-tracing-window.txt` in NVForever's home, read at the
+  next start. The numbers are also logged at each close, as the aid `..._TUNE=` below takes them.
+
+The tab **Scene** (`path_tracing/window/scene.rs`):
+
+- **My look 1 to 3** keep what is seen, the look with one's changes, and are written to the file at once.
+- **Time of day**, **Freeze time** and **Weather** (those of the region, then the climate's), outdoors: the sky's previews
+  (`SkyState::set_preview_hour`, `set_preview_weather`). They are the sky's alone. The game's clock goes on, and saves,
+  scripts and Code Mods' hour are the game's; the weather the save keeps is the one the game has (`real_weather`).
+  Code Mods do read the weather that is shown. They stay while the window is closed. "As the game has it", Freeze time
+  off, a door into a room and another worldspace end them; a script that sets or releases a weather ends the weather's.
+- **Take a picture**: without the window, and without the HUD if asked, into the Screenshot key's folder, with a strip
+  that says the look, the fake lights, the place, the hour and the weather.
+- **GPU time of the passes**: the means of the light cache, the rays, the air, the denoiser or Ray Reconstruction and the
+  composite, from the timestamps of the frame split's row (perf_overlay/split.rs), which are taken only while the
+  box is ticked and the window open. The scene's structures are not in it.
 
 Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
 read once, as a material or a model is made (`albedo`, `relief`), have no row.
@@ -333,7 +373,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
-- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
+- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
+  `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by
   the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):

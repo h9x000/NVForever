@@ -118,6 +118,8 @@ struct PtFrame {
     bounce_gain: f32, glow_gain: f32,     // on the colour and on the glow of what a ray meets; 0: 1
     skin: f32,                            // units a millimetre of skin is to light in it; 0: no scattering
     shadow_leak: f32,                     // the share of a source's light a shadow lets through; 0: none
+    contact: f32, contact_reach: f32,     // how much more a near surface darkens the seen one, and to how
+    spare_0: f32, spare_1: f32,           // far (units); 0: as light is, -1: twice the light close by
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

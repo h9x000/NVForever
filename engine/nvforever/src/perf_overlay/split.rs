@@ -156,6 +156,8 @@ pub(crate) struct Means {
 #[derive(Default)]
 pub struct Clock {
     on: AtomicBool,
+    /// Another reader wants the GPU times (the path tracing window's cost), the row shown or not.
+    asked: AtomicBool,
     /// The showing's generation, bumped each time the row starts to show.
     generation: AtomicU8,
     main: Acc,
@@ -174,6 +176,19 @@ impl Clock {
     /// ([`gate_recorder`]).
     fn is_on(&self) -> bool {
         self.on.load(Ordering::Acquire)
+    }
+
+    /// Another reader wants the GPU times from now on, or no longer.
+    pub(crate) fn ask_gpu(&self, on: bool) {
+        if self.asked.swap(on, Ordering::AcqRel) != on && on && !self.is_on() {
+            // A recorder of its own ([`gate_recorder`]).
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether anybody reads the GPU times.
+    fn gpu_wanted(&self) -> bool {
+        self.is_on() || self.asked.load(Ordering::Acquire)
     }
 
     /// The row shows or not (the overlay shown and the row on). Turned on, it is a new
@@ -286,6 +301,9 @@ pub fn build(app: &mut App, timestamps: bool) {
     if timestamps {
         info!("fps counter: the frame split row is on: GPU timestamps are taken for its GPU time");
         added = crate::graphics::add_render_diagnostics(app);
+    } else if crate::path_tracing::asked() {
+        // For the path tracing window's cost, which is asked for in the running game.
+        added = crate::graphics::add_render_diagnostics(app);
     }
     let clock = SplitClock::default();
     app.insert_resource(clock.clone())
@@ -375,7 +393,7 @@ fn gate(wanted: bool, present: bool, made: bool, records_for: Option<u8>, showin
 /// makes it again, and it is taken out again while the row is hidden.
 fn gate_recorder(world: &mut World) {
     let clock = world.resource::<SplitClock>().0.clone();
-    let (wanted, showing) = (clock.is_on(), clock.generation());
+    let (wanted, showing) = (clock.gpu_wanted(), clock.generation());
     let present = world.contains_resource::<DiagnosticsRecorder>();
     let made = world.resource::<TakenOut>().0.is_some();
     let records_for = world.resource::<RecorderShowing>().0;

@@ -335,8 +335,11 @@ fn toggle(
     mut live: ResMut<LiveTool>,
     mut panel: ResMut<ToolPanel>,
     mut notes: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
+    paths: Option<Res<crate::path_tracing::window::Window>>,
 ) {
-    if (!editor.open || sky.as_deref().is_some_and(|s| s.interior.is_some())) && sky.as_deref().is_some_and(SkyState::is_previewing_hour) {
+    // The path tracing window holds an hour of its own.
+    let held = paths.is_some_and(|w| w.holds_hour());
+    if !held && (!editor.open || sky.as_deref().is_some_and(|s| s.interior.is_some())) && sky.as_deref().is_some_and(SkyState::is_previewing_hour) {
         clear_preview(sky.as_deref_mut());
     }
     let pressed = input.just_pressed(Control::VisualPresetEditor);
