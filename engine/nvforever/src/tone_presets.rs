@@ -2023,10 +2023,13 @@ impl TonePresets {
         if self.bypassed {
             return TonePreset::default_static();
         }
-        if self.draft.is_none() && crate::path_tracing::on() && std::ptr::eq(self.base_preset_ref(), TonePreset::default_static()) {
-            return self.traced.as_ref().unwrap_or_else(|| TonePreset::traced_static());
-        }
-        self.active_preset_ref()
+        self.traced_ref().unwrap_or_else(|| self.active_preset_ref())
+    }
+
+    /// The path tracer's own look, while that is what the picture has.
+    pub(crate) fn traced_ref(&self) -> Option<&TonePreset> {
+        let own = !self.bypassed && self.draft.is_none() && crate::path_tracing::on() && std::ptr::eq(self.base_preset_ref(), TonePreset::default_static());
+        own.then(|| self.traced.as_ref().unwrap_or_else(|| TonePreset::traced_static()))
     }
 
     /// The preset applied to rendering this frame: `Default` while [`Self::bypassed`] is true,

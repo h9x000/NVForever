@@ -5,7 +5,7 @@
 
 use super::settings::tuned;
 use crate::preset_editor::draft::field_mut;
-use crate::tone_presets::{AtmosphereOverride, AtmospherePreset, BloomPreset, ExposurePeriods, PresetCurve, SectionGrading, TonePreset};
+use crate::tone_presets::{AtmosphereOverride, AtmospherePreset, BloomPreset, ExposurePeriods, LightingPreset, LightingSlot, PresetCurve, SectionGrading, TonePreset};
 
 /// The developer aid: a preset file (docs/design/tonemapping-presets.md) in the look's place.
 const LOOK_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LOOK";
@@ -20,6 +20,12 @@ pub(crate) fn look() -> TonePreset {
         }
     }
 }
+
+/// How bright the sky is at night to the eye [design]: nearly black, as over a desert far from any town.
+/// What it sheds on the ground is lights.rs's own number.
+pub(super) const NIGHT_DOME: f32 = 0.08;
+/// Its name in the window's table, after [`PREFIX`].
+pub(super) const DOME: &str = "night-dome";
 
 /// Before the look's numbers in the window's table: `look-contrast` is the preset's `contrast`.
 pub(super) const PREFIX: &str = "look-";
@@ -39,6 +45,8 @@ pub(super) fn given() -> TonePreset {
     for period in [&mut by.day, &mut by.sunset, &mut by.night, &mut by.interior].into_iter().flatten() {
         *period += more;
     }
+    let dome = &mut look.lighting.night.sky;
+    *dome = tuned(&format!("{PREFIX}{DOME}"), *dome).clamp(0.0, 4.0);
     look
 }
 
@@ -58,6 +66,7 @@ fn own() -> TonePreset {
         bloom: BloomPreset { intensity: 1.4, halation: 0.15, ..Default::default() },
         // The game's night sky is violet; a camera sees it nearly black and grey.
         atmosphere: AtmospherePreset { night: AtmosphereOverride { sky_saturation: Some(0.4), ..AtmosphereOverride::NONE }, ..Default::default() },
+        lighting: LightingPreset { night: LightingSlot { sky: NIGHT_DOME, ..Default::default() }, ..Default::default() },
         ..TonePreset::default_preset()
     }
 }
@@ -79,6 +88,15 @@ mod tests {
     #[test]
     fn the_look_opens_the_shadows() {
         assert!(own().shadows.gamma > 1.0 && own().contrast <= 1.0);
+    }
+
+    #[test]
+    fn the_night_sky_is_seen_dark_and_the_day_s_as_it_is() {
+        let at = |height| own().lighting.resolve(false, height).sky;
+        assert_eq!((at(-40.0), at(40.0)), (NIGHT_DOME, 1.0));
+        let presets = TonePresets::default();
+        assert!(presets.traced_ref().is_none(), "off: the picture's own");
+        test_as(false, || assert_eq!(presets.traced_ref().map(|l| l.lighting.night.sky), Some(NIGHT_DOME)));
     }
 
     #[test]

@@ -123,7 +123,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Sky and sun**: the sky lights 2.8 times as much as its cube, 1.5 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
   that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
   pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
-  dyed blue. Below 28 degrees the sun goes to a warm 3200 K.
+  dyed blue. At night the dome, the clouds and the far haze are shown at 0.08 of their light (`look.rs`
+  `NIGHT_DOME`) and the stars at ten times theirs (`lights.rs` `STARS`): nearly black, as over a desert far
+  from any town. What the sky sheds on the ground does not follow, so the land stays readable. Below 28 degrees the sun goes to a warm 3200 K.
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
   or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.

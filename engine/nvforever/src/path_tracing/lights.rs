@@ -46,6 +46,15 @@ pub(super) const SKY_GAIN: f32 = 2.8;
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
 pub(super) const NIGHT_SKY_GAIN: f32 = 1.5;
 
+/// How many times brighter the stars are than in the game [design]: against a nearly black sky each is to
+/// be seen by itself.
+pub(super) const STARS: f32 = 10.0;
+
+/// The factor on the stars: 1 unless path tracing acts.
+pub(crate) fn stars() -> f32 {
+    if super::on() { super::settings::tuned("stars", STARS) } else { 1.0 }
+}
+
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
 const NIGHT_GREY: f32 = 0.8;
@@ -199,6 +208,7 @@ struct Lights<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     preset: Option<Res<'w, crate::environment_light::SkyLight>>,
+    looks: Option<Res<'w, crate::tone_presets::TonePresets>>,
     sources: Option<Res<'w, super::lamp_source::LampSources>>,
 }
 
@@ -281,6 +291,9 @@ impl Lights<'_, '_> {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
+                // How dark our own look shows the sky is not how little it sheds.
+                let shown = self.looks.as_deref().and_then(|l| l.traced_ref()).map_or(1.0, |l| l.lighting.resolve(false, sky.sun_elevation()).sky);
+                let preset = if shown > 0.0 { preset / shown } else { 1.0 };
                 info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
                 let grey = super::settings::tuned("night-grey", NIGHT_GREY);
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
