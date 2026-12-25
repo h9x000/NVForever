@@ -354,6 +354,7 @@ impl Lights<'_, '_> {
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
         let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
+        let hood = super::settings::tuned("lamp-hood", super::shine::HOOD);
         // How much larger the sources are: how soft the shadows.
         let soft = super::settings::tuned("softness", 1.0);
         let mut lamps = Vec::new();
@@ -372,10 +373,11 @@ impl Lights<'_, '_> {
             let light = lamp_light(color.to_linear(), intensity, exposure);
             let flame = self.sources.as_ref().is_some_and(|s| s.flame(entity));
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
-            let light = whites.lamp(light, from).map(|v| v * gain);
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
-            let position = part.map_or(at.translation(), |p| p.0);
+            let gain = if part.is_some_and(|p| p.cone.is_some()) { gain * hood } else { gain };
+            let light = whites.lamp(light, from).map(|v| v * gain);
+            let position = part.map_or(at.translation(), |p| p.at);
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
             }
@@ -383,11 +385,12 @@ impl Lights<'_, '_> {
                 Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
                 _ if flashlight => FLASHLIGHT_RADIUS,
                 _ if given.stage => super::settings::tuned("stage-size", super::lamp_source::STAGE_RADIUS),
-                _ => part.map_or(LAMP_RADIUS, |p| p.1),
+                _ => part.map_or(LAMP_RADIUS, |p| p.radius),
             } * soft;
             let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
-                None => (Vec3::NEG_Y, 1.0, POINT),
+                // As wide as its lamp's housing is open.
+                None => part.and_then(|p| p.cone).map_or((Vec3::NEG_Y, 1.0, POINT), |c| (c.out, c.inner, c.outer)),
             };
             let flags = layout::LAMP_NATURAL | if given.stage { layout::LAMP_FILL } else { 0 };
             lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
@@ -396,10 +399,11 @@ impl Lights<'_, '_> {
         // Lit bulbs the game placed no light beside (shine.rs).
         let lone = super::settings::tuned("lone-bulbs", 1.0) * lamp_gain;
         for l in self.parts.iter().flat_map(|p| p.lone()).filter(|_| lone > 0.0) {
-            let light = l.light.map(|v| v * lone);
-            if luma(light) > 0.0 && l.at.is_finite() && light.iter().all(|v| v.is_finite()) {
-                let (position, direction) = (l.at.to_array(), Vec3::NEG_Y.to_array());
-                lamps.push(Lamp { position, range: l.range, light, radius: l.radius * soft, direction, cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id: l.shape.index_u32() });
+            let s = l.stands;
+            let light = l.light.map(|v| v * if s.cone.is_some() { lone * hood } else { lone });
+            if luma(light) > 0.0 && s.at.is_finite() && light.iter().all(|v| v.is_finite()) {
+                let (out, cos_inner, cos_outer) = s.cone.map_or((Vec3::NEG_Y, 1.0, POINT), |c| (c.out, c.inner, c.outer));
+                lamps.push(Lamp { position: s.at.to_array(), range: l.range, light, radius: s.radius * soft, direction: out.to_array(), cos_outer, cos_inner, flags: layout::LAMP_NATURAL, id: l.shape.index_u32() });
             }
         }
 

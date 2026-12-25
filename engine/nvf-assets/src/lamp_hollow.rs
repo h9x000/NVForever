@@ -78,16 +78,16 @@ pub struct Spot {
     pub under: bool,
 }
 
-struct Triangle {
-    a: Vec3A,
-    ab: Vec3A,
-    ac: Vec3A,
+pub(crate) struct Triangle {
+    pub(crate) a: Vec3A,
+    pub(crate) ab: Vec3A,
+    pub(crate) ac: Vec3A,
     middle: Vec3A,
     radius: f32,
 }
 
 impl Triangle {
-    fn of([a, b, c]: [Vec3A; 3]) -> Option<Triangle> {
+    pub(crate) fn of([a, b, c]: [Vec3A; 3]) -> Option<Triangle> {
         let middle = (a + b + c) / 3.0;
         let radius = [a, b, c].map(|v| v.distance(middle)).into_iter().fold(0.0, f32::max);
         let area = (b - a).cross(c - a).length();
@@ -95,7 +95,7 @@ impl Triangle {
     }
 
     /// How far along the unit way `dir` from `from` the triangle is, from either side.
-    fn hit(&self, from: Vec3A, dir: Vec3A) -> Option<f32> {
+    pub(crate) fn hit(&self, from: Vec3A, dir: Vec3A) -> Option<f32> {
         const EDGE: f32 = 1e-4;
         let p = dir.cross(self.ac);
         let det = self.ab.dot(p);
@@ -136,7 +136,7 @@ impl<'a> Around<'a> {
 }
 
 /// `n` unit vectors all round.
-fn sphere(n: usize) -> impl Iterator<Item = Vec3A> + Clone {
+pub(crate) fn sphere(n: usize) -> impl Iterator<Item = Vec3A> + Clone {
     (0..n).map(move |i| {
         let z = 1.0 - (2 * i + 1) as f32 / n as f32;
         let turn = std::f32::consts::PI * (1.0 + 5f32.sqrt()) * (i as f32 + 0.5);

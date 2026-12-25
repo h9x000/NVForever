@@ -108,6 +108,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "glare", "Glow round lamps", lights::GLARE, to(12.0)),
             row("", "lamp-snap", "Light sits in the bulb", 1.0, Shown::Switch),
             row("", "lamp-off", "Light stands off its glass", super::shine::STANDS_OFF, to(64.0)),
+            row("", "lamp-hood", "Lamps open on one side", super::shine::HOOD, to(4.0)),
             row("Sun and sky", "sun", "Sun and moon", 1.0, to(4.0)),
             row("", "low-sun-gain", "Low sun", lights::LOW_SUN_GAIN, to(8.0)),
             row("", "sunset", "Sunset intensity (0 grey, 1 deep red)", lights::SUNSET, to(1.0)),

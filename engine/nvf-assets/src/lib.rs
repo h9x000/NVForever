@@ -25,6 +25,7 @@ pub mod reflection_cube;
 pub mod reflection_room;
 pub mod release;
 pub mod lamp_hollow;
+pub mod lamp_outlook;
 pub mod painted_shade;
 pub mod room_rays;
 pub mod nif_data;

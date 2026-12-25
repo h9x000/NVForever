@@ -25,7 +25,11 @@
 //! (surface_pt.wesl `nvf_lamp_shine`) and in its `PtInstance` (material.wgsl `pt_shine`). The lamp stands
 //! for its light, as for `PT_FLAG_HAS_LAMP`.
 //!
-//! **The light** is moved to the part's middle and takes its size ([`Shines::place`]). One that hangs far
+//! **The light** is moved to the part's middle and takes its size ([`Shines::place`]). Where the lamp's own
+//! housing closes one side (nvf-assets lamp_outlook.rs), it goes before the opening instead and shines only
+//! on what that faces, in a cone: rays toward a lamp pass its fixture, and from within the light would fall
+//! through the metal on the housing's own outside and the ceiling. Where the mesh does not tell, or the
+//! light hangs behind the opening, it stays where the game has it ([`stands`]). One that hangs far
 //! below its lamp, right under it (a street light's, a hall's ceiling tubes'), stays where it is: from up
 //! there its range would not reach the ground. A light with a shining part is no stage light
 //! (lamp_source.rs).
@@ -43,9 +47,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshTag;
 use bevy::platform::collections::HashMap;
 use bevy::light::NotShadowCaster;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use nvf_assets::lamp_hollow::Spot;
+use nvf_assets::lamp_outlook::{Body, Outlook};
 use nvf_assets::NifMaterial;
 use nvf_play::RefVisual;
 use std::sync::Arc;
@@ -102,6 +108,14 @@ const ALONE: (f32, [f32; 3]) = (8.0, [1.0, 0.93, 0.8]);
 /// strength 1, cut at the last [design: the game's own beside its lamps are 1 to 2, cut at 160 to 256].
 const KIN: (f32, f32) = (2000.0, 256.0);
 const NO_KIN: (f32, f32) = (1.5, 200.0);
+/// How much stronger a light is out of its housing's opening: the half that falls on the housing comes back
+/// out of it, less what the metal keeps, about half [design]. Tune `lamp-hood`.
+pub(super) const HOOD: f32 = 1.5;
+/// How far behind a lamp's opening a light may hang and still be the one that shines out of it: many are set
+/// into the housing, and some a little over it [design].
+const BEHIND: f32 = 24.0;
+/// The most outlooks kept: the game has some 200 lamp models.
+const OUTLOOKS: usize = 512;
 /// How far a part's colour goes from the light's to white.
 const WHITE: f32 = 0.35;
 
@@ -294,13 +308,55 @@ struct Piece {
     rule: Rule,
 }
 
+/// How wide a light shines out of its housing: about `out`, whole within the angle of `inner`, none past
+/// that of `outer`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Cone {
+    pub(super) out: Vec3,
+    pub(super) outer: f32,
+    pub(super) inner: f32,
+}
+
+/// Where a light stands in its lamp, how large its source is, and its cone if the housing closes a side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stands {
+    pub(super) at: Vec3,
+    pub(super) radius: f32,
+    pub(super) cone: Option<Cone>,
+}
+
+/// How a light of the game's at `at` stands in a lamp of this `outlook`: before its opening; as `round` says
+/// if it shines all round; or none where the lamp does not tell or the light hangs behind the opening.
+fn stands(at: Vec3, outlook: Outlook, radius: f32, round: impl FnOnce() -> Option<Vec3>) -> Option<Stands> {
+    match outlook {
+        Outlook::Round => Some(Stands { at: round()?, radius, cone: None }),
+        Outlook::Cone { at: opening, out, cos_outer, cos_inner } => {
+            let way = at - opening;
+            let its = way.dot(out) > -BEHIND && way.length() <= SNAP_REACH;
+            its.then_some(Stands { at: opening, radius, cone: Some(Cone { out, outer: cos_outer, inner: cos_inner }) })
+        }
+        Outlook::Unsure => None,
+    }
+}
+
+/// What shines on a lamp: its shining shapes, or a bulb hung into it.
+enum Glass<'a> {
+    Shapes(&'a [(Entity, Rule)]),
+    Bulb(Place),
+}
+
+/// The outlooks found, in the space of the lamp's first shining shape, or of the bulb's: by that shape's
+/// triangles, the bulb's number and how many shapes the lamp has. The triangles are held, so that no
+/// others get their address.
+#[derive(Default)]
+struct Outlooks(HashMap<(usize, usize, usize), (Arc<Body>, Outlook)>);
+
 /// The light of a lit bulb the game placed none beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Lone {
     /// The bulb's shape.
     pub(super) shape: Entity,
-    pub(super) at: Vec3,
-    pub(super) radius: f32,
+    pub(super) stands: Stands,
     /// As lights.rs has a lamp's, before its gain.
     pub(super) light: [f32; 3],
     pub(super) range: f32,
@@ -323,6 +379,10 @@ pub(super) struct Shines {
     glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
     spots: HashMap<Entity, (u32, Arc<[Spot]>)>,
+    /// The triangles of the lamps' shapes, and each lamp's shapes that have them.
+    bodies: HashMap<Entity, (u32, Arc<Body>)>,
+    bodies_of: HashMap<u32, Vec<Entity>>,
+    outlooks: Outlooks,
     /// The lit bulbs that stand in a lamp's shade, and the place there.
     lit: Vec<(u32, Place)>,
     /// The lamp each light shines from, and the frames until it is asked again.
@@ -336,16 +396,16 @@ pub(super) struct Shines {
     wanted: HashMap<(Entity, usize), (Spot, u32)>,
     bulbs: HashMap<(Entity, usize), Entity>,
     look: Option<(Handle<Mesh>, Handle<NifMaterial>)>,
-    /// A light's place and the size of its source.
-    places: HashMap<Entity, (Vec3, f32)>,
+    /// How each moved light stands in its lamp.
+    places: HashMap<Entity, Stands>,
     /// The words given last.
     words: HashMap<Entity, u32>,
     lone: Vec<Lone>,
 }
 
 impl Shines {
-    /// Where the light `lamp` stands and how large it is, if it was moved into its lamp.
-    pub(super) fn place(&self, lamp: Entity) -> Option<(Vec3, f32)> {
+    /// How the light `lamp` stands in its lamp, if it was moved there.
+    pub(super) fn place(&self, lamp: Entity) -> Option<Stands> {
         self.places.get(&lamp).copied()
     }
 
@@ -381,6 +441,43 @@ impl Shines {
             }
             shapes.sort_by_key(|(e, _)| *e);
         }
+        self.bodies_of.clear();
+        for (entity, (reference, _)) in &self.bodies {
+            self.bodies_of.entry(*reference).or_default().push(*entity);
+        }
+    }
+
+    /// How `glass` sees the world past the housing of the lamp `reference`, in the world.
+    fn outlook(&mut self, reference: u32, glass: &Glass, to_world: impl Fn(Entity) -> Option<Affine3A>) -> Outlook {
+        let bodies = &self.bodies;
+        let all = self.bodies_of.get(&reference).map_or(&[][..], Vec::as_slice);
+        // The same shape first in every lamp of a model.
+        let first = match glass {
+            Glass::Shapes(shapes) => shapes.iter().filter_map(|(e, _)| Some((*e, &bodies.get(e)?.1))).min_by_key(|(_, b)| Arc::as_ptr(b) as usize),
+            Glass::Bulb((shape, ..)) => bodies.get(shape).map(|b| (*shape, &b.1)),
+        };
+        let Some((first, body)) = first else { return Outlook::Unsure };
+        let Some(own) = to_world(first).filter(|t| t.matrix3.determinant().abs() > 1e-9) else { return Outlook::Unsure };
+        let number = if let Glass::Bulb((_, number, _)) = glass { *number } else { usize::MAX };
+        let key = (Arc::as_ptr(body) as usize, number, all.len());
+        if let Some((_, found)) = self.outlooks.0.get(&key) {
+            return found.under(&own);
+        }
+        let back = own.inverse();
+        let of = |e: &Entity| Some((&*bodies.get(e)?.1, back * to_world(*e)?));
+        let housing: Vec<(&Body, Affine3A)> = all.iter().filter_map(of).collect();
+        let (found, told) = match glass {
+            Glass::Shapes(shapes) => Outlook::of(shapes.iter().all(|(_, r)| *r != Rule::Lit), &shapes.iter().filter_map(|(e, _)| of(e)).collect::<Vec<_>>(), &housing),
+            Glass::Bulb((.., spot)) => Outlook::of_bulb(back.transform_point3(spot.at), spot.radius * back.matrix3.determinant().abs().cbrt(), &housing),
+        };
+        if crate::dev_aids::var(super::lamp_source::AID).is_some() {
+            info!("path tracing: the lamp {reference:08X} looks out {found:?} {told:?}");
+        }
+        if self.outlooks.0.len() >= OUTLOOKS {
+            self.outlooks.0.clear();
+        }
+        self.outlooks.0.insert(key, (body.clone(), found));
+        found.under(&own)
     }
 }
 
@@ -514,6 +611,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         shines.words.remove(&entity);
         turned |= shines.spots.remove(&entity).is_some();
         turned |= shines.glass.remove(&entity).is_some();
+        turned |= shines.bodies.remove(&entity).is_some();
         // A bulb goes with its shape.
         shines.bulbs.retain(|(shape, _), _| *shape != entity);
     }
@@ -529,6 +627,9 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             turned |= shines.glass.insert(entity, reference.0).is_none();
         }
         let material = things.materials.get(&material.0);
+        if let Some(body) = material.and_then(|m| m.extension.lamp_body.clone()) {
+            turned |= shines.bodies.insert(entity, (reference.0, body)).is_none();
+        }
         let spots = material.map(|m| m.extension.bulbs.clone()).filter(|s| !s.is_empty() && !matches!(name, Named::Off | Named::Burns));
         turned |= match spots {
             Some(s) => shines.spots.insert(entity, (reference.0, s)).is_none(),
@@ -562,6 +663,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
     shines.steady.retain(|lamp, _| things.lamps.contains(*lamp));
     let mut now: HashMap<Entity, (f32, u32)> = HashMap::default();
     let mut kin = Vec::new();
+    let to_world = |e: Entity| things.boxes.get(e).ok().map(|(t, _)| t.affine());
     for (lamp, at, shown, point, spot) in &things.lamps {
         let (color, intensity, range) = match (point, spot) {
             (Some(p), _) => (p.color, p.intensity, p.range),
@@ -589,8 +691,12 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             let word = word(Rule::Lit, colour, brightness(power, spot.radius, bright) * share * shine);
             let held = shines.wanted.entry((shape, number)).or_insert((spot, word));
             held.1 = held.1.max(word);
-            if let Some(place) = moved(at.translation(), spot.at, spot.radius).filter(|_| snap && !pair.far) {
-                shines.places.insert(lamp, (place, spot.radius.clamp(RADII.0, RADII.1)));
+            if snap && !pair.far {
+                let outlook = shines.outlook(pair.reference, &Glass::Bulb((shape, number, spot)), to_world);
+                let at = at.translation();
+                if let Some(stands) = stands(at, outlook, spot.radius.clamp(RADII.0, RADII.1), || moved(at, spot.at, spot.radius)) {
+                    shines.places.insert(lamp, stands);
+                }
             }
             for (glass, rule) in glass {
                 let held = now.entry(glass).or_insert((0.0, 0));
@@ -601,11 +707,11 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             }
             continue;
         }
-        let Some(shapes) = shines.of.get(&pair.reference).filter(|_| shown.get()) else { continue };
+        let Some(shapes) = shines.of.get(&pair.reference).filter(|_| shown.get()).cloned() else { continue };
         // Where the light comes out: of the lit parts, or a card, or a pale part so small that it says where.
         let (mut low, mut high, mut size) = (Vec3::INFINITY, Vec3::NEG_INFINITY, [f32::MAX; 3]);
         let carded = shapes.iter().any(|(_, r)| *r == Rule::Card);
-        for &(shape, rule) in shapes {
+        for &(shape, rule) in &shapes {
             let Ok((to_world, aabb)) = things.boxes.get(shape) else { continue };
             let (middle, half) = stand(to_world, aabb);
             if !fits(rule, half) {
@@ -625,21 +731,27 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             }
         }
         if snap && !pair.far && low.is_finite() {
-            let middle = 0.5 * (low + high);
-            if let Some(place) = moved(at.translation(), middle, size[0].min(RADII.1)).map(|p| aside(p, at.translation(), middle, off)) {
-                shines.places.insert(lamp, (place, size[1].clamp(RADII.0, RADII.1)));
+            let (at, middle) = (at.translation(), 0.5 * (low + high));
+            let glass: Vec<(Entity, Rule)> = shapes.iter().copied().filter(|(_, r)| *r != Rule::Card).collect();
+            let outlook = shines.outlook(pair.reference, &Glass::Shapes(&glass), to_world);
+            let round = || moved(at, middle, size[0].min(RADII.1)).map(|p| aside(p, at, middle, off));
+            if let Some(stands) = stands(at, outlook, size[1].clamp(RADII.0, RADII.1), round) {
+                shines.places.insert(lamp, stands);
             }
         }
     }
 
-    shines.lone.clear();
     let warm = whites.lamp(ALONE.1, Source::Bulb);
     let none = luma(lamp_light(LinearRgba::WHITE, NO_KIN.0 * crate::lights::lumens(1.0, crate::sky::light_unit()), exposure));
-    let lone = |shape: Entity, at: Vec3, radius: f32| {
+    let lone = |shape: Entity, at: Vec3, radius: f32, outlook: Outlook| {
         let (bright, range) = as_kin(at, &kin, none);
-        Lone { shape, at, radius: radius.clamp(RADII.0, RADII.1), light: warm.map(|v| v * bright / luma(warm).max(1e-6)), range }
+        let radius = radius.clamp(RADII.0, RADII.1);
+        // The game has no light to leave where it is.
+        let stands = stands(at, outlook, radius, || Some(at)).unwrap_or(Stands { at, radius, cone: None });
+        Lone { shape, stands, light: warm.map(|v| v * bright / luma(warm).max(1e-6)), range }
     };
     // Bare bulbs, in no lamp's shade.
+    let mut lones = Vec::new();
     for (&shape, reference) in &shines.glass {
         let lit = shines.pieces.get(&shape).is_some_and(|p| p.rule == Rule::Lit);
         if !lit || shines.lit.iter().any(|l| l.0 == *reference) || shines.lamps.values().any(|p| p.reference == *reference) {
@@ -648,22 +760,26 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         let Ok((to_world, aabb)) = things.boxes.get(shape) else { continue };
         let (middle, half) = stand(to_world, aabb);
         if fits(Rule::Lit, half) {
-            shines.lone.push(lone(shape, middle - Vec3::Y * half[1], half[1]));
+            lones.push(lone(shape, middle - Vec3::Y * half[1], half[1], Outlook::Round));
         }
     }
 
     // The bulbs set in as lit that no light has taken.
-    for (glass, (shape, number, spot)) in &shines.lit {
+    for (glass, (shape, number, spot)) in &shines.lit.clone() {
         if shines.lamps.values().any(|p| p.glass == Some(*glass)) {
             continue;
         }
-        shines.lone.push(lone(*shape, spot.at + spot.out * spot.radius, spot.radius));
+        let reference = shines.spots.get(shape).map_or(0, |s| s.0);
+        let outlook = shines.outlook(reference, &Glass::Bulb((*shape, *number, *spot)), to_world);
+        lones.push(lone(*shape, spot.at + spot.out * spot.radius, spot.radius, outlook));
         let word = word(Rule::Lit, warm, ALONE.0 * shine);
         shines.wanted.insert((*shape, *number), (*spot, word));
         for &(glass, _) in shines.of.get(glass).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
             now.insert(glass, (ALONE.0 * shine, word));
         }
     }
+
+    shines.lone = lones;
 
     // Off now, or without its light.
     for (shape, _) in shines.words.iter().filter(|(e, w)| **w != 0 && !now.contains_key(*e)) {
@@ -719,7 +835,7 @@ pub(super) fn hang(
             (meshes.add(Sphere::new(1.0).mesh().uv(24, 12)), materials.add(NifMaterial { base: glass, extension: default() }))
         });
         // Round in the world, whatever the shape's own space.
-        let own = to_world.affine().inverse() * bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(spot.radius), Quat::IDENTITY, spot.at);
+        let own = to_world.affine().inverse() * Affine3A::from_scale_rotation_translation(Vec3::splat(spot.radius), Quat::IDENTITY, spot.at);
         let own = Transform::from_matrix(Mat4::from(own));
         let bulb = (Bulb, Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), own, Visibility::Inherited, MeshTag::new(*word), LightFixture, NotShadowCaster, ChildOf(shape));
         if crate::dev_aids::var(super::lamp_source::AID).is_some() {
@@ -851,6 +967,45 @@ mod tests {
         assert_eq!(moved(at, Vec3::ZERO, 6.0), Some(Vec3::new(0.0, -6.0, 0.0)));
         assert_eq!(moved(Vec3::new(0.0, -2.0, 0.0), Vec3::ZERO, 6.0), Some(Vec3::new(0.0, -2.0, 0.0)));
         assert_eq!(moved(Vec3::new(0.0, -161.0, 0.0), Vec3::ZERO, 6.0), None);
+    }
+
+    #[test]
+    fn a_light_goes_before_the_opening_of_its_housing_or_stays() {
+        let down = Outlook::Cone { at: Vec3::Y * -8.0, out: Vec3::NEG_Y, cos_outer: 0.1, cos_inner: 0.7 };
+        let never = || panic!("only a lamp that shines all round is asked");
+        // The lights of the Goodsprings store's tube lamp: one far aside, over the counter.
+        for at in [Vec3::new(11.0, -60.0, 14.0), Vec3::new(26.0, -108.0, 91.0), Vec3::Y * 10.0] {
+            let s = stands(at, down, 6.0, never).unwrap();
+            assert_eq!((s.at, s.cone), (Vec3::Y * -8.0, Some(Cone { out: Vec3::NEG_Y, outer: 0.1, inner: 0.7 })), "{at}");
+        }
+        assert_eq!(stands(Vec3::Y * 40.0, down, 6.0, never), None, "over the housing: it lights the ceiling");
+        assert_eq!(stands(Vec3::Y * -200.0, down, 6.0, never), None, "too far");
+        assert_eq!(stands(Vec3::ZERO, Outlook::Unsure, 6.0, never), None);
+        assert_eq!(stands(Vec3::ZERO, Outlook::Round, 6.0, || Some(Vec3::X)), Some(Stands { at: Vec3::X, radius: 6.0, cone: None }));
+    }
+
+    #[test]
+    fn a_lamp_is_asked_for_its_outlook_once_and_turns_with_its_reference() {
+        let mut world = World::new();
+        let [a, b] = std::array::from_fn(|_| world.spawn_empty().id());
+        let plate = |y: f32| [[Vec3::new(-30.0, y, -30.0), Vec3::new(30.0, y, -30.0), Vec3::new(0.0, y, 30.0)]];
+        let body = Arc::new(Body { triangles: plate(0.0).to_vec(), solid: true, holes: Vec::new(), two_sided: false, pale: Vec::new() });
+        let mut s = Shines::default();
+        for (e, r) in [(a, 1), (b, 2)] {
+            s.pieces.insert(e, Piece { reference: r, rule: Rule::Lit });
+            s.bodies.insert(e, (r, body.clone()));
+        }
+        s.sort();
+        let turned = Affine3A::from_rotation_x(std::f32::consts::PI);
+        let to_world = |e: Entity| Some(if e == a { Affine3A::IDENTITY } else { turned });
+        let of = |s: &mut Shines, e: Entity, r: u32| match s.outlook(r, &Glass::Shapes(&[(e, Rule::Lit)]), to_world) {
+            Outlook::Cone { out, .. } => out,
+            o => panic!("{o:?}"),
+        };
+        let (one, two) = (of(&mut s, a, 1), of(&mut s, b, 2));
+        assert!((one + two).length() < 1e-3 && one.y.abs() > 0.99, "{one} {two}");
+        assert_eq!(s.outlooks.0.len(), 1);
+        assert_eq!(s.outlook(3, &Glass::Shapes(&[]), to_world), Outlook::Unsure, "no shape that is known");
     }
 
     #[test]
