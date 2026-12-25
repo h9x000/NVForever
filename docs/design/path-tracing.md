@@ -148,8 +148,22 @@ Reconstruction or the upscaler.
   sun sets, from 3 degrees above to 3 below, the air goes over to the night's.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
+  A shaft painted of several cards is one beam, as bright as the cards together, and at night a tenth.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
+- **What of the opening lets light in** is asked of the scene [design]: parallel rays look out through it along the
+  light's way, 128 x 128 places of it (`pt_fog_panes`), and it comes in where they meet nothing or a lit pane, by
+  how bright the pane is there and less toward the pane's edge. So each pane throws a beam of its own, with the
+  bars, boards and the wall between dark, whatever the window's model and texture. They blur into one with the way
+  (`pt_fog_panes_soft`; `air-panes`, a tangent). An opening is looked at when it is new and then in turn, one a
+  frame. Where nothing lit is found the whole opening counts.
+- **The beams' edges** are finer than a cell. So a cell keeps only which share of the windows' light arrives, and
+  the sum from the eye outward, 320 x 176 x 64, puts the beams in itself, from where each is entered to where it is
+  left, without chance.
+- **Before the eye** a room's air is nearly clear and has its full thickness only some metres on (`air-begins`), so
+  what is at hand keeps its blacks.
+- **At night** the air outdoors takes none of the sky's light (`air-night-sky`) [design]: before the black sky it
+  stood as a grey veil. Lamps, signs and the moon light it as before.
 - **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to three times more in a
   weather whose own fog stands near (the stronger of wind and storm, not both), a third of it at night; thickest at the ground, gone some 20 m up. It
   lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
@@ -473,7 +487,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
-  `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
+  `air-cards`, `air-panes`, `air-begins`, `air-room` and `air-sky` (the share taken of what comes from every side),
+  `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 

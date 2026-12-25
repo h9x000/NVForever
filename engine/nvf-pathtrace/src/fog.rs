@@ -13,12 +13,16 @@ const FOG: &str = include_str!("fog.wgsl");
 
 /// The grid's cells: across, down, away.
 pub const CELLS: [u32; 3] = [160, 88, 64];
+/// The finished sum's: finer across, since a window's bars are thinner than the cells.
+pub const SUM_CELLS: [u32; 3] = [320, 176, 64];
 /// The most shafts a frame has.
 pub const MOST_SHAFTS: usize = 64;
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const REACH_FORMAT: TextureFormat = TextureFormat::R32Float;
 
-const MEDIUM_WORDS: usize = 28;
+const MEDIUM_WORDS: usize = 32;
+/// fog.wgsl's `PT_PANES`: an opening is looked at in so many places each way.
+const PANES: u32 = 128;
 const SHAFT_WORDS: usize = 24;
 /// `PtFog::flags`: nothing of the frame before is taken.
 const RESET: u32 = 1;
@@ -51,6 +55,8 @@ pub struct Medium {
     /// The share it takes of what comes from every side (sky, room, glowing surfaces): less keeps the
     /// shafts and halos clear of an even veil.
     pub room: f32,
+    /// And of that, the share the sky's own light has: at night the air must not grey the black sky.
+    pub sky: f32,
     /// It lies at `ground` (scene space) and thins above by e every `height`; 0: the same everywhere.
     pub height: f32,
     pub ground: f32,
@@ -64,6 +70,10 @@ pub struct Medium {
     pub dust_height: f32,
     pub patches: f32,
     pub dust_albedo: [f32; 3],
+    /// How far a window's daylight spreads a unit of its way (the tangent): how soon its panes melt into one.
+    pub pane_spread: f32,
+    /// How far off the air begins: nearer there is next to none, and near things keep their blacks.
+    pub begins: f32,
     /// How far the wind has carried it.
     pub drift: [f32; 3],
     /// The new frame's share of the average, and near a light that changes.
@@ -95,6 +105,9 @@ impl Medium {
         out[25] = self.wisps.to_bits();
         out[26] = self.even.to_bits();
         out[27] = self.room.to_bits();
+        out[28] = self.pane_spread.max(0.0).to_bits();
+        out[29] = self.begins.max(0.0).to_bits();
+        out[30] = self.sky.to_bits();
         out
     }
 }
@@ -119,10 +132,11 @@ pub struct Shaft {
 }
 
 impl Shaft {
-    fn words(&self) -> [u32; SHAFT_WORDS] {
+    /// `look`: its opening is looked at anew.
+    fn words(&self, look: bool) -> [u32; SHAFT_WORDS] {
         let ([ax, ay, az], [dx, dy, dz], [ux, uy, uz], [vx, vy, vz], [r, g, b]) = (self.a, self.axis, self.u, self.v, self.light);
         let ([a0, a1], [b0, b1], [lu, lv]) = (self.half_a, self.half_b, self.lean);
-        [ax, ay, az, self.length, dx, dy, dz, lu, ux, uy, uz, lv, vx, vy, vz, 0.0, a0, a1, b0, b1, r, g, b, 0.0].map(f32::to_bits)
+        [ax, ay, az, self.length, dx, dy, dz, lu, ux, uy, uz, lv, vx, vy, vz, if look { 1.0 } else { 0.0 }, a0, a1, b0, b1, r, g, b, 0.0].map(f32::to_bits)
     }
 }
 
@@ -170,31 +184,62 @@ impl Air {
     }
 }
 
-/// The grid's textures: 34 MiB.
+/// Which openings are looked at anew: those that moved or are new, and one more each frame, in turn, for what
+/// changes in them unasked (a scene still loading, a finer texture, a shutter).
+#[derive(Default)]
+struct Looks {
+    held: Vec<Shaft>,
+    next: usize,
+}
+
+impl Looks {
+    fn take(&mut self, shafts: &[Shaft]) -> Vec<bool> {
+        let same = |a: &Shaft, b: &Shaft| Shaft { light: b.light, ..*a } == *b;
+        let mut out: Vec<bool> = shafts.iter().enumerate().map(|(i, s)| !self.held.get(i).is_some_and(|h| same(h, s))).collect();
+        if !out.is_empty() {
+            self.next = (self.next + 1) % out.len();
+            out[self.next] = true;
+        }
+        self.held = shafts.to_vec();
+        out
+    }
+}
+
+/// The grid's textures: 69 MiB, and 16 for the windows.
 pub struct Fog {
     air: Air,
     reach: TextureView,
     light: [TextureView; 2],
     /// The mean light from every side, whichever way the air scatters it: what lights smoke and dust.
     mean: [TextureView; 2],
-    /// Which of `light` and of `mean` the last frame wrote.
+    /// The share of the windows' light that gets to each cell.
+    clear: [TextureView; 2],
+    /// Which of `light`, `mean` and `clear` the last frame wrote.
     last: usize,
     /// Frames since the last reset, up to [`NEW_FRAMES`].
     age: u32,
     shafts: wgpu::Buffer,
+    looks: Looks,
+    /// What of each opening lets light in: as the rays found it, and spread.
+    seen: TextureView,
+    panes: TextureView,
 }
 
 impl Fog {
     pub fn new(device: &wgpu::Device) -> Fog {
         let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         Fog {
-            air: Air::new(device, CELLS),
+            air: Air::new(device, SUM_CELLS),
             reach: texture(device, "pt_fog_reach", [CELLS[0], CELLS[1]], REACH_FORMAT),
             light: ["pt_fog_light_a", "pt_fog_light_b"].map(|label| volume(device, label, CELLS)),
             mean: ["pt_fog_mean_a", "pt_fog_mean_b"].map(|label| volume(device, label, CELLS)),
+            clear: ["pt_fog_clear_a", "pt_fog_clear_b"].map(|label| volume(device, label, CELLS)),
             last: 0,
             age: 0,
             shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
+            looks: Looks::default(),
+            seen: volume(device, "pt_fog_panes", [PANES, PANES, MOST_SHAFTS as u32]),
+            panes: volume(device, "pt_fog_panes_soft", [PANES, PANES, MOST_SHAFTS as u32]),
         }
     }
 
@@ -204,8 +249,9 @@ impl Fog {
         let flags = if reset { RESET } else { 0 } | if self.age < NEW_FRAMES { NEW } else { 0 };
         let shafts = &shafts[..shafts.len().min(MOST_SHAFTS)];
         queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(shafts.len(), flags)));
+        let looks = self.looks.take(shafts);
         if !shafts.is_empty() {
-            let words: Vec<u32> = shafts.iter().flat_map(Shaft::words).collect();
+            let words: Vec<u32> = shafts.iter().zip(looks).flat_map(|(s, look)| s.words(look)).collect();
             queue.write_buffer(&self.shafts, 0, &bytes(&words));
         }
     }
@@ -223,6 +269,8 @@ impl Fog {
 
 /// The kernels.
 pub struct Fogger {
+    panes: Kernel,
+    soft: Kernel,
     reach: Kernel,
     light: Kernel,
     sum: Kernel,
@@ -234,10 +282,12 @@ impl Fogger {
         let aimed = aim::layout(device);
         let rows = || Entries::new(ShaderStages::COMPUTE).uniform();
         let reach = rows().textures(1, TextureSampleType::Depth).outputs(&[REACH_FORMAT]);
-        let light = rows().read().floats(1).volume().sampler().volume_output(FORMAT).volume().volume_output(FORMAT);
-        let sum = rows().volume().volume_output(FORMAT);
+        let light = rows().read().volume().sampler().floats(1).volume().volume_output(FORMAT).volume().volume_output(FORMAT).volume().volume_output(FORMAT);
+        let panes = rows().read().volume_output(FORMAT);
+        let soft = rows().read().volume().volume_output(FORMAT);
+        let sum = rows().read().volume().sampler().volume().volume().volume_output(FORMAT);
         let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
-        Ok(Fogger { reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
+        Ok(Fogger { panes: make("pt_fog_panes", &panes)?, soft: make("pt_fog_panes_soft", &soft)?, reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
     }
 
     /// The frame's light in the air, after [`Fog::write`] and the tracer. `depth`: the surfaces'; `groups`:
@@ -247,6 +297,7 @@ impl Fogger {
         let [scene, arrays, aimed] = groups;
         let view = BindingResource::TextureView;
         let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
+        let windows = || vec![fog.shafts.as_entire_binding(), view(&fog.panes), BindingResource::Sampler(&fog.air.sampler)];
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
         let mut run = |kernel: &Kernel, own: Vec<BindingResource<'_>>, groups: [u32; 3]| {
             let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
@@ -258,14 +309,21 @@ impl Fogger {
             let [x, y, z] = groups;
             pass.dispatch_workgroups(x, y, z);
         };
+        let openings = fog.looks.held.len() as u32;
+        if openings > 0 {
+            let groups = [PANES.div_ceil(8), PANES.div_ceil(8), openings];
+            run(&self.panes, vec![fog.shafts.as_entire_binding(), view(&fog.seen)], groups);
+            run(&self.soft, vec![fog.shafts.as_entire_binding(), view(&fog.seen), view(&fog.panes)], groups);
+        }
         let [x, y, z] = CELLS;
         run(&self.reach, vec![view(depth), view(&fog.reach)], [x.div_ceil(8), y.div_ceil(8), 1]);
         run(
             &self.light,
-            vec![fog.shafts.as_entire_binding(), view(&fog.reach), view(old), BindingResource::Sampler(&fog.air.sampler), view(new), view(&fog.mean[fog.last]), view(&fog.mean[1 - fog.last])],
+            [windows(), vec![view(&fog.reach), view(old), view(new), view(&fog.mean[fog.last]), view(&fog.mean[1 - fog.last]), view(&fog.clear[fog.last]), view(&fog.clear[1 - fog.last])]].concat(),
             [x.div_ceil(4), y.div_ceil(4), z.div_ceil(4)],
         );
-        run(&self.sum, vec![view(new), view(&fog.air.sum)], [x.div_ceil(8), y.div_ceil(8), 1]);
+        let [x, y, _] = SUM_CELLS;
+        run(&self.sum, [windows(), vec![view(new), view(&fog.clear[1 - fog.last]), view(&fog.air.sum)]].concat(), [x.div_ceil(8), y.div_ceil(8), 1]);
         fog.last = 1 - fog.last;
     }
 }
@@ -276,8 +334,8 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
-        drift: [1.0, 2.0, 3.0],
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
+        pane_spread: 0.02, begins: 300.0, drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };
 
@@ -288,7 +346,9 @@ mod tests {
             let found = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).map(|(_, t)| &t.inner);
             assert!(matches!(found, Some(naga::TypeInner::Struct { span, .. }) if *span as usize == 4 * words), "{name}: {found:?}");
         }
-        assert!(GRID.contains(&format!("const PT_FOG_CELLS: vec3<u32> = vec3({}u, {}u, {}u);", CELLS[0], CELLS[1], CELLS[2])));
+        for (name, [x, y, z]) in [("PT_FOG_CELLS", CELLS), ("PT_FOG_SUM_CELLS", SUM_CELLS)] {
+            assert!(GRID.contains(&format!("const {name}: vec3<u32> = vec3({x}u, {y}u, {z}u);")));
+        }
         assert!(GRID.contains(&format!("const PT_FOG_RESET: u32 = {RESET}u;")));
         assert!(GRID.contains(&format!("const PT_FOG_NEW: u32 = {NEW}u;")));
     }
@@ -300,6 +360,23 @@ mod tests {
         assert!((depth(CELLS[2] as f32) - ROOM.end).abs() < 0.5);
         assert!(depth(1.0) < 15.0, "{}", depth(1.0));
         assert_eq!((w[15], ROOM.words(0, RESET | NEW)[24], ROOM.words(0, 0)[24]), (3.0, RESET | NEW, 0));
+    }
+
+    #[test]
+    fn an_opening_is_looked_at_when_it_is_new_and_then_in_turn() {
+        assert!(FOG.contains(&format!("const PT_PANES: u32 = {PANES}u;")));
+        let at = |x: f32| Shaft { a: [x, 0.0, 0.0], ..Shaft::default() };
+        let mut looks = Looks::default();
+        assert_eq!(looks.take(&[at(0.0), at(1.0), at(2.0)]), [true; 3]);
+        let mut seen = [0; 3];
+        for hour in 0..3 {
+            // Another hour's light is no other opening.
+            let now = [0.0, 1.0, 2.0].map(|x| Shaft { light: [hour as f32; 3], ..at(x) });
+            looks.take(&now).iter().zip(&mut seen).for_each(|(look, n)| *n += u32::from(*look));
+        }
+        assert_eq!(seen, [1; 3]);
+        assert!(looks.take(&[at(0.0), at(9.0), at(2.0)])[1]);
+        assert!(looks.take(&[]).is_empty());
     }
 
     /// The design's rule: dust, not haze.
