@@ -11,7 +11,7 @@ mod gpu;
 mod rig;
 mod scene;
 
-use nvf_pathtrace::fog::{Medium, Shaft};
+use nvf_pathtrace::fog::{Bank, Medium, Shaft};
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
 use nvf_pathtrace::trace::{FRAME_HURRY, FRAME_WARY, WARY_FRAMES};
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
@@ -451,8 +451,9 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 }
 
 /// The air of the checks; air.wgsl has the same numbers.
+const NO_BANK: Bank = Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0 };
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, sky: 1.0, beams: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: NO_BANK, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 

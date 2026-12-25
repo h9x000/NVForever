@@ -352,7 +352,11 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         } else {
             through = pt_lamp_through(p, kept.dir, 0.01, kept.reach, 0u);
         }
-        let found = through * kept.light * (kept_scale * total / kept_target);
+        var found = through * kept.light * (kept_scale * total / kept_target);
+        if pt_fog.bank.y > 0.0 {
+            // A fog bank keeps a lamp's light close to it.
+            found *= exp(-kept.reach * pt_fog.bank.y);
+        }
         out.light += found;
         let share = pt_fog_phase(dot(kept.dir, view)) * select(1.0, pt_fog.room, kept.glow);
         out.mean += found / (4.0 * PT_PI * max(share, 1e-4));
@@ -621,7 +625,10 @@ fn pt_fog_extinction(p: vec3<f32>, depth: f32, cell: f32) -> PtAirThere {
     let world = p + pt_info.origin;
     let drift = pt_fog.drift.xyz;
     let above = max(p.y - pt_fog.drift.w, 0.0);
-    let end = select(1.0, 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth), pt_fog.curve.w < pt_fog.curve.z);
+    var end = select(1.0, 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth), pt_fog.curve.w < pt_fog.curve.z);
+    if pt_fog.bank_light.w > 0.0 {
+        end /= 1.0 + depth / pt_fog.bank_light.w;
+    }
     let middle = pt_fog_octave(world + drift, 260.0, cell);
     let fine = pt_fog_octave(world + 1.7 * drift, 97.0, cell);
     // Clear before the eye [design]: what stands near keeps its blacks.
@@ -641,6 +648,19 @@ fn pt_fog_extinction(p: vec3<f32>, depth: f32, cell: f32) -> PtAirThere {
     }
     return out;
 }
+
+// What a fog bank takes of a ray at `p`, a unit of its way (`way`: how far from the eye; `cell`: the cell's length):
+// in billows that go with the wind, their mean 1.
+fn pt_fog_bank(p: vec3<f32>, way: f32, cell: f32) -> f32 {
+    let world = p + pt_info.origin;
+    let billows = pt_fog_octave(world + pt_fog.drift.xyz, 700.0, cell) + 0.6 * pt_fog_octave(world + 1.7 * pt_fog.drift.xyz, 230.0, cell);
+    let above = max(p.y - pt_fog.drift.w, 0.0);
+    let begun = saturate((way + 0.5 * cell - pt_fog.bank.x) / cell);
+    return pt_fog.bank.y * begun * (0.4 + 0.75 * billows) * exp(-above * pt_fog.bank.z);
+}
+
+// How much sooner than the rest a bank swallows the colours it does not have [design].
+const PT_FOG_BANK_TINTS: f32 = 1.5;
 
 @compute @workgroup_size(8, 8)
 fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -672,6 +692,9 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     var light = vec3(0.0);
     var clear = 1.0;
     var near = 0.0;
+    let own = pt_fog.bank_light.rgb;
+    let tint = own / max(max(own.r, max(own.g, own.b)), 1e-6);
+    var banked = 0.0;
     for (var z = 0u; z < PT_FOG_SUM_CELLS.z; z++) {
         // Smoothed across, never along: a shaft's edge in depth is what shows it.
         let slice = (f32(z) + 0.5) / f32(PT_FOG_CELLS.z);
@@ -708,14 +731,26 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
                 windows += pt_fog_shaft(beams[k], s, pt_frame.eye + way * depth, view, blur).light * step;
             }
         }
-        let shines = light + windows * (clear / (far - near));
+        var shines = light + windows * (clear / (far - near));
         let d = (far - near) * stretch;
         let there = pt_fog_extinction(pt_frame.eye + way * middle, middle, d);
-        let e = there.air + there.dust;
+        var bank = 0.0;
+        if pt_fog.bank.y > 0.0 {
+            bank = pt_fog_bank(pt_frame.eye + way * middle, middle * stretch, d);
+            // What shines in it reaches the eye through so much of it: a red fog lets the red through.
+            banked += 0.5 * bank * d;
+            shines *= exp(-PT_FOG_BANK_TINTS * banked * (1.0 - tint));
+            banked += 0.5 * bank * d;
+        }
+        let e = there.air + there.dust + bank;
         let kept = exp(-e * d);
         // The slice's own dimming of its light, exactly (Hillaire).
         let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);
         sum += through * length_seen * (there.air * pt_fog.air.x + there.dust * pt_fog.dust_albedo.rgb) * shines;
+        if bank > 0.0 {
+            // Its own light, and the lamps' in its tint.
+            sum += through * length_seen * bank * (own + mix(vec3(1.0), tint, 0.6) * pt_fog.bank.w * shines);
+        }
         through *= kept;
         near = far;
         textureStore(pt_sum_out, vec3<i32>(vec3(id.xy, z)), vec4(pt_scrub(sum), through));
