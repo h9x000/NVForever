@@ -153,6 +153,8 @@ enum Named {
     Lamp,
     Flood,
     Off,
+    /// A fire, such as the burning barrels: its light is the flames', and it has no bulb.
+    Burns,
 }
 
 /// Whether the file name of a model says that it is a bulb.
@@ -165,6 +167,8 @@ fn named(path: &str) -> Named {
         Named::Off
     } else if path.to_ascii_lowercase().contains("floodlight") {
         Named::Flood
+    } else if super::lamp_source::burns(path) {
+        Named::Burns
     } else {
         Named::Lamp
     }
@@ -271,8 +275,8 @@ pub(super) struct Shines {
     glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
     spots: HashMap<Entity, (u32, Arc<[Spot]>)>,
-    /// The lamps with a lit bulb in them.
-    lit: Vec<(Entity, usize, Spot, u32)>,
+    /// The lit bulbs that stand in a lamp's shade.
+    lit: Vec<u32>,
     /// The lamp each light shines from, and the frames until it is asked again.
     lamps: HashMap<Entity, Pair>,
     wait: u32,
@@ -393,10 +397,9 @@ impl Shines {
                 parts.push(Part { middle: spot.at, wide: Vec3::ZERO, reference: *reference, spot: Some((*shape, i, spot)), glass });
             }
         }
-        self.lit = parts.iter().filter_map(|p| p.spot.zip(p.glass).map(|((shape, number, spot), glass)| (shape, number, spot, glass))).collect();
         // A bulb in a shade is a light's through its lamp.
-        let taken: Vec<u32> = parts.iter().filter_map(|p| p.glass).collect();
-        parts.retain(|p| p.spot.is_some() || !taken.contains(&p.reference));
+        self.lit = parts.iter().filter_map(|p| p.glass).collect();
+        parts.retain(|p| p.spot.is_some() || !self.lit.contains(&p.reference));
         for (lamp, at, ..) in &things.lamps {
             let fixture = things.sources.fixture_of(lamp);
             let reach = if fixture.is_some() { SNAP_REACH } else { NEAR };
@@ -459,7 +462,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             turned |= shines.glass.insert(entity, reference.0).is_none();
         }
         let material = things.materials.get(&material.0);
-        let spots = material.map(|m| m.extension.bulbs.clone()).filter(|s| !s.is_empty() && name != Named::Off);
+        let spots = material.map(|m| m.extension.bulbs.clone()).filter(|s| !s.is_empty() && !matches!(name, Named::Off | Named::Burns));
         turned |= match spots {
             Some(s) => shines.spots.insert(entity, (reference.0, s)).is_none(),
             None => shines.spots.remove(&entity).is_some(),
@@ -509,13 +512,17 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         let most = light.into_iter().fold(0.0, f32::max);
         let colour = light.map(|c| c + (most - c) * WHITE);
         if let Some((shape, number, spot)) = pair.bulb {
-            let word = word(Rule::Lit, colour, brightness(power, spot.radius, bright) * share * shine);
-            let held = shines.wanted.entry((shape, number)).or_insert((spot, word));
-            held.1 = held.1.max(word);
+            let glass: Vec<(Entity, Rule)> = pair.glass.and_then(|r| shines.of.get(&r)).into_iter().flatten().copied().filter(|(_, r)| *r == Rule::Lit).collect();
+            // The game's own bulb is seen there: a second one would stand half out of it.
+            if glass.is_empty() {
+                let word = word(Rule::Lit, colour, brightness(power, spot.radius, bright) * share * shine);
+                let held = shines.wanted.entry((shape, number)).or_insert((spot, word));
+                held.1 = held.1.max(word);
+            }
             if let Some(place) = moved(at.translation(), spot.at, spot.radius).filter(|_| snap && !pair.far) {
                 shines.places.insert(lamp, (place, spot.radius.clamp(RADII.0, RADII.1)));
             }
-            for &(glass, rule) in pair.glass.and_then(|r| shines.of.get(&r)).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
+            for (glass, rule) in glass {
                 let held = now.entry(glass).or_insert((0.0, 0));
                 let strength = brightness(power, 2.0 * spot.radius, bright) * share * shine;
                 if strength > held.0 {
@@ -556,12 +563,11 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
     }
 
     // The bulbs set in as lit that no light has taken.
-    for (shape, number, spot, glass) in &shines.lit {
+    for glass in &shines.lit {
         if shines.lamps.values().any(|p| p.glass == Some(*glass)) {
             continue;
         }
         let word = word(Rule::Lit, ALONE.1, ALONE.0 * shine);
-        shines.wanted.insert((*shape, *number), (*spot, word));
         for &(glass, _) in shines.of.get(glass).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
             now.insert(glass, (ALONE.0 * shine, word));
         }
@@ -751,6 +757,7 @@ mod tests {
     #[test]
     fn painted_tubes_count_in_a_floodlight_and_are_scratches_elsewhere() {
         assert_eq!((named("Clutter\\FloodLight\\FloodLight01.NIF"), named("a\\dlc04bwalklight01.nif"), named("a\\llamp01off.nif")), (Named::Flood, Named::Lamp, Named::Off));
+        assert_eq!(named("clutter\\barrel02firelight.nif"), Named::Burns, "a barrel's hollow is no shade");
         assert!(is_bulb("clutter\\lighthousebulb\\DLC04LighthouseBulbOff.nif") && !is_bulb("clutter\\lighthousebulb\\lamp.nif"));
         assert_eq!((counts(Rule::Painted, Named::Flood), counts(Rule::Painted, Named::Lamp)), (Some(Rule::Pale), None));
         assert_eq!((counts(Rule::Pale, Named::Off), counts(Rule::Pale, Named::Lamp)), (None, Some(Rule::Pale)));

@@ -244,6 +244,11 @@ fn share(real_part: f32, kept: f32) -> f32 {
     (1.0 - real_part.clamp(0.0, 1.0)).max(kept.min(1.0))
 }
 
+/// Whether the name of a model says that it burns.
+pub(super) fn burns(path: &str) -> bool {
+    named(path, &FLAMES)
+}
+
 /// Whether the file name of `path` has one of `words`.
 fn named(path: &str, words: &[&str]) -> bool {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
