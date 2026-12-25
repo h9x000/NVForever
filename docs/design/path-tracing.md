@@ -253,6 +253,8 @@ None of these has been run together with path tracing yet, but for the weathers 
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
 - Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
   `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
+- A bulb with a placed lamp is seen in near mirrors (roughness under 0.14, fading out to 0.24) with that lamp's
+  highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
 - Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.

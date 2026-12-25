@@ -8,11 +8,15 @@
 //   (E. Veach's balance heuristic) where the surface is smooth, else the direct ray alone;
 // - a glowing surface that is listed (aim.wgsl): the direct ray and the path's, on both parts, again by
 //   their densities; one that is not, the path's rays alone; one a placed lamp stands for
-//   (`has_lamp`), specular rays alone.
+//   (`has_lamp`), the specular rays of near mirrors alone (`pt_lamps_shape`): elsewhere the lamp's
+//   highlight is that light.
 
 const PT_FAR: f32 = 1.0e6;
 // Rougher than this (alpha), the specular rays leave lamps and the sun to the direct rays.
 const PT_SHARE_ALPHA: f32 = 0.25;
+// A glowing surface that has a placed lamp shows its shape in surfaces up to the first alpha (roughness
+// 0.14) and none past the second (0.24), where its image is as blurred as the lamp's highlight [design].
+const PT_SHAPE_ALPHA: vec2<f32> = vec2(0.02, 0.06);
 // After a diffuse bounce no surface is smoother than this: a mirror seen by a wide ray is noise.
 const PT_ROUGH_AFTER_DIFFUSE: f32 = 0.6;
 // Indoors, the way (units) at which a diffuse ray has met about 2/3 of the room's ambient light.
@@ -291,6 +295,12 @@ fn pt_path_part(v: PtVertex, s: PtSurface, hit: PtHit, next: PtBounce, points: u
     let to = s.position - v.position;
     let theirs = f32(points) * area_density * dot(to, to) / max(abs(dot(s.ng, next.dir)), 1e-5);
     return next.density / (next.density + theirs);
+}
+
+// What a surface of this alpha shows of the glow of one a placed lamp stands for, whose light it has from
+// that lamp.
+fn pt_lamps_shape(alpha: f32) -> f32 {
+    return 1.0 - smoothstep(PT_SHAPE_ALPHA.x, PT_SHAPE_ALPHA.y, alpha);
 }
 
 // The colour a surface that a ray met sends light on with: PtFrame's `bounce_gain`, held to `most`.
