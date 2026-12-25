@@ -119,6 +119,41 @@ pub(super) fn build(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_blend_shader_tests::{compose, sources, vendored_modules};
+    use bevy::shader::ShaderDefVal;
+    use nvf_assets::traced_mirror::{OWN_GROUPS, TRACED_MIRROR_DEF};
+
+    /// The parts of the sky blended over the dome are drawn after the composite laid the traced air over
+    /// the picture: with the def they read that air, without it they are as they were.
+    #[test]
+    fn clouds_moon_and_stars_take_the_traced_air() {
+        let mut modules = vendored_modules();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (package, root) in [("nvf_assets", src.join("../nvf-assets/src")), ("nvforever", src.join("src"))] {
+            sources(&root, package, &root, &mut modules);
+        }
+        modules.iter_mut().for_each(|(_, text)| *text = text.replace("\r\n", "\n"));
+        modules.push(("embedded://nvforever/path_tracing/mirror.wesl".into(), nvf_pathtrace::mirror::module()));
+        let base = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_UVS_A", "VERTEX_COLORS", "VERTEX_OUTPUT_INSTANCE_INDEX", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3"];
+        let numbers = [("MATERIAL_BIND_GROUP", 3), ("MAX_DIRECTIONAL_LIGHTS", 10), ("MAX_CASCADES_PER_LIGHT", 4), ("MAX_RECT_LIGHTS", 1)];
+        for (entry, blend) in [
+            ("embedded://nvforever/volumetric_clouds.wesl", &["BLEND_PREMULTIPLIED_ALPHA", "PREMULTIPLY_ALPHA"][..]),
+            ("embedded://nvforever/sky.wesl", &["BLEND_ALPHA"][..]),
+            ("embedded://nvforever/sky.wesl", &["BLEND_PREMULTIPLIED_ALPHA", "PREMULTIPLY_ALPHA"][..]),
+        ] {
+            for traced in [false, true] {
+                let mut defs: Vec<ShaderDefVal> = base.iter().chain(blend).map(|d| ShaderDefVal::from(*d)).collect();
+                defs.extend(numbers.map(|(d, n)| ShaderDefVal::UInt(d.into(), n)));
+                if traced {
+                    defs.push(TRACED_MIRROR_DEF.into());
+                }
+                let text = compose(&modules, entry, &defs);
+                let parsed = wgpu::naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{entry} {blend:?}: {}", e.emit_to_string(&text)));
+                let past = parsed.global_variables.iter().filter_map(|(_, g)| g.binding.as_ref()).any(|b| b.group >= OWN_GROUPS as u32);
+                assert_eq!((past, text.contains("pt_mirror_air")), (traced, traced), "{entry} {blend:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_place_reads_the_same_spot_of_the_map_whatever_the_origin() {

@@ -13,6 +13,7 @@ use bevy::render::{
 };
 use nvf_pathtrace::denoise::{Composite, Denoiser};
 use nvf_pathtrace::fog::Fogger;
+use nvf_pathtrace::night_sky::{NightSky, Veil};
 use nvf_pathtrace::sky::Sky;
 use nvf_pathtrace::trace::{Accumulator, Traced, Tracer};
 use nvf_pathtrace::SceneLayouts;
@@ -39,6 +40,7 @@ struct Slots {
     tracer: OnceLock<Tracer>,
     fogger: OnceLock<Fogger>,
     sky: OnceLock<Sky>,
+    night: OnceLock<(Veil, NightSky)>,
 }
 
 impl Kernels {
@@ -60,6 +62,10 @@ impl Kernels {
 
     pub(super) fn sky(&self) -> Option<&Sky> {
         self.0.sky.get()
+    }
+
+    pub(super) fn night(&self) -> Option<&(Veil, NightSky)> {
+        self.0.night.get()
     }
 }
 
@@ -107,6 +113,11 @@ fn make(slots: &Slots, device: &wgpu::Device, cache: Option<&wgpu::PipelineCache
         Sky::new(device, crate::physical_ibl::TRACED_SIDE, cache)?
     };
     let _ = slots.sky.set(sky);
+    let night = {
+        let _gate = gate();
+        (Veil::new(device, PICTURE_FORMAT, crate::sky::SKY_DEPTH_FROM, cache)?, NightSky::new(device, PICTURE_FORMAT, cache)?)
+    };
+    let _ = slots.night.set(night);
     let (denoiser, accumulator) = {
         let _gate = gate();
         (Denoiser::new(device, cache)?, Accumulator::new(device, cache)?)

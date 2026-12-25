@@ -16,7 +16,8 @@ struct CloudIblUniform {
     sun_color: vec4<f32>,
     // xyz: unit sun direction; w: > 0.5 outdoors.
     sun_dir: vec4<f32>,
-    // xyz: camera world position (Bevy); w: specular mip level (1..4) for `cloud_ibl_specular`.
+    // xyz: camera world position (Bevy); w: specular mip level (1..4) for `cloud_ibl_specular`; for
+    // `cloud_ibl_compose` what the clouds shed beyond how bright they are drawn, a share (0: as drawn).
     cam_mip: vec4<f32>,
 }
 
@@ -752,7 +753,7 @@ fn cloud_ibl_compose(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let clouds = ibl_trace_clouds(ibl.cam_mip.xyz, dir);
     let cloud_t = clouds.a;
-    let cloud_rgb = clouds.rgb;
+    let cloud_rgb = clouds.rgb * (1.0 + ibl.cam_mip.w);
 
     let overcast_cover = clamp((vc_arch.weights.z + vc_arch.weights.w) * vc_arch.map_xform.w, 0.0, 1.0);
     let ground_atten = select(1.0, mix(1.0, 0.78, overcast_cover), dir.y < 0.0);

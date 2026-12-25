@@ -17,6 +17,7 @@ import bevy_pbr::{
 };
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_air, pt_mirror_on};
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -401,6 +402,17 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
     return 1.0;
 }
 
+// Path tracing: the parts blended over the dome (clouds, moon, stars) are drawn after the traced air was
+// laid over the opaque picture, so they take the air in front of them here, as water and glass do.
+@if(NVF_TRACED_MIRROR) fn behind_the_air(world: vec3<f32>, colour: vec4<f32>, adds: bool) -> vec4<f32> {
+    if !pt_mirror_on() {
+        return colour;
+    }
+    let air = pt_mirror_air(world, -1.0);
+    // What is added lies over a dome that has the air's light already.
+    return vec4(colour.rgb * air.a + select(air.rgb, vec3(0.0), adds), colour.a);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -500,6 +512,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else {
             out.color = c;
         }
+        @if(NVF_TRACED_MIRROR) out.color = behind_the_air(in.world_position.xyz, out.color, alpha_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
         @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
         return out;
     }
@@ -538,6 +551,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else {
         out.color = vec4(to_tonemap_input(c.rgb, sky.glow.w), c.a);
     }
+    @if(NVF_TRACED_MIRROR) out.color = behind_the_air(in.world_position.xyz, out.color, alpha_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
     @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
     return out;
 }

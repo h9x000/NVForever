@@ -11,6 +11,7 @@
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 import nvforever::medium_upsample::{medium_screen_uv, medium_far, medium_far_bicubic};
 import nvf_assets::tone_input::to_tonemap_input_each;
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_air, pt_mirror_on};
 
 // volumetric_clouds.rs CloudComposeUniform: x the view's tonemapper curve (lights.rs
 // `ToneCurve::code`: 1 the colour goes in as it is, for display values clipped or, under
@@ -46,6 +47,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // (to 1e-4 of it).
     if c.a <= 1e-4 {
         return vec4<f32>(0.0);
+    }
+    // Path tracing: the traced air was laid over the opaque picture, the sky behind included. The clouds
+    // are drawn after it and take the air in front of them here.
+    @if(NVF_TRACED_MIRROR) if pt_mirror_on() {
+        let air = pt_mirror_air(in.world_position.xyz, -1.0);
+        // In the framebuffer's lighting space, as below.
+        return vec4<f32>((cloud_radiance(c.rgb / c.a) * air.a + air.rgb) * c.a, c.a);
     }
     // Convert to the framebuffer's lighting space before compositing.
     return vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);

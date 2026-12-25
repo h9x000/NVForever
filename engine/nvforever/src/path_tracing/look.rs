@@ -29,9 +29,13 @@ pub(crate) fn neutral() -> TonePreset {
     }
 }
 
-/// How bright the sky is at night to the eye [design]: nearly black, as over a desert far from any town.
-/// What it sheds on the ground is lights.rs's own number.
-pub(super) const NIGHT_DOME: f32 = 0.08;
+/// How bright the sky is at night to the eye [design]: black but for the stars, as over a desert far from any
+/// town; what is left of it is the light in the air before it. What it sheds on the ground is lights.rs's own
+/// number.
+pub(super) const NIGHT_DOME: f32 = 0.005;
+/// The sun's heights in degrees from which on the sky goes to that, and at which it is there, where twilight
+/// ends: about 20:10 and 21:25.
+const DARKENS: (f32, f32) = (-2.0, -18.0);
 /// Its name in the window's table, after [`PREFIX`].
 pub(super) const DOME: &str = "night-dome";
 
@@ -54,6 +58,17 @@ pub(crate) fn evening(interior: bool, degrees: f32) -> (f32, f32) {
     }
     let share = super::lights::dusk_share(degrees);
     (-EVENING_DARKER * share, EVENING_COLOUR * share)
+}
+
+/// The sky the eye sees with the sun at `degrees`, for a look's by day and dusk and by night: evenly in stops, so
+/// that dusk lasts and no step shows, where the presets' own weights end with the sun 6 degrees down. None unless
+/// path tracing acts.
+pub(crate) fn dome(day: f32, dusk: f32, night: f32, degrees: f32) -> Option<f32> {
+    if !super::on() || day != dusk || dusk <= 0.0 {
+        return None;
+    }
+    let share = fnv_world::sky::smoothstep(0.0, 1.0, (DARKENS.0 - degrees) / (DARKENS.0 - DARKENS.1));
+    Some(dusk * (night.max(1e-4) / dusk).powf(share))
 }
 
 /// The look with the numbers given (settings.rs `tuned`).
@@ -133,6 +148,16 @@ mod tests {
     fn the_night_sky_is_seen_dark_and_the_day_s_as_it_is() {
         let at = |height| own().lighting.resolve(false, height).sky;
         assert_eq!((at(-40.0), at(40.0)), (NIGHT_DOME, 1.0));
+        test_as(false, || {
+            assert_eq!(at(40.0), 1.0);
+            assert!((at(-40.0) / NIGHT_DOME - 1.0).abs() < 1e-4);
+            // Half past eight is still dusk; no step of more than a third of a stop in half a degree.
+            assert!((0.25..0.5).contains(&at(-6.4)), "{}", at(-6.4));
+            for i in 0..60 {
+                let (a, b) = (at(8.0 - 0.5 * i as f32), at(7.5 - 0.5 * i as f32));
+                assert!(b <= a && (a / b).log2() < 0.4, "{i}: {a} {b}");
+            }
+        });
         let presets = TonePresets::default();
         assert!(presets.traced_ref().is_none(), "off: the picture's own");
         test_as(false, || assert_eq!(presets.traced_ref().map(|l| l.lighting.night.sky), Some(NIGHT_DOME)));

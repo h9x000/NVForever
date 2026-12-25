@@ -43,9 +43,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver};
 use bevy::math::Affine2;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension};
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshPipelineKey};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
@@ -854,6 +854,16 @@ impl Default for SkyLight {
 impl MaterialExtension for SkyDisplay {
     fn fragment_shader() -> ShaderRef {
         "embedded://nvforever/sky.wesl".into()
+    }
+
+    fn specialize(_: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        // Path tracing: the traced air in front of clouds, moon and stars. The opaque dome has it from
+        // the composite, and its phase has no such groups.
+        let blend = key.mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+        if blend == MeshPipelineKey::BLEND_ALPHA || blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA {
+            nvf_assets::traced_mirror::opt_in(descriptor);
+        }
+        Ok(())
     }
 }
 
@@ -2486,7 +2496,9 @@ impl SkyState {
         if let Some(tint) = self.codemod_override.as_deref().and_then(|o| o.cloud_tint) {
             return tint;
         }
-        w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id))
+        let given = self.weather_visual_overrides.cloud_colors.get(&w.form_id);
+        let noon = crate::path_tracing::lights::unset_noon(w, layer, given);
+        w.cloud_color_with(&self.climate, layer, self.hour, noon.as_ref().or(given))
     }
 
     /// Effective per-time-of-day image-space adapters for weather `weather_id`: authored
@@ -4267,6 +4279,14 @@ pub fn update_clouds(
     }
 }
 
+/// What the stars add now: the weather's colour for them, the hour's share, and with path tracing its
+/// strength and what a closed deck of clouds takes.
+pub(crate) fn star_light(sky: &SkyState, march: Option<&crate::cloud_archetypes::MainCloudArchetype>, work: Option<&crate::cloud_shadows::CloudShadowWork>) -> Vec3 {
+    let shown = if sky.interior.is_some() { 0.0 } else { sky.night_visibility().0 };
+    let through = crate::path_tracing::sky::stars_seen(sky, march, work);
+    Vec3::from(sky.color(ColorType::Stars)) * (shown * STAR_STRENGTH * crate::path_tracing::lights::stars() * through)
+}
+
 /// Stars and moon follow the camera; their visibility, colour and the moon's phase and
 /// position follow the hour.
 #[allow(clippy::type_complexity)]
@@ -4303,12 +4323,11 @@ pub fn update_night_sky(
     *last = Some((sky.hour, sky.days_passed));
     for (mut t, m, mut vis) in &mut stars {
         t.translation = cam_pos;
-        *vis = if star_vis > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+        // Path tracing's own night sky takes their place (path_tracing/stars.rs).
+        *vis = if star_vis > 0.0 && !crate::path_tracing::stars::generated() { Visibility::Inherited } else { Visibility::Hidden };
         if refresh {
-            let c = sky.color(ColorType::Stars);
-            let through = crate::path_tracing::sky::stars_seen(&sky, march.as_deref(), work.as_deref());
-            let v = star_vis * STAR_STRENGTH * crate::path_tracing::lights::stars() * through;
-            let color = Color::LinearRgba(LinearRgba::new(c[0] * v, c[1] * v, c[2] * v, 1.0));
+            let c = star_light(&sky, march.as_deref(), work.as_deref());
+            let color = Color::LinearRgba(LinearRgba::new(c.x, c.y, c.z, 1.0));
             // Read first: taking the material mutably marks it changed, and by day (the
             // stars at 0) every half game minute wrote the same black again.
             if materials.get(&m.0).is_some_and(|mat| mat.base.base_color != color) {

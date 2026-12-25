@@ -25,7 +25,7 @@
 use super::look::{self, KEYS, PREFIX};
 use super::looks::{self, Chosen, Kept, Mine, MINE};
 use super::settings::{give, given_line, laid, merged, pairs, tuned, TUNE_AID};
-use super::{clouds, fog, frame, lights, materials, rr, sky};
+use super::{clouds, fog, frame, lights, materials, rr, sky, stars};
 use crate::preset_editor::{draft::field_mut, Screen};
 use crate::tone_presets::TonePresets;
 use crate::tool_panel::ToolPanel;
@@ -116,7 +116,14 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "night-sky", "Sky at night", lights::NIGHT_SKY_GAIN, to(8.0)),
             Row { heading: None, name: format!("{PREFIX}{}", look::DOME), label: "Night sky you see", own: look::look().lighting.night.sky, shown: to(1.0) },
             row("", "night-eyes", "Eyes open at night (lower is darker)", lights::NIGHT_EYES, to(4.0)),
+            row("Night sky", "generated-sky", "Generated (off: the game's stars)", 1.0, Shown::Switch),
             row("", "stars", "Stars", lights::STARS, to(3.0 * lights::STARS)),
+            row("", "star-size", "Star size", 1.0, Shown::Between(0.5, 12.0)),
+            row("", "star-density", "Star density", stars::DENSITY, to(1.0)),
+            row("", "galaxies", "Galaxies", stars::GALAXIES, to(4.0)),
+            row("", "galaxy-size", "Galaxy size", 1.0, Shown::Between(0.25, 4.0)),
+            row("", "nebulae", "Nebulae", stars::NEBULAE, to(4.0)),
+            row("", "star-dust", "Dust", stars::DUST, to(4.0)),
             row("Clouds", "cloud-shade", "Cloud shadows", clouds::SHADE, to(1.25)),
             row("", "cloud-sky", "Fair clouds light the land", sky::CLOUDS, to(1.0)),
             row("", "deck-light", "Overcast light", sky::DECK_LIGHT, to(1.5)),

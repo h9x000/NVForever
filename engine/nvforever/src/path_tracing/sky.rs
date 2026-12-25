@@ -307,7 +307,7 @@ fn cost(store: Res<bevy::diagnostic::DiagnosticsStore>, mut frames: Local<u32>) 
         let d = store.iter().find(|d| d.path().as_str() == path)?;
         Some(format!("{name} {:.3} ms (most {:.3})", d.average()?, d.values().fold(0.0f64, |a, b| a.max(*b))))
     };
-    let all: Vec<String> = ["nvf_path_sky", "nvf_cloud_ibl", "nvf_cloud_shadow_field"].into_iter().filter_map(of).collect();
+    let all: Vec<String> = ["nvf_path_sky", "nvf_cloud_ibl", "nvf_cloud_shadow_field", "nvf_path_stars_mark", "nvf_path_stars_keep", "nvf_path_stars"].into_iter().filter_map(of).collect();
     if !all.is_empty() {
         info!("path tracing: the sky on the GPU, when it runs: {}", all.join(", "));
     }

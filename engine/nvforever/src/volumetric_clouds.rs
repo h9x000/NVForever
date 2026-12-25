@@ -2084,6 +2084,8 @@ impl Material for CloudVolumeMaterial {
             draw_on_dome(depth);
         }
         descriptor.label = Some(PIPELINE_LABEL.into());
+        // Path tracing: the traced air in front of the clouds.
+        nvf_assets::traced_mirror::opt_in(descriptor);
         Ok(())
     }
 }
@@ -4735,13 +4737,17 @@ pub(crate) mod tests {
         let mut body = String::new();
         let mut in_import = false;
         for line in shader.lines() {
-            if in_import || line.starts_with("import ") {
+            if in_import || line.starts_with("import ") || line.starts_with("@if(NVF_TRACED_MIRROR) import ") {
                 in_import = !line.trim_end().ends_with(';');
                 continue;
             }
             body.push_str(line);
             body.push('\n');
         }
+        // As without path tracing (path_tracing/clouds.rs composes it with the traced air).
+        let from = body.find("    @if(NVF_TRACED_MIRROR) if pt_mirror_on() {").expect("the traced air's block");
+        let to = from + body[from..].find("\n    }\n").expect("its end") + "\n    }\n".len();
+        body.replace_range(from..to, "");
         let body = body.replace("constants::MATERIAL_BIND_GROUP", "2");
         let stand_ins = "struct VertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) world_position: vec4<f32>,\n};\nstruct View { unjittered_clip_from_world: mat4x4<f32>, world_position: vec3<f32>, };\n@group(0) @binding(0) var<uniform> view: View;\n";
         let source = format!(

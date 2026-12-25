@@ -78,9 +78,11 @@ fn glare_of(glare: f32, interior: bool, degrees: f32) -> f32 {
     1.0 + (glare - 1.0) * share
 }
 
-/// The part of the moon's light that the clouds of the night sky are lit by [design]: in full they are far
-/// brighter than the nearly black sky about them.
-pub(super) const MOONLIT_CLOUDS: f32 = 0.5;
+/// The part of the moon's light that the clouds of the night sky are seen lit by [design]: in full they are far
+/// brighter than the black sky about them; so only their edges toward the moon are.
+pub(super) const MOONLIT_CLOUDS: f32 = 0.1;
+/// And the part by which they light the land ([`clouds_shed`]).
+const MOONLIT_CLOUDS_SHED: f32 = 0.5;
 
 /// And of the red sun's: more and the film curve makes them beige.
 const CLOUD_SETTING_BRIGHT: f32 = 0.8;
@@ -94,14 +96,21 @@ pub(crate) fn evening_clouds(sun: [f32; 3], degrees: f32) -> [f32; 3] {
     let red = sunset();
     let left = 1.0 - (1.0 - fnv_world::sky::smoothstep(CLOUDS_LOSE, 0.0, degrees)) * red;
     let bright = (1.0 + (CLOUD_SETTING_BRIGHT - 1.0) * low_share(degrees) * red) * left;
-    low_sun(sun, degrees - CLOUD_AHEAD, LOW_SUN_SHARE * red, red).map(|v| v * bright)
+    low_sun(sun, at_the_clouds(degrees), LOW_SUN_SHARE * red, red).map(|v| v * bright)
 }
 
 /// The sun's height, degrees, at which they have none of its light left, a little before the march turns to the moon
 /// (cloud_archetypes.rs `CLOUD_TURN_Y`): red clouds stood among the stars otherwise.
 const CLOUDS_LOSE: f32 = -4.8;
-/// How many degrees sooner than the land the clouds are red [design, by eye].
-const CLOUD_AHEAD: f32 = 5.0;
+/// How many degrees higher the sun stands over the clouds' horizon than over the land's: from 2.8 km up
+/// (cloud_archetypes.rs `cloud_altitude_sun_transmittance`) the horizon dips by acos(R / (R + h)) = 1.7 degrees.
+/// So they lose the red a little before the land in the morning and keep it a little longer in the evening.
+const CLOUD_DIP: f32 = 1.7;
+
+/// The sun's height as the clouds have it, with the sun at `degrees` over the land.
+fn at_the_clouds(degrees: f32) -> f32 {
+    degrees + super::settings::tuned("cloud-dip", CLOUD_DIP)
+}
 /// The colour of the sky's light on their shaded sides then, of its own luma, and how much of it is left: a dark
 /// mauve. What the march takes for the light from below is tinted blue, and a violet sky came out as a bright blue.
 const CLOUD_SHADE: [f32; 3] = [1.9, 0.75, 0.75];
@@ -109,12 +118,23 @@ const CLOUD_SHADE_LEFT: f32 = 0.6;
 
 /// The sky's light on the clouds' shaded sides, linear: as given unless path tracing acts.
 pub(crate) fn evening_cloud_shade(sky: [f32; 3], degrees: f32) -> [f32; 3] {
-    let share = evening_share(degrees);
+    let share = evening_share(at_the_clouds(degrees));
     if share <= 0.0 {
         return sky;
     }
     let l = luma(sky) * CLOUD_SHADE_LEFT;
     std::array::from_fn(|i| sky[i] + (CLOUD_SHADE[i] * l - sky[i]) * share)
+}
+
+/// How much more light the clouds of the night sky shed on the land than they are seen to, as a share of what is
+/// seen: how dark the sky looks is not how dark the land is. 0 by day and unless path tracing acts.
+pub(crate) fn clouds_shed(degrees: f32) -> f32 {
+    let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+    if !super::on() || night <= 0.0 {
+        return 0.0;
+    }
+    let of = |part: f32| 1.0 + (part - 1.0) * night;
+    of(MOONLIT_CLOUDS_SHED) / of(super::settings::tuned("night-clouds", MOONLIT_CLOUDS)).max(0.02) - 1.0
 }
 
 /// The clouds' light from the sun or moon, and the sky's above and at the horizon (sky.rs
@@ -589,7 +609,28 @@ pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
     }
     let lit = (1.0 - degrees / CLOUD_DARK).clamp(0.0, 1.0);
     let low = lit * low_share(degrees);
-    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
+    low_sun(cloud, at_the_clouds(degrees), lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
+}
+
+/// A layer's colours by the time of day (JIP `SetWeatherRGBColor`'s, in place of the weather's own).
+type CloudColors = [[Option<[u8; 3]>; 6]; 4];
+
+/// The colours `given` with the day's at high noon as well, where the weather left layer `layer`'s black there: 48 of
+/// FalloutNV.esm's 63 weathers have such a layer [observed: PNAM], and its flat clouds went black toward noon in a
+/// bright sky (gWastelandCloudy). `None` where nothing is to mend, and unless path tracing acts.
+pub(crate) fn unset_noon(weather: &fnv_world::sky::Weather, layer: usize, given: Option<&CloudColors>) -> Option<CloudColors> {
+    use fnv_world::sky::TimeOfDay::{Day, HighNoon};
+    if !super::on() || given.and_then(|g| g.get(layer)?[HighNoon as usize]).is_some() {
+        return None;
+    }
+    let own = weather.cloud_colors.get(layer)?;
+    let day = given.and_then(|g| g[layer][Day as usize]).or(own.get(Day as usize).copied())?;
+    let unset = *own.get(HighNoon as usize)? == [0; 3] && day != [0; 3];
+    unset.then(|| {
+        let mut colors = given.copied().unwrap_or_default();
+        colors[layer][HighNoon as usize] = Some(day);
+        colors
+    })
 }
 
 /// The linear colour of a room's fog: `fog` itself unless path tracing acts.
@@ -830,6 +871,27 @@ mod tests {
         });
     }
 
+    /// By the sun's height over the land: the clouds are red with it, gold a little later and white by the time the
+    /// land has daylight; they lose the red before the land does, and keep it longer when the sun goes down.
+    #[test]
+    fn the_clouds_turn_with_the_land_and_the_sky() {
+        crate::path_tracing::test_as(false, || {
+            let white = [1.0; 3];
+            let warmth = |c: [f32; 3]| c[2] / c[0];
+            let land = |height: f32| warmth(low_sun(white, height, LOW_SUN_SHARE, 1.0));
+            let cloud = |height: f32| warmth(evening_clouds(white, height));
+            assert!(cloud(4.0) < 0.1 && cloud(8.0) < 0.1, "red with a low sun");
+            assert!((0.45..0.8).contains(&cloud(19.0)), "gold once the dome is blue: {}", cloud(19.0));
+            assert!(cloud(25.0) > 0.9 && evening_cloud_shade([0.2, 0.3, 0.6], 18.0) == [0.2, 0.3, 0.6], "then white, their shade the sky's");
+            for height in 9..29 {
+                let height = height as f32;
+                assert!(cloud(height) >= land(height), "{height}: {} {}", cloud(height), land(height));
+                assert!(cloud(height) - land(height) < 0.2, "{height}: but not far from it");
+                assert!(cloud(height + 1.0) >= cloud(height), "{height}: one way only");
+            }
+        });
+    }
+
     #[test]
     fn the_evening_dome_is_the_shader_s() {
         let shader: String = include_str!("../sky.wesl").split_whitespace().collect();
@@ -878,6 +940,37 @@ mod tests {
             assert!(sun[0] > 4.0 * sun[2], "{sun:?}");
             assert_eq!(night_clouds(cloud, [cloud; 2], 40.0), (cloud, [cloud; 2]), "high sun");
             assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
+        });
+    }
+
+    #[test]
+    fn darker_night_clouds_shed_what_they_did() {
+        assert_eq!(clouds_shed(-30.0), 0.0, "off");
+        crate::path_tracing::test_as(false, || {
+            assert_eq!(clouds_shed(20.0), 0.0, "by day");
+            for degrees in [-1.0, -4.0, -30.0] {
+                let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+                let shed = night_clouds([0.3; 3], [[0.3; 3]; 2], degrees).0[0] * (1.0 + clouds_shed(degrees));
+                assert!((shed / (0.3 * (1.0 + (MOONLIT_CLOUDS_SHED - 1.0) * night)) - 1.0).abs() < 1e-3, "{degrees}: {shed}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_noon_colour_left_unset_is_the_days_only_with_path_tracing() {
+        let six = |noon: [u8; 3]| vec![[90; 3], [240, 230, 220], [80; 3], [9; 3], noon, [0; 3]];
+        let w = fnv_world::sky::Weather { cloud_colors: vec![six([0; 3]), six([70; 3]), vec![[200; 3]; 4]], ..Default::default() };
+        assert_eq!(unset_noon(&w, 0, None), None, "off: the weather's own");
+        crate::path_tracing::test_as(false, || {
+            let c = fnv_world::sky::Climate { sunrise: (6.0, 8.0), sunset: (18.0, 20.0), ..Default::default() };
+            let mended = unset_noon(&w, 0, None);
+            let at = |hour: f32| w.cloud_color_with(&c, 0, hour, mended.as_ref());
+            assert!(luma(w.cloud_color(&c, 0, 12.0)) == 0.0 && at(12.0) == at(8.0), "{:?}", at(12.0));
+            assert_eq!(at(7.0), w.cloud_color(&c, 0, 7.0), "the sunrise as it was");
+            assert_eq!((unset_noon(&w, 1, None), unset_noon(&w, 2, None), unset_noon(&w, 3, None)), (None, None, None));
+            let mut given = CloudColors::default();
+            given[0][fnv_world::sky::TimeOfDay::HighNoon as usize] = Some([0; 3]);
+            assert_eq!(unset_noon(&w, 0, Some(&given)), None, "a mod's black is meant");
         });
     }
 
