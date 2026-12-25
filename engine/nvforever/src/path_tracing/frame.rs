@@ -36,6 +36,10 @@ const CLAMP_INDIRECT: f32 = 8.0;
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
 pub(super) const BOUNCE_GAIN: f32 = 2.0;
+/// The tune `ao`: how strongly near surfaces darken what the seen one gets over a bounce. 1 is what the
+/// rays find by themselves, 0 twice the light close by. `ao-reach`: to how far, in units, about a metre [design].
+pub(super) const CONTACT: f32 = 1.0;
+pub(super) const CONTACT_REACH: f32 = 70.0;
 /// Game units a millimetre of skin is to the light in it (scatter.wgsl); the tune `skin`, a strength from 0 to 2, is times this.
 const SKIN: f32 = 1.0 / nvf_assets::skin_curvature::MM_PER_UNIT;
 /// The reference's: every lamp of any cell.
@@ -62,20 +66,18 @@ pub(crate) struct Frame {
     pub(super) shown: u32,
 }
 
-/// The formats of [`Signals`].
-pub(crate) const SIGNAL_FORMAT: wgpu::TextureFormat = trace::SIGNAL_FORMAT;
-
-/// Render world: the tracer's results and the denoiser's, each of [`Frame::size`], single-sampled.
-/// rgb is light with the surface's own colour divided out: `diffuse` is multiplied by
-/// base x (1 - metallic), `specular` by the split-sum weight of F0 and roughness (common.wgsl
+/// Render world: the tracer's results and the denoiser's, each of [`Frame::size`], single-sampled, of
+/// `nvf_pathtrace::trace::SIGNAL_FORMAT`. rgb is light with the surface's own colour divided out: diffuse
+/// light is multiplied by base x (1 - metallic), specular by the split-sum weight of F0 and roughness (common.wgsl
 /// `pt_specular_weight`); a is the first bounce's hit distance in units (0: none, 60000: the sky).
 #[derive(Resource, Clone)]
 pub(crate) struct Signals {
     pub(crate) size: UVec2,
-    pub(crate) diffuse: wgpu::TextureView,
     pub(crate) specular: wgpu::TextureView,
-    /// The traced ones again while the denoiser rests.
+    /// The traced ones again while the denoiser rests. For the light on what is blended over the picture.
+    #[allow(dead_code)]
     pub(crate) denoised_diffuse: wgpu::TextureView,
+    #[allow(dead_code)]
     pub(crate) denoised_specular: wgpu::TextureView,
 }
 
@@ -257,6 +259,8 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         glow_gain,
         skin: SKIN * tuned("skin", 1.0).clamp(0.0, 2.0),
         shadow_leak: 1.0 - tuned("shadow", 1.0).min(1.0),
+        contact: tuned("ao", CONTACT) - 1.0,
+        contact_reach: tuned("ao-reach", CONTACT_REACH).max(1.0),
     }
 }
 
@@ -370,7 +374,7 @@ fn prepare(
             (None, Some(sums)) => [&sums.diffuse, &sums.specular],
             (None, None) => [&raw.diffuse, &raw.specular],
         };
-        commands.insert_resource(Signals { size, diffuse: raw.diffuse.clone(), specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
+        commands.insert_resource(Signals { size, specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
     }
     work.past = Some(Past { view, camera, size, origin, shot });
 }
@@ -444,6 +448,14 @@ mod tests {
         let a = matrix(f.prev_clip_from_world).project_point3(point);
         let b = matrix(other.prev_clip_from_world).project_point3(point - Vec3::splat(4096.0));
         assert!(a.distance(b) < 1e-5, "{a} {b}");
+    }
+
+    /// 0 is what common.wgsl `pt_contact` gives back 1 for, bit for bit.
+    #[test]
+    fn the_contact_shade_is_the_rays_own_as_designed() {
+        let (at, size) = (shot(Vec3::ZERO, Vec2::ZERO), UVec2::new(1280, 720));
+        let f = uniform(&at, &at, Vec3::ZERO, size, 1.0);
+        assert_eq!((f.contact, f.contact_reach), (0.0, CONTACT_REACH));
     }
 
     #[test]

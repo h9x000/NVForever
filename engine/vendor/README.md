@@ -2274,6 +2274,13 @@ others for every other view. Water and glass read the traced scene through them 
 `path_tracing/mirror.rs`). Without the resource, as in every run without path tracing, nothing is
 set and nothing changes. Drop it with path tracing.
 
+Path traced decals (marked `NVForever path traced decals`): bevy_pbr `src/decal/forward.rs` gets the static
+`NVF_TRACED_DECALS`, a function `ForwardDecalMaterialExt::specialize` calls last with the pipeline; nvforever
+sets it (`path_tracing/mirror.rs`) in a run that traces its light. Under the def it adds,
+`NVF_TRACED_MIRROR`, `src/render/pbr.wesl` colours the mark by the light traced on the surface under it. Never
+set, and without the def, both are as before (nvforever `path_tracing/mirror.rs`
+`without_the_def_the_shaders_are_as_they_were`). Drop them with path tracing.
+
 Marks for the stall watch (marked `NVForever (#9254)` or by `crate::nvf_waits`; the new
 `src/nvf_waits.rs` holds them): counters around the calls that can hold a frame up
 (`block_on_render_pipeline`, a pipeline's compile task from its asking to its end, the

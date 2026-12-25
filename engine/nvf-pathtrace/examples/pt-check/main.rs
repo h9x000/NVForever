@@ -12,7 +12,7 @@ mod rig;
 mod scene;
 
 use nvf_pathtrace::fog::{Medium, Shaft};
-use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
 use nvf_pathtrace::trace::FRAME_HURRY;
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
@@ -265,6 +265,43 @@ fn mixed(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// A lit bulb with its placed lamp in it over a metal floor: the floor shows the light once, not the lamp's
+/// highlight and the bulb's glow. The truth has the lamp alone. A near mirror shows the bulb itself, and the
+/// lamp's highlight is still over it, which is printed.
+fn bulb(rig: &Rig, checks: &mut Checks) {
+    const R: f32 = 6.0;
+    let at = [0.0, 80.0, -100.0];
+    // As bright as gives the light its lamp gives 100 units away.
+    let lamp_light = 1.0f32;
+    let u = 100.0f32 * 100.0 / (500.0 * 500.0);
+    let glow = lamp_light * (1.0 - u * u).powi(2) * 0.22 / (u + 0.09) * 100.0 * 100.0 / (PI * R * R);
+    let plan = |roughness: f32, glow: f32| Plan {
+        objects: vec![
+            object(Shape::default().quad([-200.0, 0.0, 200.0], [400.0, 0.0, 0.0], [0.0, 0.0, -400.0]), metal([0.9; 3], roughness)),
+            Object { mask: MASK_FIXTURE, ..object(Shape::default().ball(at, R, 24), Material { emissive: [glow; 3], flags: FLAG_HAS_LAMP, reflectance: 0.0, ..paint([0.0; 3], 1.0) }) },
+        ],
+        lamps: vec![lamp(at, [lamp_light; 3], 500.0, R)],
+        info: Info::default(),
+        sky: [[0.0; 3]; 6],
+    };
+    let camera = Camera { eye: [0.0, 80.0, 200.0], to: [0.0, 0.0, 50.0], fov: 0.8 };
+    let mut run = Run::new(rig, [320, 240]);
+    for roughness in [0.5, 0.35, 0.25, 0.1] {
+        let mut dark = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan(roughness, 0.0));
+        // No bounce: the plain integrator knows no lamp whose bulb it stands on.
+        let truth = run.brute(&mut dark, camera, 0, 1500).mean(|_, _| true);
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan(roughness, glow));
+        let found = mean_of(&mut run, &mut scene, camera, Way { bounces: 1, ..TRUTH }, 3000);
+        found.write(&format!("bulb-{roughness}.ppm"));
+        let found = found.mean(|_, _| true);
+        if roughness > 0.24 {
+            checks.near(&format!("a bulb and its lamp over metal of roughness {roughness}"), found, truth, 0.03);
+        } else {
+            println!("pt-check: a bulb and its lamp over metal of roughness {roughness}: {found:.4}, the lamp alone {truth:.4}");
+        }
+    }
+}
+
 /// Many lamps through the lamp grid, against the plain integrator's one of them all.
 fn grid(rig: &Rig, checks: &mut Checks) {
     let mut run = Run::new(rig, [320, 240]);
@@ -415,7 +452,7 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 
 /// The air of the checks; air.wgsl has the same numbers.
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 
@@ -910,6 +947,9 @@ fn main() {
     if wants("glowing") {
         glowing(&rig, &mut checks);
         mixed(&rig, &mut checks);
+    }
+    if wants("bulb") {
+        bulb(&rig, &mut checks);
     }
     if wants("cached") {
         cached(&rig, &mut checks);

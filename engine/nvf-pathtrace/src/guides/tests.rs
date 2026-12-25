@@ -136,7 +136,8 @@ const STRAIGHT: Rays = Rays { base: [0.0, 0.0, -1.0], x: [0.0; 3], y: [0.0; 3], 
 #[test]
 fn the_guides_hold_the_surfaces_values_and_the_skys_stand_ins() {
     let Some((device, queue)) = device() else { return };
-    // Texels: sky; a rough dielectric facing the eye, hit at 32; a red metal, its ray met nothing.
+    // Texels: sky; a rough dielectric facing the eye, hit at 32; a red metal of another kind, without a
+    // specular ray.
     let rgb10 = |r: u32, g: u32, b: u32| (r | g << 10 | b << 20).to_le_bytes();
     // Octahedral (0.5, 0.5) is +z; 512 / 1023 is within 0.0005 of it.
     let s0: Vec<u8> = [rgb10(0, 0, 0), rgb10(512, 512, 512), rgb10(512, 512, 256)].concat();
@@ -170,6 +171,30 @@ fn the_guides_hold_the_surfaces_values_and_the_skys_stand_ins() {
     // Without a signal every hit is far.
     run(None);
     assert!(read(&device, &queue, &out.specular_hit_distance).iter().all(|h| h[0] == FAR_HIT));
+}
+
+#[test]
+fn a_pixel_without_a_specular_ray_has_its_neighbours_hit_distance() {
+    let Some((device, queue)) = device() else { return };
+    let kernel = Kernel::new(&device).unwrap();
+    use wgpu::TextureFormat as F;
+    // A kind (its alpha) and a reach a texel, and what the guide is to say.
+    let row = |texels: [(u8, f32); 6]| {
+        let s0: Vec<u8> = std::iter::repeat_n((512u32 | 512 << 10 | 512 << 20).to_le_bytes(), 6).flatten().collect();
+        let s1: Vec<u8> = texels.iter().flat_map(|t| [128, 255, 0, t.0]).collect();
+        let signal: Vec<u8> = texels.iter().flat_map(|t| [0.0, 0.0, 0.0, t.1]).flat_map(half).collect();
+        let views = [upload(&device, &queue, F::Rgb10a2Unorm, 6, &s0), upload(&device, &queue, F::Rgba8Unorm, 6, &s1), upload(&device, &queue, F::Rgba8UnormSrgb, 6, &[0; 24]), upload(&device, &queue, F::Rgba16Float, 6, &signal)];
+        let out = Textures::new(&device, [6, 1]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        kernel.record(&device, &mut encoder, &Source::Surfaces { surface_0: &views[0], surface_1: &views[1], surface_2: &views[2], specular: Some(&views[3]) }, &STRAIGHT, &out);
+        queue.submit([encoder.finish()]);
+        read(&device, &queue, &out.specular_hit_distance).iter().map(|h| h[0]).collect::<Vec<_>>()
+    };
+    let (solid, arms) = (255, 170);
+    // Between 64 and 32 the harmonic mean; two away the next ring; the other kind's never.
+    assert_eq!(row([(solid, 64.0), (solid, 0.0), (solid, 32.0), (solid, 0.0), (solid, 0.0), (arms, 8.0)]), [64.0, 128.0 / 3.0, 32.0, 32.0, 32.0, 8.0]);
+    // Nobody near sent one.
+    assert_eq!(row([(solid, 16.0), (solid, 0.0), (solid, 0.0), (solid, 0.0), (solid, 0.0), (solid, 0.0)]), [16.0, 16.0, 16.0, FAR_HIT, FAR_HIT, FAR_HIT]);
 }
 
 #[test]

@@ -27,7 +27,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
-use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_GLASS};
+use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_ARMS, MASK_GLASS};
 use nvf_pathtrace::scene::{Deformer, Grower, Job, JobKind, Patch, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE, WHOLE_WORDS};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
@@ -611,16 +611,26 @@ impl Scene {
         }
     }
 
-    /// A structure for `source` in place of `old`: the same one where it still fits.
-    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: Moves, often: bool, old: Option<Made>) -> Option<Made> {
-        if source.indices / 3 > self.most_primitives {
-            return None;
-        }
+    /// The numbers of `source`'s vertex slab, as the rows count them, and of its index slab.
+    fn slabs(&mut self, given: &Given<'_>, source: &Source, moves: Moves) -> Option<(u32, u32)> {
         let vertex_slab = match moves {
             Moves::Whole => DEFORMED,
             _ => given.allocator.buffer_for_slab(source.vertex_slab).and_then(|b| self.vertex_slabs.number(source.vertex_slab, b, MOST_SLABS as usize - 1))? + 1,
         };
         let index_slab = given.allocator.buffer_for_slab(source.index_slab).and_then(|b| self.index_slabs.number(source.index_slab, b, MOST_SLABS as usize))?;
+        Some((vertex_slab, index_slab))
+    }
+
+    /// A structure for `source` in place of `old`: the same one where it still fits. None where there is no
+    /// room for it; `old` is given back then too.
+    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: Moves, often: bool, old: Option<Made>) -> Option<Made> {
+        let slabs = if source.indices / 3 > self.most_primitives { None } else { self.slabs(given, &source, moves) };
+        let Some((vertex_slab, index_slab)) = slabs else {
+            if let Some(old) = old {
+                self.drop_made(old);
+            }
+            return None;
+        };
         let flags = if opaque { AccelerationStructureGeometryFlags::OPAQUE } else { AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION };
         let size = BlasTriangleGeometrySizeDescriptor {
             vertex_format: wgpu::VertexFormat::Float32x3,
@@ -691,6 +701,12 @@ impl Scene {
                 Err(why) => {
                     debug!("path tracing: mesh {:?} is left out: {why}", key.mesh);
                     b.barred = Some(why);
+                    // What it was before is in the scene no longer.
+                    if let Some(old) = b.made.take() {
+                        self.dirty.extend(&b.users);
+                        self.due.remove(&key);
+                        self.drop_made(old);
+                    }
                 }
             }
         }
@@ -727,6 +743,7 @@ impl Scene {
                 let old = s.made.take();
                 s.made = self.make(given, source, s.opaque, Moves::Place, true, old);
                 s.why = "no room for its skinned vertices";
+                self.dirty.push(skin.slot);
             }
             if let Some(range) = s.made.as_ref().and_then(|m| m.moved.clone()) {
                 s.origin = given.origin;
@@ -947,7 +964,9 @@ impl Scene {
             // `glow-list=0` leaves them to the paths' own rays, to compare.
             let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS && crate::path_tracing::settings::tuned("glow-list", 1.0) > 0.0;
             let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
-            let emitter = made.filter(|m| shape.is_some_and(|s| s.shine == 0) && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            // The body's copy of what the arms hold is the one that shines.
+            let arms = shape.is_some_and(|s| s.mask == MASK_ARMS);
+            let emitter = made.filter(|m| shape.is_some_and(|s| s.shine == 0) && !arms && glows(flags) && m.moved.is_none() && m.standing().is_some());
             self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             // Glass whose row is not there yet would stop the light like a wall.
             let known = shape.filter(|s| s.mask != MASK_GLASS || flags & FLAG_GLASS != 0);

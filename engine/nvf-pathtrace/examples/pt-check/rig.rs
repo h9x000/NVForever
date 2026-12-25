@@ -277,6 +277,8 @@ impl Run<'_> {
             glow_gain: 0.0,
             skin: way.skin,
             shadow_leak: 0.0,
+            contact: 0.0,
+            contact_reach: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));

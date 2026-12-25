@@ -101,7 +101,7 @@ pub fn script_sky(
     let climate = if sky.interior.is_some() { None } else { wanted.or_else(own) };
     let mut remake = false;
     if let Some(c) = climate.filter(|&c| c != sky.climate.form_id && *failed != Some(c)) {
-        let weather = sky.weather.edid.clone();
+        let weather = sky.real_weather().edid.clone();
         match SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), sky.real_hour(), sky.rng) {
             Ok(mut s) => {
                 // Preserve live SetWorldspaceImagespace / exterior SetCellImageSpace across

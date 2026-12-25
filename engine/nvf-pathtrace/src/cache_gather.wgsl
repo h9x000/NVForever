@@ -48,10 +48,12 @@ fn pt_cache_add(slot: u32, light: vec3<f32>) {
     let kept = held * min(1.0, PT_CACHE_MOST / max(max(held.x, max(held.y, held.z)), 1e-6));
     // Rounded by chance, so that dim light is not lost.
     let words = vec3<u32>(kept * PT_CACHE_UNIT + pt_random2().x);
+    if atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 4u], 1u) >= PT_CACHE_FULL {
+        return;
+    }
     for (var i = 0u; i < 3u; i++) {
         atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 1u + i], words[i]);
     }
-    atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 4u], 1u);
 }
 
 @compute @workgroup_size(8, 8)
@@ -104,7 +106,7 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
             slots[i] = pt_cache_claim(v.position, v.bsdf.ng);
         }
         let next = pt_next(v, 0.0);
-        let hit = pt_closest(pt_start(v, next.dir), next.dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip);
+        let hit = pt_closest(pt_start(v, next.dir), next.dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip));
         if hit.t < 0.0 {
             // Indoors the room's ambient light is its reader's to add.
             if !indoors {

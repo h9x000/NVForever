@@ -20,9 +20,6 @@
 //! The kernels, and the layouts the parts share (`contract.wgsl`, `layout`), are in the crate
 //! nvf-pathtrace.
 
-// Until the parts are merged: each is written against the others' items.
-#![allow(dead_code)]
-
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -34,6 +31,7 @@ pub(crate) mod frame;
 mod lamp_source;
 pub(crate) mod lights;
 pub(crate) mod look;
+mod looks;
 pub(crate) mod materials;
 pub(crate) mod mirror;
 pub(crate) mod rr;
@@ -41,6 +39,7 @@ pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod shade;
 mod shine;
+mod sky;
 pub(crate) mod steps;
 pub(crate) mod trace;
 pub(crate) mod water_guides;
@@ -172,6 +171,7 @@ impl Plugin for PathTracingPlugin {
         shade::build(app);
         lights::build(app);
         clouds::build(app);
+        sky::build(app);
         frame::build(app);
         trace::build(app);
         fog::build(app);

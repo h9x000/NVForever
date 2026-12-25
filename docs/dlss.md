@@ -18,8 +18,8 @@ NVForever ships no NVIDIA file. NVIDIA's files come under NVIDIA's own licence t
 
 [design: #2765, `crates/nvf-launcher/src/dlss.rs`] The launcher's **Settings > Graphics** starts
 with an NVIDIA DLSS card: what DLSS needs and what this PC has (Windows, the graphics card
-Windows names, how many of the four upscaling, four frame generation and two Ray
-Reconstruction files the `dlss` folder holds), **Download DLSS…**, **Open dlss folder**, NVIDIA's release page and **Check
+Windows names, how many of the four upscaling, four frame generation and, with
+Path tracing on, two Ray Reconstruction files the `dlss` folder holds), **Download DLSS…**, **Open dlss folder**, NVIDIA's release page and **Check
 again**. Download DLSS… shows NVIDIA's licence first and runs the very download the game's
 dialog runs (below; the code is shared, `crates/nvf-dlss-files`): nothing goes online before
 **I accept** is clicked with the mouse, the same ten files, pins and signature checks, and
@@ -28,8 +28,8 @@ stops it with nothing written); the game uses DLSS from its next start.
 
 ## Getting the files from the settings: Download DLSS…
 
-[design: `settings.rs`, `nvf-dlss-files` `download/files.rs`] While any of the ten upscaling, frame
-generation and Ray Reconstruction files is missing, the Upscaler row (pause menu, **Settings > Display**, Upscaling
+[design: `settings.rs`, `nvf-dlss-files` `download/files.rs`] While any of the eight upscaling and frame
+generation files is missing, or, in a run with path tracing, one of the two Ray Reconstruction files, the Upscaler row (pause menu, **Settings > Display**, Upscaling
 and Anti-Aliasing) offers
 **Download DLSS…** beside Off, FSR 3.1, DLSS and SGSR 2 (Windows only, with the Vulkan renderer).
 Choosing it changes nothing in the row; it opens a dialog:

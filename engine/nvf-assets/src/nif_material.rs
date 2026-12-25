@@ -1024,7 +1024,8 @@ pub struct NifSurface {
     /// (`nif_spawn::billboard_glow_card`), 0 for every other shape; z the scale its model
     /// gives the shape, from the model's root, stored by the model loader where y is (0
     /// otherwise). With y and z the shader scales the fade by the reference's scale
-    /// ([`placed_soft_distance`]); without them x is used as it is. w unused.
+    /// ([`placed_soft_distance`]); without them x is used as it is. w: 1 for smoke, dust
+    /// and their like, which path tracing lights ([`crate::traced_mirror::scatters`]); read by it alone.
     pub soft: Vec4,
     /// The holes texture; `None` with no holes.
     #[texture(51)]
@@ -1639,6 +1640,8 @@ impl MaterialExtension for NifSurface {
         // Path tracing: glass lit and mirrored by traced rays.
         if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) {
             crate::traced_mirror::opt_in(descriptor);
+        } else if crate::traced_mirror::nif_marks(&key.bind_group_data, key.mesh_key) {
+            crate::traced_mirror::opt_in_mark(descriptor);
         }
         Ok(())
     }
@@ -2153,9 +2156,10 @@ pub struct TracedCutouts(pub bool);
 pub const TRACED_CUT: f32 = 0.5;
 
 /// Whether a pipeline cuts by dither: a copy of such a material that a fade blends keeps the mark, and
-/// is drawn by its alpha like any other blend.
+/// is drawn by its alpha like any other blend. A camera without a depth prepass has nothing to choose the
+/// pixels either, and cuts at the material's own cutoff.
 fn dithers(marked: bool, mesh_key: MeshPipelineKey) -> bool {
-    marked && mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+    marked && mesh_key.contains(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS)
 }
 
 /// [`blended_cutout_mode`] for the other shapes of [`TracedCutouts`]: hair with its depth and
@@ -2301,6 +2305,11 @@ mod tests {
             ..default()
         };
         first_person_depth(&mut shadow, MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC);
+        assert!(shadow.fragment.is_none());
+        // As does a camera's prepass, whose key names no projection (vendored bevy_pbr prepass/mod.rs
+        // `prepass_view_key`): its readers find the arms' own depth, which the path tracer counts on
+        // (nvf-pathtrace common.wgsl `pt_unsqueezed` takes both).
+        first_person_depth(&mut shadow, MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS);
         assert!(shadow.fragment.is_none());
     }
 
@@ -2911,8 +2920,9 @@ mod tests {
     #[test]
     fn a_faded_copy_of_dithered_hair_is_a_plain_blend() {
         assert!(dithers(true, MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS));
-        assert!(!dithers(true, MeshPipelineKey::BLEND_ALPHA));
-        assert!(!dithers(false, MeshPipelineKey::MAY_DISCARD));
+        assert!(!dithers(true, MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::DEPTH_PREPASS));
+        assert!(!dithers(false, MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS));
+        assert!(!dithers(true, MeshPipelineKey::MAY_DISCARD), "a camera without a depth prepass draws no whole cards");
     }
 
     #[test]

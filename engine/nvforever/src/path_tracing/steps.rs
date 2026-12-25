@@ -47,7 +47,7 @@ pub(super) struct Steps {
     frame: u32,
 }
 
-/// The keys of what is no lamp: no entity has them.
+/// The keys of what is no lamp, eight at most: no entity has them.
 const REST: u32 = u32::MAX - 8;
 
 fn luma(c: [f32; 3]) -> f32 {
@@ -59,11 +59,11 @@ fn differ(a: f32, b: f32, share: f32) -> bool {
 }
 
 impl Steps {
-    /// Whether the light is another one since the last time it was.
-    pub(super) fn step(&mut self, info: &Info, lamps: &[Lamp], glow_gain: f32, eye: [f32; 3]) -> bool {
+    /// Whether the light is another one since the last time it was. `clouds`: how much of them there is, over 1.
+    pub(super) fn step(&mut self, info: &Info, lamps: &[Lamp], glow_gain: f32, clouds: f32, eye: [f32; 3]) -> bool {
         self.frame = self.frame.wrapping_add(1);
         let (frame, first) = (self.frame, self.levels.is_empty());
-        let rest = [luma(info.sun_light), luma(info.ambient), info.sky_scale, glow_gain, 1.0 + info.sun_to[0], 1.0 + info.sun_to[1], 1.0 + info.sun_to[2]];
+        let rest = [luma(info.sun_light), luma(info.ambient), info.sky_scale, glow_gain, 1.0 + info.sun_to[0], 1.0 + info.sun_to[1], 1.0 + info.sun_to[2], clouds];
         let rest = rest.into_iter().zip(REST..).map(|(now, key)| (key, now, true));
         let lamps = lamps.iter().map(|l| {
             let away: f32 = l.position.iter().zip(eye).map(|(a, b)| (a - b).powi(2)).sum();
@@ -114,7 +114,7 @@ mod tests {
 
     /// The frames of `frames` at which the light stepped.
     fn stepped(steps: &mut Steps, info: &Info, frames: u32, lamps: impl Fn(u32) -> Vec<Lamp>) -> Vec<u32> {
-        (0..frames).filter(|i| steps.step(info, &lamps(*i), 1.0, [0.0; 3])).collect()
+        (0..frames).filter(|i| steps.step(info, &lamps(*i), 1.0, 1.0, [0.0; 3])).collect()
     }
 
     #[test]

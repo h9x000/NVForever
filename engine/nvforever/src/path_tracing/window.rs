@@ -8,17 +8,23 @@
 //!
 //! - **Off** ([`super::switch`]) is the raster lighting as after a refusal: what the start fixed stays,
 //!   Physical lighting first of all.
-//! - **My changes** lays all numbers aside and takes them back: the design against one's own.
+//! - **Look** chooses what lies under one's own numbers ([`looks`]); a row's own number is then the look's.
+//! - **F4** held shows what **Compare with** names, and goes back when let go ([`Window::hold`]).
+//! - **My changes** lays all numbers aside and takes them back: the look against one's own.
 //! - **Save** writes them to [`FILE`] in NVForever's home, read at the next start; the developer aid
 //!   (`settings::TUNE_AID`) goes before it. The line is also logged at each close.
+//! - The tab **Scene** ([`scene`]): one's own looks, the hour and the weather, a picture, the GPU's times.
 //!
 //! It holds the play controls as every live tool does (`nvf_play::live_tool`) and may open in a fight.
 //! egui may lay a frame out twice, so the drawing only asks ([`Ask`]) and [`answer`] does it.
 //!
-//! The developer aid [`AID`] asks at given seconds: `8:open,9:tab=2,10:lamp=0,12:off,14:on`.
+//! The developer aid [`AID`] asks at given seconds: `8:open,9:tab=2,10:lamp=0,12:off,14:on`; also
+//! `look=cyberpunk`, `against=off`, `compare=1`, `keep=1`, `hour=18.5` or `hour=game`, `weather=<Editor ID>`
+//! or `weather=game`, `hud=0`, `picture`, `cost=1`.
 
 use super::look::{self, KEYS, PREFIX};
-use super::settings::{give, given_line, pairs, tuned, TUNE_AID};
+use super::looks::{self, Chosen, Kept, Mine, MINE};
+use super::settings::{give, given_line, laid, merged, pairs, tuned, TUNE_AID};
 use super::{fog, frame, lights, materials, rr};
 use crate::preset_editor::{draft::field_mut, Screen};
 use crate::tone_presets::TonePresets;
@@ -29,7 +35,11 @@ use nvf_play::live_tool::LiveTool;
 use nvf_play::tool_kit::{Density, RowInfo, Rows, Surface, Tone, ToolWindow};
 use std::path::PathBuf;
 
+mod scene;
+
 const KEY: KeyCode = KeyCode::F11;
+/// Held: the other look. No control and no other tool has it.
+const COMPARE: KeyCode = KeyCode::F4;
 const WHO: &str = "path tracing window";
 const FILE: &str = "path-tracing-window.txt";
 const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_WINDOW";
@@ -38,7 +48,9 @@ const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_WINDOW";
 const WIDTH: f32 = 460.0;
 const TOP: f32 = 36.0;
 
-const TABS: [&str; 6] = ["Lights", "Shadows", "Air", "Picture", "Rays", "Fakes"];
+const TABS: [&str; 7] = ["Lights", "Shadows", "Air", "Picture", "Rays", "Fakes", "Scene"];
+/// Its rows are no numbers (scene.rs).
+const SCENE: usize = 6;
 
 /// How a row shows its number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,7 +84,16 @@ const VIEWS: [&str; 12] = [
     "Picture", "Diffuse light, noisy", "Reflections, noisy", "Diffuse light", "Reflections", "Normals", "Surface kinds", "Base colour", "Normals to a ray", "Base colour to a ray", "Objects to a ray", "Light cache",
 ];
 
+/// The rows of a tab, their own numbers those of the look chosen.
 fn rows(tab: usize) -> Vec<Row> {
+    let mut rows = designed(tab);
+    for row in &mut rows {
+        row.own = laid(&row.name, row.own);
+    }
+    rows
+}
+
+fn designed(tab: usize) -> Vec<Row> {
     let row = |heading: &'static str, name: &str, label, own, shown| Row { heading: (!heading.is_empty()).then_some(heading), name: name.into(), label, own, shown };
     let to = Shown::Slider;
     match tab {
@@ -86,7 +107,7 @@ fn rows(tab: usize) -> Vec<Row> {
             row("", "low-sun-gain", "Low sun", lights::LOW_SUN_GAIN, to(8.0)),
             row("", "sky", "Sky by day", lights::SKY_GAIN, to(12.0)),
             row("", "night-sky", "Sky at night", lights::NIGHT_SKY_GAIN, to(8.0)),
-            Row { heading: None, name: format!("{PREFIX}{}", look::DOME), label: "Night sky you see", own: look::NIGHT_DOME, shown: to(1.0) },
+            Row { heading: None, name: format!("{PREFIX}{}", look::DOME), label: "Night sky you see", own: look::look().lighting.night.sky, shown: to(1.0) },
             row("", "stars", "Stars", lights::STARS, to(3.0 * lights::STARS)),
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
@@ -97,6 +118,8 @@ fn rows(tab: usize) -> Vec<Row> {
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
             row("", "room-floor", "Least fill light", 1.0, to(4.0)),
             row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
+            row("", "ao", "Contact shade (AO)", frame::CONTACT, to(3.0)),
+            row("", "ao-reach", "Contact shade reach", frame::CONTACT_REACH, Shown::Between(10.0, 500.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
             row("People", "skin", "Light through skin", 1.0, to(2.0)),
@@ -119,7 +142,7 @@ fn rows(tab: usize) -> Vec<Row> {
                 let (value, (least, most)) = field_mut(&mut own, key)?;
                 Some(Row { heading: None, name: format!("{PREFIX}{key}"), label, own: *value, shown: Shown::Between(least, most) })
             });
-            made.collect()
+            made.chain([row("The game's own", "grade", "The game's colour grade", 0.0, Shown::Switch)]).collect()
         }
         4 => vec![
             row("Denoiser", "reconstruct", "Ray Reconstruction", 1.0, Shown::Switch),
@@ -130,7 +153,7 @@ fn rows(tab: usize) -> Vec<Row> {
             row("Look inside", "view", "Show", 0.0, Shown::Choice(&VIEWS)),
         ],
         // What the game paints or places to stand for light: 0 without it, 1 as the game has it.
-        _ => vec![
+        5 => vec![
             row("Lights without a lamp", "fake-lights", "Fake lights", 1.0, Shown::Choice(&FAKE_LIGHTS)),
             row("", "stage-lamp", "Softened to", 0.3, to(1.0)),
             row("Painted light", "air-cards", "Window beams", fog::PAINTED, to(1.0)),
@@ -138,6 +161,7 @@ fn rows(tab: usize) -> Vec<Row> {
             row("Painted shade", "shade-cards", "Shadow cards", 0.0, to(1.0)),
             row("", "baked-shade", "Shade in the surfaces", 0.4, to(1.0)),
         ],
+        _ => Vec::new(),
     }
 }
 
@@ -152,8 +176,31 @@ enum Ask {
     Give(String, Option<f32>),
     /// Lay one's own numbers aside, or take them back.
     Aside(bool),
+    /// One's own numbers go; the look stays.
     Reset,
     Save,
+    Look(Chosen),
+    /// What the held key shows; none: path tracing off.
+    Against(Option<Chosen>),
+    /// The key is held, or let go.
+    Hold(bool),
+    /// Keep what is seen as one's own look.
+    Keep(usize),
+    /// Another hour in the sky, or the game's.
+    Hour(Option<f32>),
+    /// Another weather by its name, or the game's.
+    Weather(Option<String>),
+    /// Whether a picture has the HUD in it.
+    Hud(bool),
+    Picture,
+    Cost(bool),
+}
+
+/// What was seen before the key was held.
+struct Before {
+    chosen: Chosen,
+    given: Vec<(String, f32)>,
+    on: bool,
 }
 
 #[derive(Resource, Default)]
@@ -170,6 +217,20 @@ pub(crate) struct Window {
     frame_ms: f32,
     /// The aid's asks by their second.
     later: Vec<(f32, Ask)>,
+    /// The look chosen, what to hold it against, one's own looks. `given` is only the file's.
+    kept: Kept,
+    /// While the other look shows.
+    held: Option<Before>,
+    /// It is the key that holds it, not the aid.
+    by_key: bool,
+    scene: scene::Scene,
+}
+
+impl Window {
+    /// Whether an hour shown in the sky is this window's.
+    pub(crate) fn holds_hour(&self) -> bool {
+        self.scene.hour
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -189,8 +250,20 @@ fn asked_later(text: &str) -> Vec<(f32, Ask)> {
             "back" => Ask::Aside(false),
             "reset" => Ask::Reset,
             "save" => Ask::Save,
+            "picture" => Ask::Picture,
             what => match what.split_once('=')? {
                 ("tab", n) => Ask::Tab(n.parse().ok()?),
+                ("look", id) => Ask::Look(Chosen::by_id(id)?),
+                ("against", "off") => Ask::Against(None),
+                ("against", id) => Ask::Against(Some(Chosen::by_id(id)?)),
+                ("compare", on) => Ask::Hold(on == "1"),
+                ("keep", n) => Ask::Keep(n.parse::<usize>().ok()?.checked_sub(1).filter(|n| *n < MINE.len())?),
+                ("hour", "game") => Ask::Hour(None),
+                ("hour", hour) => Ask::Hour(Some(hour.parse().ok()?)),
+                ("weather", "game") => Ask::Weather(None),
+                ("weather", name) => Ask::Weather(Some(name.into())),
+                ("hud", on) => Ask::Hud(on == "1"),
+                ("cost", on) => Ask::Cost(on == "1"),
                 _ => pairs(what).pop().map(|(name, v)| Ask::Give(name, Some(v)))?,
             },
         };
@@ -214,20 +287,25 @@ pub(super) fn build(app: &mut App) {
     if let Some(text) = crate::dev_aids::var(AID) {
         window.later = asked_later(&text);
     }
-    if crate::dev_aids::var(TUNE_AID).is_none() {
-        if let Some((path, text)) = file().and_then(|p| std::fs::read_to_string(&p).ok().map(|text| (p, text))) {
-            for (name, value) in pairs(text.trim()) {
+    if let Some((path, text)) = file().and_then(|p| std::fs::read_to_string(&p).ok().map(|text| (p, text))) {
+        window.kept = Kept::read(&text);
+        let given = std::mem::take(&mut window.kept.given);
+        if crate::dev_aids::var(TUNE_AID).is_none() {
+            for (name, value) in given {
                 give(&name, Some(value));
             }
-            info!("{WHO}: {} from {}", given_line(), path.display());
+            window.kept.act();
+        } else {
+            window.kept.chosen = Chosen::default();
         }
+        info!("{WHO}: {} from {}", window.said(), path.display());
     }
     app.insert_resource(window)
-        .add_systems(Update, (keys, answer).chain().before(crate::tool_panel::attach).before(crate::imagespace::update_grade).before(crate::sky::update_sky))
-        .add_systems(EguiPrimaryContextPass, draw.after(crate::tool_panel::draw).run_if(|w: Res<Window>| w.open));
+        .add_systems(Update, (keys, answer, scene::take, scene::measure).chain().before(crate::tool_panel::attach).before(crate::imagespace::update_grade).before(crate::sky::update_sky))
+        .add_systems(EguiPrimaryContextPass, draw.after(crate::tool_panel::draw).run_if(|w: Res<Window>| w.open || w.scene.taking()));
 }
 
-/// F11, Shift+F11 and Esc; the aid; and what takes the screen.
+/// F11, Shift+F11, F4 and Esc; the aid; and what takes the screen.
 #[allow(clippy::too_many_arguments)]
 fn keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -247,10 +325,20 @@ fn keys(
         window.asks.extend(due.into_iter().map(|(_, ask)| ask));
     }
     // A game control on the same key wins; a text field has all keys.
-    let free = !capture.is_some_and(|c| c.0) && !bindings.is_some_and(|b| b.all().any(|(_, bound)| bound.key == Some(KEY)));
-    if free && keys.just_pressed(KEY) {
+    let typed = capture.is_some_and(|c| c.0);
+    let free = |key| !typed && !bindings.as_ref().is_some_and(|b| b.all().any(|(_, bound)| bound.key == Some(key)));
+    // Alt+F4 is the window manager's.
+    if keys.just_pressed(COMPARE) && free(COMPARE) && !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
+        window.by_key = true;
+        window.asks.push(Ask::Hold(true));
+    } else if window.by_key && !keys.pressed(COMPARE) {
+        window.by_key = false;
+        window.asks.push(Ask::Hold(false));
+    }
+    if keys.just_pressed(KEY) && free(KEY) {
         let quick = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        window.asks.push(if quick { Ask::Switch(!super::on()) } else if window.open { Ask::Close } else { Ask::Open });
+        let next = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        window.asks.push(if quick { Ask::Switch(!super::on()) } else if next { Ask::Look(window.next()) } else if window.open { Ask::Close } else { Ask::Open });
     } else if window.open && keys.just_pressed(KeyCode::Escape) {
         window.asks.push(Ask::Close);
     }
@@ -265,19 +353,26 @@ fn keys(
     }
 }
 
-fn answer(mut window: ResMut<Window>, mut live: ResMut<LiveTool>, mut panel: ResMut<ToolPanel>, mut presets: Option<ResMut<TonePresets>>) {
+fn answer(mut window: ResMut<Window>, mut live: ResMut<LiveTool>, mut panel: ResMut<ToolPanel>, mut presets: Option<ResMut<TonePresets>>, mut around: scene::Around) {
+    let window = &mut *window;
     for ask in std::mem::take(&mut window.asks) {
-        window.answer(ask, &mut live, &mut panel);
+        window.answer(ask.clone(), &mut live, &mut panel);
+        around.answer(ask, window);
     }
+    around.look(window);
     if let Some(presets) = presets.as_mut().filter(|_| window.look) {
         window.look = false;
         // None: the look's own.
-        presets.traced = given_line().contains(PREFIX).then(look::given);
+        presets.traced = (looks::acting() != 0 || merged().iter().any(|(name, _)| name.starts_with(PREFIX))).then(look::given);
     }
 }
 
 impl Window {
     fn answer(&mut self, ask: Ask, live: &mut LiveTool, panel: &mut ToolPanel) {
+        // Another change ends the comparison first: it is for what was seen before.
+        if matches!(ask, Ask::Switch(_) | Ask::Give(..) | Ask::Aside(_) | Ask::Reset | Ask::Save | Ask::Look(_) | Ask::Against(_) | Ask::Keep(_)) {
+            self.let_go();
+        }
         match ask {
             Ask::Open if !self.open => {
                 (self.open, self.status, panel.path_tracing_open) = (true, None, true);
@@ -312,10 +407,8 @@ impl Window {
             Ask::Aside(false) => self.back(),
             Ask::Reset => {
                 self.aside = None;
-                for (name, _) in pairs(&given_line()) {
-                    give(&name, None);
-                }
-                (self.look, self.status) = (true, Some("Everything as designed.".into()));
+                self.clear();
+                (self.look, self.status) = (true, Some(format!("{}, without changes.", self.kept.chosen.label())));
             }
             Ask::Save => {
                 self.back();
@@ -325,6 +418,91 @@ impl Window {
                 });
                 info!("{WHO}: {} ({})", self.status.as_deref().unwrap_or_default(), self.said());
             }
+            Ask::Look(chosen) => {
+                self.choose(chosen);
+                info!("{WHO}: {}", self.said());
+            }
+            Ask::Against(other) => self.kept.other = other,
+            Ask::Hold(true) => self.hold(),
+            Ask::Hold(false) => self.let_go(),
+            Ask::Keep(n) => {
+                self.back();
+                self.kept.mine[n] = Some(Mine { look: looks::acting(), numbers: merged() });
+                self.clear();
+                self.choose(Chosen::Mine(n));
+                self.status = Some(match self.keep_mine() {
+                    Ok(()) => format!("Saved as {}.", MINE[n]),
+                    Err(why) => format!("Not saved: {why}"),
+                });
+                info!("{WHO}: {}", self.status.as_deref().unwrap_or_default());
+            }
+            // The scene's (`scene::Around`).
+            Ask::Hour(_) | Ask::Weather(_) | Ask::Hud(_) | Ask::Picture | Ask::Cost(_) => {}
+        }
+    }
+
+    /// The look after the one chosen, round again at the end.
+    fn next(&self) -> Chosen {
+        let chosen = self.held.as_ref().map_or(self.kept.chosen, |before| before.chosen);
+        let choices = self.kept.choices();
+        let at = choices.iter().position(|c| *c == chosen).unwrap_or(0);
+        choices[(at + 1) % choices.len()]
+    }
+
+    fn choose(&mut self, chosen: Chosen) {
+        self.kept.chosen = chosen;
+        self.kept.act();
+        self.look = true;
+    }
+
+    /// No number of one's own any more.
+    fn clear(&mut self) {
+        for (name, _) in pairs(&given_line()) {
+            give(&name, None);
+        }
+    }
+
+    /// Show the other look, without one's own numbers, until [`Window::let_go`]. With path tracing off to
+    /// hold against and off already, it goes on.
+    fn hold(&mut self) {
+        if self.held.is_some() {
+            return;
+        }
+        let before = Before { chosen: self.kept.chosen, given: pairs(&given_line()), on: super::on() };
+        match self.kept.other {
+            Some(other) => {
+                self.clear();
+                self.choose(other);
+                super::switch(true);
+            }
+            None => super::switch(!before.on),
+        }
+        (self.held, self.look) = (Some(before), true);
+        info!("{WHO}: held against: {}", self.shown());
+    }
+
+    fn let_go(&mut self) {
+        let Some(before) = self.held.take() else { return };
+        if self.kept.other.is_some() {
+            for (name, value) in before.given {
+                give(&name, Some(value));
+            }
+            self.choose(before.chosen);
+        }
+        super::switch(before.on);
+        self.look = true;
+        info!("{WHO}: back to: {}", self.shown());
+    }
+
+    /// What is seen, in a few words.
+    fn shown(&self) -> String {
+        if !super::on() {
+            return "Path tracing off".into();
+        }
+        match pairs(&given_line()).len() {
+            0 => self.kept.chosen.label().into(),
+            1 => format!("{}, 1 change", self.kept.chosen.label()),
+            n => format!("{}, {n} changes", self.kept.chosen.label()),
         }
     }
 
@@ -339,21 +517,38 @@ impl Window {
 
     fn said(&self) -> String {
         let line = given_line();
-        if line.is_empty() { "everything as designed".into() } else { line }
+        let look = self.kept.chosen.id();
+        if line.is_empty() { format!("look {look}, everything as designed") } else { format!("look {look}, {line}") }
     }
 
     fn save(&self) -> Result<(), String> {
+        Self::write(&Kept { given: pairs(&given_line()), ..self.kept.clone() })
+    }
+
+    /// One's own looks alone: the rest of the file stays as it was saved.
+    fn keep_mine(&self) -> Result<(), String> {
+        let saved = file().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| Kept::read(&text)).unwrap_or_default();
+        Self::write(&Kept { mine: self.kept.mine.clone(), ..saved })
+    }
+
+    fn write(kept: &Kept) -> Result<(), String> {
         let path = file().ok_or("NVForever has no home folder")?;
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&path, given_line()).map_err(|e| e.to_string())
+        std::fs::write(&path, kept.text()).map_err(|e| e.to_string())
     }
 }
 
 fn draw(mut contexts: EguiContexts, tool: Res<ToolPanel>, mut window: ResMut<Window>) -> Result {
     if tool.ready() {
-        ui(contexts.ctx_mut()?, &mut window);
+        let ctx = contexts.ctx_mut()?;
+        match window.scene.title() {
+            Some(title) => scene::strip(ctx, title),
+            None => {
+                ui(ctx, &mut window);
+            }
+        }
     }
     Ok(())
 }
@@ -363,10 +558,21 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
     let mut asks = Vec::new();
     let on = super::on();
     let drawn = ToolWindow::new("nvf-path-tracing", "Path tracing").surface(Surface::Framed).width(WIDTH).top(TOP).density(Density::Compact).show(ctx, |s| {
-        s.rows(|r| {
+        s.fixed_rows(|r| {
             let mut now = on;
             if r.toggle("Path tracing", &mut now) {
                 asks.push(Ask::Switch(now));
+            }
+            let choices = window.kept.choices();
+            let mut names: Vec<&str> = choices.iter().map(|c| c.label()).collect();
+            if let Some(k) = r.choice("Look", &names, choices.iter().position(|c| *c == window.kept.chosen).unwrap_or(0)) {
+                asks.push(Ask::Look(choices[k]));
+            }
+            // After the looks: path tracing off.
+            names.push("Path tracing off");
+            let other = window.kept.other.and_then(|other| choices.iter().position(|c| *c == other));
+            if let Some(k) = r.choice("Hold F4 to see", &names, other.unwrap_or(choices.len())) {
+                asks.push(Ask::Against(choices.get(k).copied()));
             }
             let mut mine = window.aside.is_none();
             if r.toggle("My changes", &mut mine) {
@@ -377,8 +583,14 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
             asks.push(Ask::Tab(tab));
         }
         s.rows(|r| {
+            if window.tab == SCENE {
+                scene::rows(r, window, &mut asks);
+            }
             r.enabled(on, Some("Path tracing is off."), |r| {
                 for row in rows(window.tab) {
+                    if let Some(heading) = row.heading {
+                        r.heading(heading);
+                    }
                     if let Some(value) = line(r, &row) {
                         asks.push(Ask::Give(row.name, value));
                     }
@@ -399,7 +611,12 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
         };
         let ms = window.frame_ms.max(0.01);
         s.status(&format!("{:.0} fps, {ms:.1} ms{denoiser}", 1000.0 / ms), Tone::Normal);
-        s.status("Shift+F11: path tracing on or off", Tone::Dim);
+        if let Some(cost) = window.scene.cost_line() {
+            s.status(&cost, Tone::Normal);
+        }
+        let shown = window.shown();
+        s.status(&if window.held.is_some() { format!("Held against: {shown}") } else { shown }, Tone::Normal);
+        s.status("Shift+F11: path tracing on or off. Ctrl+F11: the next look.", Tone::Dim);
         if let Some(status) = &window.status {
             s.status(status, Tone::Bright);
         }

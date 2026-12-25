@@ -6,7 +6,7 @@ use crate::rooms::RoomHidden;
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::prelude::*;
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{MASK_ACTOR, MASK_FIXTURE, MASK_FOLIAGE, MASK_GLASS, MASK_PLAYER, MASK_WORLD};
+use nvf_pathtrace::layout::{MASK_ACTOR, MASK_ARMS, MASK_FIXTURE, MASK_FOLIAGE, MASK_GLASS, MASK_PLAYER, MASK_WORLD};
 
 /// What a NIF material is to a ray, or why it is nothing.
 pub(super) type Verdict = Result<Meets, &'static str>;
@@ -17,6 +17,8 @@ pub(super) enum Meets {
     Solid,
     /// It goes on, dimmed. `window`: the file gives it the game's window reflections.
     Glass { window: bool },
+    /// As a solid one, for the rays of the first person's arms and weapon alone.
+    Arms,
 }
 
 /// Reasons that say a shape is not in the picture either.
@@ -27,7 +29,8 @@ pub(super) const ELSEWHERE: &str = "of another place or view";
 /// plainly blended and refracting shapes are passed; blended shapes with a cut stop a ray at it, blended
 /// cut-outs (corn) and hair too, as the material table cuts them. Glass lets a share of the light through. Left out besides: blended decals (they lie in the surface
 /// under them, which holds their place; the roads are cut-out decal shapes with a height of their own,
-/// [observed: Goodsprings' road against the raster depth, 2026-12-24]), the first person's own copies, and the Pip-Boy's screen.
+/// [observed: Goodsprings' road against the raster depth, 2026-12-24]) and the Pip-Boy's screen. The first
+/// person's own copies stand where the player's body does and shade one another alone.
 pub(super) fn verdict(m: &NifMaterial) -> Verdict {
     let (b, x) = (&m.base, &m.extension);
     if super::super::materials::glass(b, x) {
@@ -35,14 +38,13 @@ pub(super) fn verdict(m: &NifMaterial) -> Verdict {
     }
     let blended = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
     let out = [
-        (x.first_person, "the first person's own"),
         (x.pipboy_screen, "the Pip-Boy's screen"),
         (x.refract, "refracting"),
         (matches!(b.alpha_mode, AlphaMode::Add | AlphaMode::Multiply), "added or multiplied light"),
         (x.decal && blended, "a blended decal"),
         (blended && x.alpha_cut <= 0.0 && x.blended_cutout.is_none() && !x.hair, "blended without a cut"),
     ];
-    out.iter().find(|o| o.0).map_or(Ok(Meets::Solid), |o| Err(o.1))
+    out.iter().find(|o| o.0).map_or(Ok(if x.first_person { Meets::Arms } else { Meets::Solid }), |o| Err(o.1))
 }
 
 /// Whether a mesh of this size (half of it, along its axes) is a flat pane: a beer bottle has the game's
@@ -79,6 +81,21 @@ pub(super) fn placed_in(current: Slot, layers: Option<&RenderLayers>, hidden: Op
     let layers = unhidden(layers, hidden, placed);
     let body = layers.intersects(&RenderLayers::from_layers(&[crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER]));
     (body || layers.intersects(&RenderLayers::layer(if water { current.layers().1 } else { current.place() })), body)
+}
+
+/// Whether an entity is of the arms and weapon the first person sees, on their layer alone.
+pub(super) fn of_arms(layers: Option<&RenderLayers>, hidden: Option<&RoomHidden>, placed: Option<&PlaceLayered>) -> bool {
+    unhidden(layers, hidden, placed) == RenderLayers::layer(crate::sky::ARMS_LAYER)
+}
+
+/// The mask of what a material is where it stands: the arms' own shapes on their layer, and no other there.
+pub(super) fn arms_mask(of_arms: bool, meets: Meets) -> Result<Option<u8>, &'static str> {
+    match (of_arms, meets == Meets::Arms) {
+        (true, true) => Ok(Some(MASK_ARMS)),
+        (false, false) => Ok(None),
+        (true, false) => Err(ELSEWHERE),
+        (false, true) => Err("the first person's own"),
+    }
 }
 
 /// Whether a mesh with a visibility range stands in the scene at `distance` from the eye. A range is a
@@ -235,7 +252,10 @@ mod tests {
         // A road is a decal shape that stands above the land; a stain blended over a wall is not one.
         assert!(of(AlphaMode::Opaque, |m| m.extension.decal = true) && of(AlphaMode::Mask(0.5), |m| m.extension.decal = true));
         assert!(!of(AlphaMode::Blend, |m| (m.extension.decal, m.extension.alpha_cut) = (true, 0.1)));
-        assert!(!of(AlphaMode::Opaque, |m| m.extension.first_person = true));
+        // The first person's own: for its own rays, by the same rules.
+        let arms = |mode| verdict(&NifMaterial { base: StandardMaterial { alpha_mode: mode, ..default() }, extension: nvf_assets::nif_material::NifSurface { first_person: true, ..default() } });
+        assert_eq!((arms(AlphaMode::Opaque), arms(AlphaMode::Mask(0.5))), (Ok(Meets::Arms), Ok(Meets::Arms)));
+        assert!(arms(AlphaMode::Blend).is_err() && arms(AlphaMode::Add).is_err());
     }
 
     #[test]
@@ -272,6 +292,18 @@ mod tests {
         }
         let within = fade::drawn_within(Some(1000.0), 0.2);
         assert!(shown(Some(&within), 1050.0) && !shown(Some(&within), 1150.0) && shown(None, 1e9));
+    }
+
+    #[test]
+    fn the_arms_are_there_for_their_own_rays_alone() {
+        let layer = RenderLayers::layer;
+        assert!(of_arms(Some(&layer(crate::sky::ARMS_LAYER)), None, None));
+        for other in [None, Some(&layer(0)), Some(&layer(crate::sky::BODY_LAYER)), Some(&RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER]))] {
+            assert!(!of_arms(other, None, None), "{other:?}");
+        }
+        assert_eq!(arms_mask(true, Meets::Arms), Ok(Some(MASK_ARMS)));
+        assert_eq!(arms_mask(false, Meets::Solid), Ok(None));
+        assert!(arms_mask(true, Meets::Solid).is_err() && arms_mask(false, Meets::Arms).is_err() && arms_mask(true, Meets::Glass { window: false }).is_err());
     }
 
     #[test]

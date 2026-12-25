@@ -36,8 +36,8 @@ fn pt_skin_scale(width: f32) -> f32 {
     return pt_frame.skin * smoothstep(0.5, 1.5, mean / max(width, 1e-6));
 }
 
-// `scale`: units a millimetre. `drawn_apart`: the surface is in no structure (the first person's arms).
-fn pt_scatter(v: PtVertex, scale: f32, drawn_apart: bool) -> PtScattered {
+// `scale`: units a millimetre.
+fn pt_scatter(v: PtVertex, scale: f32) -> PtScattered {
     var out = PtScattered(v, vec3(1.0));
     out.v.bsdf.f0 = vec3(0.0);
     out.v.bsdf.gain = vec3(0.0);
@@ -57,10 +57,6 @@ fn pt_scatter(v: PtVertex, scale: f32, drawn_apart: bool) -> PtScattered {
     let phi = 2.0 * PT_PI * w.x;
     let basis = pt_frame_of(v.bsdf.ng);
     let beside = v.position + across * (cos(phi) * basis[0] + sin(phi) * basis[1]);
-    if drawn_apart {
-        out.v.position = beside;
-        return out;
-    }
 
     // Every skin the ray crosses, from above the surface to as far under it.
     let high = sqrt(max(most * most - across * across, 0.0)) + v.lift;
@@ -72,7 +68,7 @@ fn pt_scatter(v: PtVertex, scale: f32, drawn_apart: bool) -> PtScattered {
     var kept = vec3(0.0);
     var choose = w.y;
     var query: ray_query;
-    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, PT_MASK_ALL & ~v.skip, 0.0, 2.0 * high, from_p, dir));
+    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, pt_rays(PT_MASK_ALL, v.skip), 0.0, 2.0 * high, from_p, dir));
     while rayQueryProceed(&query) {
         let seen = rayQueryGetCandidateIntersection(&query);
         if seen.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (pt_instances[seen.instance_custom_data].flags & PT_FLAG_SKIN) == 0u {
@@ -143,7 +139,7 @@ fn pt_skin_rounded(v: PtVertex) -> PtVertex {
     hit.t = -1.0;
     var nearest = high;
     var query: ray_query;
-    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, PT_MASK_ALL & ~v.skip, 0.0, 2.0 * high, from_p, -v.bsdf.ng));
+    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, pt_rays(PT_MASK_ALL, v.skip), 0.0, 2.0 * high, from_p, -v.bsdf.ng));
     while rayQueryProceed(&query) {
         let seen = rayQueryGetCandidateIntersection(&query);
         if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (pt_instances[seen.instance_custom_data].flags & PT_FLAG_SKIN) != 0u && abs(seen.t - high) < nearest {

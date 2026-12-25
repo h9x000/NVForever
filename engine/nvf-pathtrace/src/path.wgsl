@@ -8,11 +8,15 @@
 //   (E. Veach's balance heuristic) where the surface is smooth, else the direct ray alone;
 // - a glowing surface that is listed (aim.wgsl): the direct ray and the path's, on both parts, again by
 //   their densities; one that is not, the path's rays alone; one a placed lamp stands for
-//   (`has_lamp`), specular rays alone.
+//   (`has_lamp`), the specular rays of near mirrors alone (`pt_lamps_shape`): elsewhere the lamp's
+//   highlight is that light.
 
 const PT_FAR: f32 = 1.0e6;
 // Rougher than this (alpha), the specular rays leave lamps and the sun to the direct rays.
 const PT_SHARE_ALPHA: f32 = 0.25;
+// A glowing surface that has a placed lamp shows its shape in surfaces up to the first alpha (roughness
+// 0.14) and none past the second (0.24), where its image is as blurred as the lamp's highlight [design].
+const PT_SHAPE_ALPHA: vec2<f32> = vec2(0.02, 0.06);
 // After a diffuse bounce no surface is smoother than this: a mirror seen by a wide ray is noise.
 const PT_ROUGH_AFTER_DIFFUSE: f32 = 0.6;
 // Indoors, the way (units) at which a diffuse ray has met about 2/3 of the room's ambient light.
@@ -179,7 +183,7 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            let through = max(pt_light_through(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip), vec3(pt_frame.shadow_leak));
+            let through = max(pt_light_through(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip)), vec3(pt_frame.shadow_leak));
             if any(through > vec3(0.0)) {
                 let light = pt_sun_light(v.position) * (through * 2.0 / (1.0 + pt_info.sun_cos));
                 out.diffuse += light * diffuse;
@@ -219,7 +223,7 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
     let rise = 1.0 - pt_info.sun_cos;
     if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
-        sum += glass * pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
+        sum += glass * pt_sun_light(v.position) / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
     return sum;
 }
@@ -291,6 +295,12 @@ fn pt_path_part(v: PtVertex, s: PtSurface, hit: PtHit, next: PtBounce, points: u
     let to = s.position - v.position;
     let theirs = f32(points) * area_density * dot(to, to) / max(abs(dot(s.ng, next.dir)), 1e-5);
     return next.density / (next.density + theirs);
+}
+
+// What a surface of this alpha shows of the glow of one a placed lamp stands for, whose light it has from
+// that lamp.
+fn pt_lamps_shape(alpha: f32) -> f32 {
+    return 1.0 - smoothstep(PT_SHAPE_ALPHA.x, PT_SHAPE_ALPHA.y, alpha);
 }
 
 // The colour a surface that a ray met sends light on with: PtFrame's `bounce_gain`, held to `most`.

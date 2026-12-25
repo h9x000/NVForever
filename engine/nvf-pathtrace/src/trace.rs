@@ -68,6 +68,10 @@ pub struct Frame {
     pub skin: f32,
     /// The share of a source's light a shadow lets through; 0 as light is.
     pub shadow_leak: f32,
+    /// How much more a near surface darkens the seen one's bounced light than it does; 0 as light is.
+    pub contact: f32,
+    /// To how far, in units.
+    pub contact_reach: f32,
 }
 
 impl Frame {
@@ -83,6 +87,7 @@ impl Frame {
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
             self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.skin.to_bits(), self.shadow_leak.to_bits(),
+            self.contact.to_bits(), self.contact_reach.to_bits(), 0, 0,
         ]);
         out
     }
@@ -310,6 +315,12 @@ impl Tracer {
     }
 
     pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: Traced, out: &Raw) {
+        let aimed = self.light_cache(device, encoder, frame, surfaces, &scene, out);
+        self.rays(device, encoder, frame, surfaces, &scene, &aimed, out);
+    }
+
+    /// The first half of [`Tracer::record`]: where to aim, and the light cache. What [`Tracer::rays`] binds.
+    pub fn light_cache(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: &Traced, out: &Raw) -> wgpu::BindGroup {
         self.aim.record(device, encoder, frame, scene.groups, scene.listed);
         let aimed = self.aim.group(device, scene.listed);
         // One path to a block of pixels, 8 x 8 blocks to a group.
@@ -320,10 +331,16 @@ impl Tracer {
         self.gather.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size.map(|s| s.div_ceil(CACHE_BLOCK)));
         let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding()]);
         self.resolve.dispatch(encoder, &[&own], [CACHE_CELLS.div_ceil(64), 1, 1]);
+        aimed
+    }
+
+    /// The second half: a path a pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rays(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: &Traced, aimed: &wgpu::BindGroup, out: &Raw) {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         let own = group(device, "pt_trace", &self.kernel.layout, own);
-        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size);
+        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], aimed], out.size);
     }
 }
 
@@ -436,9 +453,11 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             glow_gain: 18.0,
             skin: 19.0,
             shadow_leak: 20.0,
+            contact: 21.0,
+            contact_reach: 22.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {
@@ -489,6 +508,42 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         for (text, name, value) in [(CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
             assert!(text.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
+    }
+
+    /// A cell's three sums are of 32 bits: as many samples as it takes in a frame, each the brightest it can
+    /// be and rounded up, do not pass them; and the mean is over those alone.
+    #[test]
+    fn a_cells_sums_hold_all_the_samples_it_takes() {
+        let number = |name: &str| -> f64 {
+            let text = CACHE.split(&format!("const {name}: ")).nth(1).unwrap_or_else(|| panic!("{name}"));
+            text.split(['=', ';']).nth(1).unwrap_or_default().trim().trim_end_matches('u').parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        assert!(number("PT_CACHE_FULL") * (number("PT_CACHE_MOST") * number("PT_CACHE_UNIT") + 1.0) <= f64::from(u32::MAX));
+        assert!(GATHER.contains(">= PT_CACHE_FULL") && RESOLVE.contains("min(pt_cache_new[row + 4u], PT_CACHE_FULL)"));
+    }
+
+    /// The clouds shade the sun wherever its light falls: only light.wgsl's `pt_sun_light` reads it bare.
+    #[test]
+    fn a_path_takes_the_suns_light_with_the_clouds_shade() {
+        assert!(!PATH.contains("pt_info.sun_light") && PATH.matches("pt_sun_light(v.position)").count() == 2);
+    }
+
+    /// SPIR-V leaves smoothstep undefined where its first edge is not below its second.
+    #[test]
+    fn every_smoothstep_rises() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for path in std::fs::read_dir(folder).expect("the sources").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wgsl")) {
+            let text = std::fs::read_to_string(&path).expect("a shader");
+            for call in text.split("smoothstep(").skip(1) {
+                let mut edges = call.split(',').map(|e| e.trim().trim_start_matches("vec2(").trim_end_matches(')').parse::<f32>());
+                if let (Some(Ok(from)), Some(Ok(to))) = (edges.next(), edges.next()) {
+                    seen += 1;
+                    assert!(from < to, "{}: smoothstep({from}, {to}, ..)", path.display());
+                }
+            }
+        }
+        assert!(seen >= 10, "{seen}: they are found");
     }
 
     #[test]

@@ -48,14 +48,54 @@ fn given<R>(f: impl FnOnce(&[(String, f32)]) -> R) -> R {
     f(given.get_or_insert_with(|| crate::dev_aids::var(TUNE_AID).map_or_else(Vec::new, |text| pairs(&text))))
 }
 
-/// The number `name`, `own` unless another was given. Ask it each time: it changes while the game runs.
+/// The number `name`: the one given, else the chosen look's, else `own`. Ask it each time: it changes
+/// while the game runs.
 pub(crate) fn tuned(name: &str, own: f32) -> f32 {
-    given(|g| g.iter().find(|(n, _)| n == name).map_or(own, |(_, v)| *v))
+    given(|g| number(g, name)).unwrap_or_else(|| laid(name, own))
+}
+
+fn number(list: &[(String, f32)], name: &str) -> Option<f32> {
+    list.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+}
+
+/// The chosen look's numbers (looks.rs), under the given ones.
+static LAID: RwLock<Vec<(String, f32)>> = RwLock::new(Vec::new());
+
+/// The chosen look's number `name`, else `own`.
+pub(super) fn laid(name: &str, own: f32) -> f32 {
+    number(&LAID.read().unwrap_or_else(PoisonError::into_inner), name).unwrap_or(own)
+}
+
+/// Put another look's numbers under the given ones.
+pub(super) fn lay(numbers: Vec<(String, f32)>) {
+    *LAID.write().unwrap_or_else(PoisonError::into_inner) = numbers;
+    VERSION.fetch_add(1, Ordering::Relaxed);
+    super::steps::tell();
+}
+
+/// The chosen look's numbers with the given ones over them, as [`pairs`].
+pub(super) fn merged() -> Vec<(String, f32)> {
+    let mut all = LAID.read().unwrap_or_else(PoisonError::into_inner).clone();
+    given(|g| {
+        all.retain(|(name, _)| number(g, name).is_none());
+        all.extend_from_slice(g);
+    });
+    all
+}
+
+/// Whether the game's Colour grade may work on the picture: not while path tracing acts, but for a look
+/// that asks for it.
+pub(crate) fn game_grade() -> bool {
+    !super::on() || tuned("grade", 0.0) > 0.0
 }
 
 /// All numbers given, as [`TUNE_AID`] takes them.
 pub(super) fn given_line() -> String {
-    given(|g| g.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(","))
+    given(line_of)
+}
+
+pub(super) fn line_of(numbers: &[(String, f32)]) -> String {
+    numbers.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(",")
 }
 
 /// Goes up with each [`give`]: a mean over frames begins anew.
@@ -156,11 +196,11 @@ pub(crate) fn lamp_choice(choice: usize) -> usize {
 /// Why the device refused path tracing in this run ([`refused`]).
 static REASON: OnceLock<String> = OnceLock::new();
 
-/// The device cannot trace paths (scene.rs, once, as the renderer is made), with why in a few plain
-/// words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
+/// The device cannot trace paths (scene.rs, once, as the renderer is made; trace.rs, where a kernel is not
+/// made), with why in a few plain words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
 /// are lifted ([`super::refuse`]). What the start fixed ([`at_start`]) stays for this run.
 pub(crate) fn refused(reason: String) {
-    if !super::on() {
+    if !super::kept() {
         return;
     }
     warn!("path tracing: refused: {reason}. The rows' own lighting draws instead; Physical lighting stays on and the reflections on authored materials stay off until the next start");
@@ -257,10 +297,11 @@ fn turned(was: Option<bool>, on: bool) -> bool {
 }
 
 /// Say the start's line once the rows are read, and when it stops or starts to act mark [`Graphics`] changed (its
-/// values untouched), so what follows it by change detection reads [`effective`] again.
+/// values untouched), so what follows it by change detection reads [`effective`] again; and have the sky
+/// set a room's fog and clear colour again (lights.rs `indoor_air`).
 fn follow(
     graphics: Option<ResMut<Graphics>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    sky: Option<ResMut<crate::sky::SkyState>>,
     lamps: Option<Res<crate::light_shadows::LightShadows>>,
     msaa: Option<Res<crate::graphics::MsaaSetting>>,
     mut was: Local<Option<bool>>,
@@ -269,6 +310,9 @@ fn follow(
     let on = super::on();
     if turned(*was, on) {
         graphics.set_changed();
+        if let Some(mut sky) = sky {
+            sky.refresh();
+        }
     } else if on && was.is_none() {
         let mut off = taken_away(&graphics);
         let others = [
