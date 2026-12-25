@@ -16,6 +16,9 @@
 //! **Where little else lights the place** it keeps more, all of it with nothing else there ([`share`]): it
 //! gives up no more than what is real and in sight brings.
 //!
+//! **A painted halo** (`nvf_assets::room_rays::PaintedLight::Halo`) at a lamp is no source, but tells where
+//! its author saw the bulb: [`LampSources::fixture_of`] gives that place.
+//!
 //! Judged when lights or shapes come and go, and again a little later, as the collision that decides
 //! what is in sight comes after them. A light already judged goes over to a new share slowly.
 
@@ -31,6 +34,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use fnv_phys::Key;
+use nvf_assets::room_rays::PaintedLight;
 use nvf_assets::NifMaterial;
 use nvf_play::phys::PhysState;
 use nvf_play::RefVisual;
@@ -55,6 +59,8 @@ const GLOWS_FROM: f32 = 0.05;
 /// and fills little of its box [hypothesis, fitted: in CampMCTermInt01 the ceiling's strips gave a fifth
 /// of the light by the picture, and 0.93 of it at 4].
 const GLOW_GAIN: f32 = 0.1;
+/// How near a halo's middle is to its lamp's fixture.
+const HALO_REACH: f32 = 32.0;
 
 /// A ray for what is in sight starts and ends this far from its ends, which may lie in a housing.
 const SIGHT_GAP: f32 = 8.0;
@@ -68,7 +74,7 @@ const EASE: f32 = 0.8;
 /// Words of a lamp's name that are no lamp: beams, the dust in them, switches.
 const NO_LAMP: [&str; 5] = ["beam", "dust", "switch", "lightray", "lighthouse"];
 /// Words of models whose unlit see-through surfaces are painted air, no light.
-const NO_GLOW: [&str; 9] = ["beam", "ray", "dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
+const NO_GLOW: [&str; 7] = ["dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
 /// Words of an emitter's model that burns.
 const FLAMES: [&str; 5] = ["fire", "flame", "torch", "candle", "ember"];
 
@@ -130,11 +136,17 @@ enum Kind {
     Flame,
     /// How much light it gives: radiance x surface.
     Glow(f32),
+    /// A painted halo: no source, a hint.
+    Halo,
 }
 
 impl Kind {
     fn reach(self) -> f32 {
-        if let Kind::Glow(_) = self { GLOW_REACH } else { FIXTURE_REACH }
+        match self {
+            Kind::Fixture | Kind::Flame => FIXTURE_REACH,
+            Kind::Glow(_) => GLOW_REACH,
+            Kind::Halo => -1.0,
+        }
     }
 
     fn source(self) -> Source {
@@ -142,6 +154,7 @@ impl Kind {
             Kind::Fixture => Source::Fixture,
             Kind::Flame => Source::Flame,
             Kind::Glow(_) => Source::Glow,
+            Kind::Halo => Source::None,
         }
     }
 }
@@ -274,8 +287,9 @@ impl LampSources {
         self.judged.get(&lamp).copied().unwrap_or(Given::WHOLE)
     }
 
-    /// What the real light `lamp` shines from, and the middle of its box as it stood when judged: the
-    /// nearest fixture, flame or glowing shape in sight, or that of the light's own model. None for a
+    /// What the real light `lamp` shines from, and the middle of the halo painted there, or else of its
+    /// box, as it stood when judged: the nearest fixture, flame or glowing shape in sight, or that of the
+    /// light's own model. None for a
     /// stage light, and for an own model without any such shape.
     pub(super) fn fixture_of(&self, lamp: Entity) -> Option<(Entity, Vec3)> {
         self.fixtures.get(&lamp).copied()
@@ -309,7 +323,7 @@ impl LampSources {
         let mut sees = |a: Entity, b: Entity, from: Vec3, to: Vec3, own: Option<u32>| *seen.entry((a, b)).or_insert_with(|| open(from, to, own));
 
         for lamp in lamps.iter_mut().filter(|l| l.source == Source::Model && l.reference.is_some()) {
-            let own = shapes.iter().filter(|(_, s)| s.reference == lamp.reference);
+            let own = shapes.iter().filter(|(_, s)| s.reference == lamp.reference && s.kind != Kind::Halo);
             let d = |s: &Stand| s.nearest(lamp.at).distance_squared(lamp.at);
             lamp.fixture = own.min_by(|a, b| d(a.1).total_cmp(&d(b.1))).map(|(e, s)| (*e, s.centre));
         }
@@ -326,6 +340,15 @@ impl LampSources {
                 (lamp.source, lamp.distance, lamp.fixture) = (s.kind.source(), d, Some((e, s.centre)));
             }
             lamp.stage |= lamp.source == Source::None;
+        }
+
+        for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
+            let Some(stand) = self.shapes.get(fixture) else { continue };
+            let off = |h: &Stand| stand.nearest(h.centre).distance(h.centre);
+            let halos = near(stand.centre, stand.half.length() + HALO_REACH).filter(|(_, h)| h.kind == Kind::Halo).map(|(_, h)| (off(h), h.centre));
+            if let Some((_, at)) = halos.filter(|(d, _)| *d <= HALO_REACH).min_by(|a, b| a.0.total_cmp(&b.0)) {
+                *place = at;
+            }
         }
 
         self.wanted.clear();
@@ -433,8 +456,14 @@ pub(super) fn judge(
         // The lamp shadows' tag also takes in what is only called a light. A light's own model has its
         // light by its base.
         let lamp = fixture && model.is_none_or(|m| is_fixture_model(m) && !named(m, &NO_LAMP));
-        let shines = things.materials.get(&material.0).and_then(|m| glow(m, model));
-        let kind = if lamp { Some(Kind::Fixture) } else { shines.map(Kind::Glow) };
+        let material = things.materials.get(&material.0);
+        let painted = material.and_then(|m| m.extension.painted).map(|p| p.kind);
+        let kind = match painted {
+            Some(PaintedLight::Halo) => Some(Kind::Halo),
+            Some(_) => None,
+            None if lamp => Some(Kind::Fixture),
+            None => material.and_then(|m| glow(m, model)).map(Kind::Glow),
+        };
         let stand = kind.and_then(|k| Stand::of(at, aabb, k, reference)).and_then(|mut s| {
             let [_, b, c] = s.sides();
             if let Kind::Glow(light) = &mut s.kind {
@@ -660,6 +689,18 @@ mod tests {
         r.judge(FAR);
         assert_eq!(r.sources.wanted[&r.lamps[0].entity], 0.3);
         assert_eq!(r.sources.wanted[&r.lamps[1].entity], 1.0);
+    }
+
+    #[test]
+    fn a_painted_halo_is_no_source_and_tells_where_the_bulb_is() {
+        let mut r = Room::new();
+        r.shape(Vec3::ZERO, 10.0, Kind::Fixture);
+        r.shape(Vec3::new(0.0, -30.0, 0.0), 0.0, Kind::Halo);
+        r.shape(Vec3::new(2000.0, 0.0, 0.0), 0.0, Kind::Halo);
+        r.lamp(Vec3::new(0.0, -60.0, 0.0), 1.0, false);
+        r.lamp(Vec3::new(2000.0, 0.0, 0.0), 1.0, false);
+        assert_eq!(r.judge(FAR).iter().map(|g| g.stage).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(r.sources.fixture_of(r.lamps[0].entity).map(|f| f.1), Some(Vec3::new(0.0, -30.0, 0.0)));
     }
 
     #[test]

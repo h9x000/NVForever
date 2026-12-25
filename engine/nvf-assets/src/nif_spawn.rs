@@ -292,6 +292,12 @@ impl Props {
     pub(crate) fn vertex_alpha_part(&self) -> bool {
         self.vertex_alpha
     }
+
+    /// A shape of light painted as cards: unlit and added to the frame.
+    #[cfg(test)]
+    pub(crate) fn added_card(texture: &str, vertex_alpha: bool, external_emittance: bool) -> Props {
+        Props { unlit: true, alpha: Some((0x1001, 0)), textures: vec![texture.into()], vertex_alpha, external_emittance, ..Default::default() }
+    }
 }
 
 /// Some block of the model derives from BSShaderProperty, so its shapes without any

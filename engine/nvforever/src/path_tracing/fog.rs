@@ -13,7 +13,12 @@
 //!
 //! **Windows.** No sun stands outside an interior; the game paints its shafts as additive cards whose
 //! colour follows the daylight. Their fit (nvf_assets::room_rays) says where the light comes in and which
-//! way: the air is lit by that ([`Window`]), and the cards are drawn at [`PAINTED`] of their brightness.
+//! way: the air is lit by that ([`Window`]). Of the beams in the interiors 2,177 follow the daylight, each at
+//! a window or an opening; the 1,381 that follow a lamp's colour are left to that lamp's own light in the air
+//! (path_tracing/lamp_source.rs says which lamps are real), and 295 follow nothing [observed: FalloutNV.esm].
+//!
+//! No painted light is drawn, beam, glow or halo ([`PAINTED`], `nvf_assets::room_rays::PaintedLight`), for as
+//! long as path tracing acts.
 
 use bevy::core_pipeline::{core_3d::NvfSurfaceBuffer, prepass::ViewPrepassTextures, Core3d};
 use bevy::ecs::system::SystemParam;
@@ -25,7 +30,8 @@ use bevy::render::{
     Extract, ExtractSchedule, RenderApp,
 };
 use fnv_world::lighting::CellLighting;
-use nvf_assets::room_rays::{ray_shapes, RayBeam};
+use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
+use nvf_assets::NifMaterial;
 use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
 use std::collections::HashMap;
 
@@ -35,8 +41,8 @@ use super::settings::tuned;
 use super::trace::Kernels;
 use super::PtPass;
 
-/// The share of their brightness the painted beams keep.
-pub(super) const PAINTED: f32 = 0.25;
+/// The share of their brightness the painted beams, glows and halos keep.
+pub(super) const PAINTED: f32 = 0.0;
 
 /// What a unit of the way takes from a ray in a clean room, and in the dustiest.
 const CLEAN_ROOM: f32 = 2.9e-5;
@@ -149,7 +155,7 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
         let shapes = models.entry(window.path.clone()).or_insert_with(|| ray_shapes(&data, &window.path));
         let Some(shape) = shapes.iter().find(|s| s.block == window.block) else { continue };
         let Ok(beam) = shape.beam else { continue };
-        if !beam.is_long() {
+        if !beam.is_shaft() {
             continue;
         }
         let beams = if shape.shafts.is_empty() { std::slice::from_ref(&beam) } else { &shape.shafts };
@@ -333,15 +339,54 @@ fn record(
     *of = Some((frame.number, seen.place));
 }
 
-/// The painted beams, dimmed for as long as path tracing may act (models are read once).
-pub(super) fn dim_painted(on: bool) {
-    let share = if on && tuned("air", 1.0) > 0.0 { tuned("air-cards", PAINTED) } else { 1.0 };
-    nvf_assets::room_rays::set_painted_beams(share);
+/// The share each kind of painted light is drawn with now.
+fn painted_shares() -> [f32; PaintedLight::ALL.len()] {
+    let acts = super::on() && tuned("air", 1.0) > 0.0;
+    PaintedLight::ALL.map(|kind| match kind {
+        _ if !acts => 1.0,
+        PaintedLight::Beam => tuned("air-cards", PAINTED).min(1.0),
+        PaintedLight::Glow | PaintedLight::Halo => tuned("air-halos", PAINTED).min(1.0),
+    })
+}
+
+fn set_painted_shares(shares: [f32; PaintedLight::ALL.len()]) {
+    for (kind, share) in PaintedLight::ALL.into_iter().zip(shares) {
+        set_painted_share(kind, share);
+    }
+}
+
+/// Keep the painted light at its share: all of it when one changes, else what has just been made (a
+/// model read while it changed). The copies an outside source colours are emittance.rs's to write.
+fn paint(mut materials: ResMut<Assets<NifMaterial>>, mut added: MessageReader<AssetEvent<NifMaterial>>, emittance: Option<ResMut<crate::emittance::EmittanceState>>) {
+    let shares = painted_shares();
+    let new: Vec<AssetId<NifMaterial>> = added.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    let changed = PaintedLight::ALL.map(painted_share) != shares.map(Some);
+    if !changed && new.is_empty() {
+        return;
+    }
+    set_painted_shares(shares);
+    let looked: Vec<AssetId<NifMaterial>> = if changed { materials.ids().collect() } else { new };
+    let other: Vec<_> = looked
+        .into_iter()
+        .filter_map(|id| Some((id, materials.get(id)?)))
+        .filter_map(|(id, m)| Some((id, m.extension.painted?.color(LinearRgba::WHITE), m.base.base_color)))
+        .filter(|(id, want, now)| want != now && !emittance.as_ref().is_some_and(|e| e.drives(*id)))
+        .collect();
+    for (id, want, _) in other {
+        if let Some(mut m) = materials.get_mut(id) {
+            m.base.base_color = want;
+        }
+    }
+    if changed {
+        if let Some(mut emittance) = emittance {
+            emittance.again();
+        }
+    }
 }
 
 pub(super) fn build(app: &mut App) {
-    dim_painted(true);
-    app.add_systems(Update, fit.run_if(super::kept));
+    set_painted_shares(painted_shares());
+    app.add_systems(Update, (fit.run_if(super::kept), paint.run_if(super::asked).before(crate::emittance::update_emittance)));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()

@@ -1006,6 +1006,9 @@ pub struct NifSurface {
     /// prepass (`nif_spawn::solid_core`, nvforever `solid_cores.rs`); `None` on every other
     /// shape. CPU only: nothing is drawn differently for it unless a core is made.
     pub solid_core: Option<SolidCoreSource>,
+    /// Painted light (`room_rays::painted_light`), only where somebody asks for it
+    /// (`room_rays::set_painted_share`); no shader sees it.
+    pub painted: Option<crate::room_rays::Painted>,
     /// Holes (module notes, "Holes"): x the value in alpha units (0–255) at and above
     /// which the holes texture's alpha leaves a hole, negative for none; y the width of
     /// the edge band below it; z 1 turns the test round (a hole where the alpha is
@@ -1321,6 +1324,7 @@ impl Default for NifSurface {
             pipboy_b: Vec4::ZERO,
             blended_cutout: None,
             solid_core: None,
+            painted: None,
             holes: NO_HOLES,
             holes_edge: Vec4::ONE,
             soft: Vec4::ZERO,
