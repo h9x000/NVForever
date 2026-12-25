@@ -117,7 +117,7 @@ import bevy_pbr::{
 // Path tracing: what is seen through is lit and mirrored by traced rays, smoke by the light in the air and,
 // under NVF_TRACED_DECAL, a mark by the light traced on the surface under it (nvf_assets
 // traced_mirror.rs; nvf-pathtrace mirror.wgsl).
-@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass, pt_mirror_mark, pt_mirror_smoke};
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass, pt_mirror_mark, pt_mirror_smoke, pt_mirror_veil, pt_mirror_veil_factor};
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -1759,7 +1759,7 @@ fn nif_fragment(
         @if(!NVF_TRACED_MIRROR) out.color = apply_pbr_lighting(pbr_input);
         // Path tracing [design]: `pt_mirror_glass` below gives the colour, in a view with the traced
         // scene; a shape that adds its light keeps this lighting.
-        @if(NVF_TRACED_MIRROR) let nvf_mirrors = pt_mirror_on() && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        @if(NVF_TRACED_MIRROR) let nvf_mirrors = pt_mirror_on() && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
         @if(NVF_TRACED_MIRROR) if nvf_mirrors {
             out.color = pbr_input.material.base_color;
         } else {
@@ -2010,7 +2010,7 @@ fn nif_fragment(
         // Path tracing [design]: smoke, dust and their like shine by no light of their own
         // (NifSurface::soft w), so they take the light there; as thick as they are drawn, without the
         // display values' factor below, or thin smoke would only darken.
-        @if(NVF_TRACED_MIRROR) if surface.soft.w > 0.5 && pt_mirror_on() {
+        @if(NVF_TRACED_MIRROR) if surface.soft.w > 0.5 && pt_mirror_on() && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY {
             let nvf_smoke_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
             @if(!NVF_TRACED_DECAL) out.color = pt_mirror_smoke(in.world_position.xyz, view.world_position.xyz, out.color, nvf_smoke_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
             @if(NVF_TRACED_DECAL && DEPTH_PREPASS) let nvf_mark_behind = prepass_utils::prepass_depth(in.position, 0u);
@@ -2032,6 +2032,17 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
     }
+    // Path tracing [design]: the picture behind has the light in the air over it, so what is unlit and no smoke
+    // (above) takes the air in front of it too, or a black card and a sign stand out of the dust. What adds
+    // its light and what multiplies follow below.
+    @if(NVF_TRACED_MIRROR) {
+        let nvf_veil_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        if pt_mirror_on() && surface.soft.w <= 0.5 && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+            if nvf_veil_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
+                out.color = vec4(pt_mirror_veil(in.world_position.xyz, out.color.rgb, false), out.color.a);
+            }
+        }
+    }
     // The colour is a factor, not light: no fog and no tonemapping. Bevy's multiply blend
     // is destination × colour + destination × (1 − alpha), so the colour is premultiplied
     // as bevy_pbr::pbr_functions::premultiply_alpha does. Under Physical lighting the
@@ -2043,6 +2054,11 @@ fn nif_fragment(
         let fog_white = apply_fog(fog, vec4(1.0, 1.0, 1.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
         let transmittance = saturate(fog_white - fog_black);
         factor = mix(vec3(1.0), factor, transmittance);
+    }
+    @if(NVF_TRACED_MIRROR) {
+        @if(BLEND_MULTIPLY) if pt_mirror_on() {
+            factor = pt_mirror_veil_factor(in.position.xy, in.world_position.xyz, factor);
+        }
     }
     @if(!PREPASS_PIPELINE && BLEND_MULTIPLY) out.color = vec4(factor * out.color.a, out.color.a);
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && BLEND_PREMULTIPLIED_ALPHA) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
@@ -2079,6 +2095,10 @@ fn nif_fragment(
             fogged = fogged_addition(fogged, fogged_black.rgb);
         } else {
             fogged = max(fogged, vec3(0.0));
+        }
+        // Path tracing: the light in the air in front of it (smoke has it from above).
+        @if(NVF_TRACED_MIRROR) if pt_mirror_on() && surface.soft.w <= 0.5 {
+            fogged = pt_mirror_veil(in.world_position.xyz, fogged, true);
         }
         @if(!ADD_LINEAR) let behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(frag_coord_to_uv(in.position.xy)), 0.0).rgb;
         @if(!ADD_LINEAR && !NVF_ADD_SHOW_COPY) out.color = vec4(add_display(fogged, add_a, behind), 0.0);

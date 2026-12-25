@@ -452,7 +452,7 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 
 /// The air of the checks; air.wgsl has the same numbers.
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, sky: 1.0, beams: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 
@@ -609,9 +609,9 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3] };
     let mut run = Run::new(rig, [640, 360]);
     run.medium = Some((medium, vec![shaft], false));
-    // The way through it, its soft border (a quarter of the half width in the opening, and what it gains
-    // from there on both sides alike) counted half; and what is left of its light so far in.
-    let thick = 80.0 * (1.0 - 0.25 * 0.5);
+    // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening. And what
+    // is left of its light so far in.
+    let thick = 80.0 * 0.9;
     let gone = (395.0_f32 / 600.0 - 0.3) / (1.7 - 0.3);
     let left = 1.0 - gone * gone * (3.0 - 2.0 * gone);
     let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * left * (-medium.extinction * 480.0).exp());
@@ -635,6 +635,32 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
             checks.near(&format!("a shaft of daylight, {name}"), found, truth, 0.15);
         }
     }
+    // Four lit panes in the wall, and dark bars between them: a beam each. Seen from nearer, along the upper
+    // two and along the bar under them, a metre and three metres into the room.
+    let camera = Camera { eye: [-200.0, 150.0, 120.0], to: [-200.0, 150.0, -100.0], fov: 1.2 };
+    let mut plan = Plan { lamps: vec![], ..dark_room(false) };
+    plan.objects.truncate(1);
+    for (y, z) in [(154.0, -136.0), (154.0, -96.0), (114.0, -136.0), (114.0, -96.0)] {
+        plan.objects.push(object(Shape::default().quad([-399.0, y, z], [0.0, 0.0, 32.0], [0.0, 32.0, 0.0]), Material { emissive: [6.0; 3], reflectance: 0.0, ..paint([0.0; 3], 1.0) }));
+    }
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+    let mut seen = |spread: f32| {
+        run.medium = Some((Medium { pane_spread: spread, room: 0.0, ..medium }, vec![shaft], false));
+        run.restart();
+        for i in 0..96 {
+            run.frame(&mut scene, camera, halton(i), way, Light::Raw);
+        }
+        let picture = run.picture(&run.main);
+        picture.write(&format!("shaft-panes-{spread}.ppm"));
+        // The picture's height is 2 tan(0.6) x 220 = 301 units there, its width 535.
+        [-330.0f32, -190.0].map(|x| {
+            let at = |y: f32| picture.mean(|u, v| (u - (0.5 + (x + 200.0) / 535.0)).abs() < 0.02 && (v - (0.5 - (y - 150.0) / 301.0)).abs() < 0.008);
+            at(150.0) / at(170.0)
+        })
+    };
+    let ([near, far], wide) = (seen(0.02), seen(0.2));
+    checks.say(near < 0.45 && near < far && far < 0.8, format!("a window's bar in the air: {near:.2} of its panes' light a metre in, {far:.2} three metres in"));
+    checks.say(wide[1] > 0.9, format!("where the light spreads ten times as wide: {:.2}", wide[1]));
 }
 
 const SKIN: V3 = [0.75, 0.55, 0.45];
