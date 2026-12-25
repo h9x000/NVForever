@@ -53,8 +53,9 @@ their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror
 - Nothing is random, so our denoiser never sees it. Ray Reconstruction comes after it: where water mirrors
   more than a tenth, it gets the surface's own guides, depth and motion (`water_guides.wgsl`), not the bed's.
 
-Which shapes: water, and what is blended by alpha and stands on its own (`nvf-assets/src/traced_mirror.rs`
-`nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
+Which shapes: water, and what is blended by alpha, is no decal (`nvf-assets/src/traced_mirror.rs`
+`nif_mirrors`) and has an environment map, which the game gives what is polished. Without one it is a mark
+(below), asked in `nif_material.wesl`. The scene's bind groups
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
@@ -87,10 +88,13 @@ Drawn over the picture too, they take their light from what is traced already, w
 - **Which**: by the texture's name, as the original draws smoke and flames alike (`traced_mirror.rs` `scatters`),
   and no brighter than white. What shines (flames, sparks, flashes, lasers, signs) stays as it is.
   `cargo run -p fnv-nif --example unlit_blend_survey` lists what the game has.
-- **Marks** (blended decals of the models; blood, holes and scorches): the light traced at the same pixel, on the
+- **Marks** (blended decals of the models, and every other lit blend without an environment map, as broken
+  plaster, trims, torn edges and cobwebs; blood, holes and scorches): the light traced at the same pixel, on the
   surface they lie on, times the mark's own colour, and its highlight by the mark's own Fresnel weight. As noisy
   as the surface about it, so what cleans the picture sees one surface. A mark farther than 8 units and 2 % of its
-  distance from what is behind it is lit by rays, as glass.
+  distance from what is behind it is lit by rays, as glass. The decal flag alone does not tell them: 1,373 lit
+  blends in 717 models have neither flag nor environment map, and 990 lie within 4 units of a surface
+  (`cargo run -p fnv-nif --example decal_survey -- --list`).
 - The air in front veils all of them.
 
 While path tracing is switched off in the running game they light as the raster does, as water and glass do.

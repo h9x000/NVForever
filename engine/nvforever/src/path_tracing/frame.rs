@@ -121,6 +121,39 @@ pub(super) struct Work {
     pub(super) sums_of: Option<u32>,
 }
 
+impl Work {
+    /// The textures of a frame of this size. What another way of cleaning the light left goes at once: it
+    /// costs memory, and what is blended over the picture would take its last frame for this one's light.
+    fn hold(&mut self, device: &wgpu::Device, size: [u32; 2], reference: bool, reconstructing: bool) {
+        if self.raw.as_ref().is_none_or(|raw| raw.size != size) {
+            self.raw = Some(Raw::new(device, size));
+            self.raw_of = None;
+        }
+        if reference || reconstructing {
+            // 128 bytes a pixel, not kept for nothing.
+            self.history = None;
+        } else if self.history.as_ref().is_none_or(|h| h.size() != size) {
+            self.history = Some(History::new(device, size));
+            self.denoised_of = None;
+        }
+        if !reference {
+            self.sums = None;
+        } else if self.sums.as_ref().is_none_or(|s| s.size() != size) {
+            self.sums = Some(Sums::new(device, size));
+            self.sums_of = None;
+        }
+    }
+
+    /// Diffuse and specular light, as clean as this frame has it.
+    fn best<'a>(&'a self, raw: &'a Raw) -> [&'a wgpu::TextureView; 2] {
+        match (&self.history, &self.sums) {
+            (Some(history), _) => history.result(),
+            (None, Some(sums)) => [&sums.diffuse, &sums.specular],
+            (None, None) => [&raw.diffuse, &raw.specular],
+        }
+    }
+}
+
 /// A frame as the next one looks back at it.
 #[derive(Clone, Copy)]
 struct Past {
@@ -306,22 +339,7 @@ fn prepare(
     let traced = bindings.is_some() && kernels.as_ref().is_some_and(|k| k.tracer().is_some());
     let reconstructing = super::reconstructing() && !aids.reference;
 
-    let asked = size.to_array();
-    if work.raw.as_ref().is_none_or(|raw| raw.size != asked) {
-        work.raw = Some(Raw::new(device, asked));
-        work.raw_of = None;
-    }
-    if aids.reference || reconstructing {
-        // 128 bytes a pixel, not kept for nothing.
-        work.history = None;
-    } else if work.history.as_ref().is_none_or(|h| h.size() != asked) {
-        work.history = Some(History::new(device, asked));
-        work.denoised_of = None;
-    }
-    if aids.reference && work.sums.as_ref().is_none_or(|s| s.size() != asked) {
-        work.sums = Some(Sums::new(device, asked));
-        work.sums_of = None;
-    }
+    work.hold(device, size.to_array(), aids.reference, reconstructing);
     let before = camera.frame.wrapping_sub(1);
     let goes_on = work.sums_of == Some(before) && past.is_some_and(|p| p.shot.still(&shot) && p.origin == origin) && work.summed_with == version();
     work.summed_with = version();
@@ -376,11 +394,7 @@ fn prepare(
     });
     commands.insert_resource(Frame { view, size, reset, reference: aids.reference, uniform: uniform.clone(), number: camera.frame, traced, shown: aids.view });
     if let Some(raw) = &work.raw {
-        let [diffuse, specular] = match (&work.history, &work.sums) {
-            (Some(history), _) => history.result(),
-            (None, Some(sums)) => [&sums.diffuse, &sums.specular],
-            (None, None) => [&raw.diffuse, &raw.specular],
-        };
+        let [diffuse, specular] = work.best(raw);
         commands.insert_resource(Signals { size, specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
     }
     work.past = Some(Past { view, camera, size, origin, shot });
@@ -455,6 +469,31 @@ mod tests {
         let a = matrix(f.prev_clip_from_world).project_point3(point);
         let b = matrix(other.prev_clip_from_world).project_point3(point - Vec3::splat(4096.0));
         assert!(a.distance(b) < 1e-5, "{a} {b}");
+    }
+
+    /// Plaster and blood take [`Signals`]' light: after the reference was shown they kept its last picture,
+    /// the sky black and the sunlit ground white, wherever the camera went.
+    #[test]
+    fn nothing_keeps_the_light_of_an_older_way_of_cleaning_it() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions { noop: wgpu::NoopBackendOptions { enable: true, ..default() }, ..default() },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter");
+        let (device, _queue) = bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("the no-op device");
+        let mut work = Work::default();
+        let (denoiser, reference, reconstruction) = ((false, false), (true, false), (false, true));
+        for (was, is) in [(denoiser, reference), (reference, reconstruction), (reconstruction, denoiser), (denoiser, reconstruction), (reconstruction, reference), (reference, denoiser)] {
+            work.hold(&device, [16, 9], was.0, was.1);
+            let before = work.best(work.raw.as_ref().unwrap()).map(Clone::clone);
+            work.hold(&device, [16, 9], is.0, is.1);
+            let raw = work.raw.as_ref().unwrap();
+            let now = work.best(raw).map(Clone::clone);
+            assert!(now != before, "{was:?} to {is:?}");
+            assert_eq!(now == [raw.diffuse.clone(), raw.specular.clone()], is == reconstruction, "{was:?} to {is:?}");
+            assert_eq!((work.history.is_some(), work.sums.is_some()), (is == denoiser, is == reference));
+        }
     }
 
     /// 0 is what common.wgsl `pt_contact` gives back 1 for, bit for bit.

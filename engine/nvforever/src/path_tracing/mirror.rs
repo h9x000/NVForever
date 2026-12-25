@@ -211,6 +211,27 @@ mod tests {
         assert_eq!(GROUPS[0] as usize, OWN_GROUPS);
     }
 
+    /// A blended shape without an environment map is no glass, whatever its flags say: broken plaster
+    /// without a decal flag took the open sky's light under a porch. Both ways are in the shader that has
+    /// to ask, a flagged mark has its own alone.
+    #[test]
+    fn what_has_no_environment_map_takes_the_light_of_the_surface_under_it() {
+        let mut modules = modules();
+        modules.push((PATH.into(), module()));
+        let calls = |more: &[&'static str]| {
+            let mut more = more.to_vec();
+            more.extend([TRACED_MIRROR_DEF, "NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA", "DEPTH_PREPASS"]);
+            let text = compose(&modules, NIF, &defs(&more));
+            let fragment = text.split("@fragment").nth(1).expect("the fragment stage").to_string();
+            let of = |name: &str| fragment.contains(name);
+            assert!(of("prepass_depth"), "{more:?}");
+            (of("pt_mirror_mark"), of("pt_mirror_glass"), fragment.lines().any(|l| l.contains("nvf_mark ") && l.contains("env.x <= 0")))
+        };
+        assert_eq!(calls(&[]), (true, true, true));
+        assert!(calls(&[TRACED_DECAL_DEF]).0);
+        assert!(!calls(&[TRACED_DECAL_DEF]).2, "a decal is a mark with an environment map too");
+    }
+
     #[test]
     fn only_the_world_view_has_the_scene() {
         // wgpu's no-op device: real bind groups, no GPU.
