@@ -36,6 +36,8 @@ const PT_MIRROR_GROUND: f32 = 0.25;
 // How near a mark lies to the surface whose light it takes: units, and a share of its distance.
 const PT_MIRROR_ON: f32 = 8.0;
 const PT_MIRROR_ON_FAR: f32 = 0.02;
+// The share of the light that a surface sends back in the mean [design].
+const PT_MIRROR_BASE: f32 = 0.2;
 
 // Whether this view has the traced scene: not a menu's or a scope's, nor before the scene is there.
 fn pt_mirror_on() -> bool {
@@ -286,6 +288,25 @@ fn pt_mirror_smoke(world: vec3<f32>, eye: vec3<f32>, color: vec4<f32>, adds: boo
     let air = pt_mirror_air(world, -1.0);
     let lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * pt_mirror_puff(world, eye) * air.a;
     return vec4(lit + select(air.rgb, vec3(0.0), adds), color.a);
+}
+
+// What is drawn over the picture and takes no light from here, for it shines or is a black card: its colour
+// behind the air before it. `adds`: the colour is added to the picture, which has that air already.
+fn pt_mirror_veil(world: vec3<f32>, color: vec3<f32>, adds: bool) -> vec3<f32> {
+    let air = pt_mirror_air(world, -1.0);
+    return color * air.a + select(air.rgb, vec3(0.0), adds);
+}
+
+// The same for a shape whose colour multiplies the picture: the surface behind it is to be darkened, and not
+// the light in the air before both. How much of the picture is that surface is told by the light traced on it.
+fn pt_mirror_veil_factor(pixel: vec2<f32>, world: vec3<f32>, factor: vec3<f32>) -> vec3<f32> {
+    let air = pt_mirror_air(world, -1.0);
+    let light = pt_luminance(air.rgb);
+    if light <= 0.0 || any(textureDimensions(pt_mirror_diffuse) != pt_frame.size) {
+        return factor;
+    }
+    let surface = PT_MIRROR_BASE * pt_luminance(textureLoad(pt_mirror_diffuse, vec2<i32>(pixel), 0).rgb) * air.a;
+    return mix(vec3(1.0), factor, surface / (surface + light));
 }
 
 // A mark blended over a surface (blood, dirt, a bullet hole, a stain): the light the tracer found on that

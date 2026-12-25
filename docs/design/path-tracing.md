@@ -91,7 +91,9 @@ Drawn over the picture too, they take their light from what is traced already, w
   surface they lie on, times the mark's own colour, and its highlight by the mark's own Fresnel weight. As noisy
   as the surface about it, so what cleans the picture sees one surface. A mark farther than 8 units and 2 % of its
   distance from what is behind it is lit by rays, as glass.
-- The air in front veils all of them.
+- The air in front veils all of them, and so what shines or shades by itself: flames, signs, black cards, and
+  shapes that multiply the picture, which darken the surface behind them and not the light before it
+  (`pt_mirror_veil`, `pt_mirror_veil_factor`).
 
 While path tracing is switched off in the running game they light as the raster does, as water and glass do.
 
@@ -435,8 +437,7 @@ None of these has been run together with path tracing yet, but for the weathers 
   highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
 - The denoiser's history and the light cache's memory are counted in frames, so light that goes out unannounced
   fades more slowly, in seconds, at a low frame rate.
-- Flames and what else shines by itself are drawn after the air and are not veiled by it. A window's shaft
-  lights the air alone, not the floor it falls on [design].
+- A window's shaft lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache follows a change it is told of within 2 % in 30 frames. One it must find out by itself takes
   longer, the more so the fewer pixels feed it: where every fifth lamp of a closed box goes out untold, its bounced
