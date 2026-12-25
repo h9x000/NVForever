@@ -9,7 +9,7 @@ args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", 
 run_seconds = 22
 order = [[
   { text = "path tracing window: open", label = "F11 opens it" },
-  { text = "path tracing window: closed; path tracing on, everything as designed", label = "F11 closes it, no number given" },
+  { text = "path tracing window: closed; path tracing on, look neutral, everything as designed", label = "F11 closes it, the look and no number changed" },
   { re = 'path tracing window: path tracing off$', label = "Shift+F11 switches it off" },
   { text = "surface buffer: off: path tracing is switched off", label = "the surfaces are no longer written" },
   { re = 'path tracing window: path tracing on$', label = "Shift+F11 switches it on again" },
