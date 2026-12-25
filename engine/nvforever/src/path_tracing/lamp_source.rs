@@ -40,7 +40,7 @@ use nvf_play::phys::PhysState;
 use nvf_play::RefVisual;
 
 /// `NVF_PLAY_DEBUG_PATH_TRACING_LAMPS=1` (a test aid): a log line for each placed light.
-const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LAMPS";
+pub(super) const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LAMPS";
 
 /// The least share of a stage light's light that is kept, where real light is about.
 const SHARE: f32 = 0.3;
@@ -61,6 +61,8 @@ const GLOWS_FROM: f32 = 0.05;
 const GLOW_GAIN: f32 = 0.1;
 /// How near a halo's middle is to its lamp's fixture.
 const HALO_REACH: f32 = 32.0;
+/// The widest range of a light named as a filler that can still be a lamp's own.
+const FILLER_RANGE: f32 = 200.0;
 
 /// A ray for what is in sight starts and ends this far from its ends, which may lie in a housing.
 const SIGHT_GAP: f32 = 8.0;
@@ -212,7 +214,20 @@ struct Placed {
     fixture: Option<(Entity, Vec3)>,
     /// The reference it stands for.
     reference: Option<u32>,
+    /// Named as a filler ([`Role`]).
+    filler: bool,
+    /// The shining part or the bulb that shine.rs found for it, and that lamp's reference.
+    part: Option<(Vec3, u32)>,
     real_part: f32,
+}
+
+impl Placed {
+    /// Whether the part found for it may be what it shines from: a light named as a filler has to be a small
+    /// one right by it, for the wide ones only happen to hang near a lamp [observed: the saloon's
+    /// lanterns have lights named as ambient, of a range of 81].
+    fn may_be_of(&self, part: Vec3) -> bool {
+        !self.filler || (self.range <= FILLER_RANGE && part.distance(self.at) <= super::shine::NEAR)
+    }
 }
 
 /// What a light of `power` at `from`, cut at `range`, gives about another `d` away that lights `about`:
@@ -227,6 +242,11 @@ fn gives(power: f32, d: f32, range: f32, about: f32) -> f32 {
 /// not under `kept`. Down to that the place keeps three quarters of its light or more: r + (1 - r)².
 fn share(real_part: f32, kept: f32) -> f32 {
     (1.0 - real_part.clamp(0.0, 1.0)).max(kept.min(1.0))
+}
+
+/// Whether the name of a model says that it burns.
+pub(super) fn burns(path: &str) -> bool {
+    named(path, &FLAMES)
 }
 
 /// Whether the file name of `path` has one of `words`.
@@ -269,6 +289,12 @@ pub(super) struct LampSources {
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
     fixtures: HashMap<Entity, (Entity, Vec3)>,
+    /// The lights that may shine from the part that shine.rs found for them, with nothing between, and
+    /// those named as fillers.
+    by_part: HashSet<Entity>,
+    fillers: HashSet<Entity>,
+    /// The state of shine.rs's pairs as last judged by.
+    pairs: u32,
     /// What was found out about sight: a light and a shape or another light.
     seen: HashMap<(Entity, Entity), bool>,
     bases: HashMap<u32, Base>,
@@ -290,9 +316,20 @@ impl LampSources {
     /// What the real light `lamp` shines from, and the middle of the halo painted there, or else of its
     /// box, as it stood when judged: the nearest fixture, flame or glowing shape in sight, or that of the
     /// light's own model. None for a
-    /// stage light, and for an own model without any such shape.
+    /// stage light, for one that is real by its lamp's shining part alone, and for an own model without
+    /// any such shape.
     pub(super) fn fixture_of(&self, lamp: Entity) -> Option<(Entity, Vec3)> {
         self.fixtures.get(&lamp).copied()
+    }
+
+    /// Whether `lamp` may shine from the part that shine.rs found for it, and has it in sight.
+    pub(super) fn by_part(&self, lamp: Entity) -> bool {
+        self.by_part.contains(&lamp)
+    }
+
+    /// Whether `lamp` is named as a filler.
+    pub(super) fn filler(&self, lamp: Entity) -> bool {
+        self.fillers.contains(&lamp)
     }
 
     /// Goes over to the shares wanted, by a frame of `dt` seconds. A light not judged before has its
@@ -341,6 +378,19 @@ impl LampSources {
             }
             lamp.stage |= lamp.source == Source::None;
         }
+        // A lamp that plainly shines is a source, whatever its light is called.
+        self.by_part.clear();
+        for lamp in lamps.iter_mut() {
+            let Some((at, reference)) = lamp.part.filter(|(at, _)| lamp.may_be_of(*at)) else { continue };
+            // A light asks about itself for its own part.
+            if sees(lamp.entity, lamp.entity, lamp.at, at, Some(reference)) {
+                self.by_part.insert(lamp.entity);
+                if lamp.stage {
+                    (lamp.stage, lamp.fixture) = (false, None);
+                }
+            }
+        }
+        self.fillers = lamps.iter().filter(|l| l.filler).map(|l| l.entity).collect();
 
         for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
             let Some(stand) = self.shapes.get(fixture) else { continue };
@@ -410,7 +460,7 @@ fn glow(m: &NifMaterial, model: Option<&str>) -> Option<f32> {
 }
 
 type Shapes<'a> = (Entity, &'a MeshMaterial3d<NifMaterial>, &'a GlobalTransform, &'a Aabb, Has<LightFixture>, Option<&'a RefVisual>);
-type NewShapes = Or<(Changed<MeshMaterial3d<NifMaterial>>, Added<Aabb>, Added<LightFixture>)>;
+type NewShapes = (Or<(Changed<MeshMaterial3d<NifMaterial>>, Added<Aabb>, Added<LightFixture>)>, Without<super::shine::Bulb>);
 type Lamps<'a> = (Entity, &'a GlobalTransform, &'a InheritedVisibility, &'a SessionLight, Option<&'a PointLight>, Option<&'a SpotLight>, Option<&'a RefVisual>);
 type AnyLamp = (Or<(With<PointLight>, With<SpotLight>)>, Without<PlayerFlashlight>);
 type NewLamps = (With<SessionLight>, Or<(Added<PointLight>, Added<SpotLight>, Changed<InheritedVisibility>)>);
@@ -426,6 +476,7 @@ pub(super) struct Things<'w, 's> {
     materials: Res<'w, Assets<NifMaterial>>,
     world: Option<Res<'w, WorldData>>,
     phys: Option<ResMut<'w, PhysState>>,
+    pairs: Option<Res<'w, super::shine::Shines>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -494,6 +545,11 @@ pub(super) fn judge(
         }
     }
 
+    let pairs = things.pairs.as_ref().map_or(0, |p| p.state());
+    if sources.pairs != pairs {
+        (sources.pairs, sources.dirty) = (pairs, true);
+        sources.seen.retain(|(a, b), _| a != b);
+    }
     let kept = tuned("stage-lamp", SHARE);
     sources.dirty |= sources.kept != kept;
     let dt = things.time.delta_secs();
@@ -541,6 +597,8 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
             distance: 0.0,
             fixture: None,
             reference: reference.map(|r| r.0),
+            filler: base.role.is_some(),
+            part: things.pairs.as_ref().and_then(|p| p.part_of(entity)),
             real_part: 1.0,
         });
     }
@@ -655,7 +713,7 @@ mod tests {
         }
 
         fn lamp(&mut self, at: Vec3, power: f32, stage: bool) {
-            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, real_part: 1.0 });
+            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, filler: stage, part: None, real_part: 1.0 });
         }
 
         /// The lights as given, with a wall at x = `wall`.
@@ -667,6 +725,27 @@ mod tests {
     }
 
     const FAR: f32 = 1e9;
+
+    #[test]
+    fn a_light_with_a_shining_part_is_real_but_a_wide_filler_is_not() {
+        let mut r = Room::new();
+        for x in [0.0, 5000.0, 10_000.0, 15_000.0] {
+            r.lamp(Vec3::new(x, 0.0, 0.0), 1000.0, x > 0.0);
+        }
+        for (lamp, up) in r.lamps.iter_mut().zip([300.0, 40.0, 40.0, 100.0]) {
+            lamp.part = Some((lamp.at + Vec3::Y * up, 7));
+        }
+        // A key light under its tube; a wide filler; two small ones, near and not.
+        (r.lamps[2].range, r.lamps[3].range) = (81.0, 81.0);
+        let stage = |r: &mut Room| r.judge(FAR).iter().map(|g| g.stage).collect::<Vec<_>>();
+        assert_eq!(stage(&mut r), [false, true, false, true]);
+        assert!(r.sources.by_part(r.lamps[0].entity) && r.sources.fixture_of(r.lamps[0].entity).is_none());
+        // Not through a wall.
+        let mut r = Room::new();
+        r.lamp(Vec3::ZERO, 1000.0, false);
+        r.lamps[0].part = Some((Vec3::X * 50.0, 7));
+        assert!(r.judge(10.0)[0].stage);
+    }
 
     #[test]
     fn a_light_with_a_fixture_a_flame_or_a_glow_in_reach_is_real() {

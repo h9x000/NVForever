@@ -395,17 +395,7 @@ impl SourceKind {
 #[derive(Component)]
 pub struct LightFixture;
 
-/// The words in a model's file name that make it a light fixture [engineering choice from
-/// the census in [`LightFixture`]: `offrmlight01`, `lightceilingvaultr02on`,
-/// `shackhanginglight02`, `lamplightlamp`, `neoclassicalsconce`, …].
-const FIXTURE_WORDS: [&str; 7] = ["light", "lamp", "lantern", "chandelier", "sconce", "bulb", "candle"];
-
-/// Whether a model (a path under `meshes\`) is a light fixture: its file name holds one of
-/// [`FIXTURE_WORDS`].
-pub fn is_fixture_model(path: &str) -> bool {
-    let file = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-    FIXTURE_WORDS.iter().any(|w| file.contains(w))
-}
+pub use nvf_assets::lamp_hollow::is_fixture_model;
 
 /// A shape not named as a fixture is one for a light that lies within this far of its box
 /// (game units, about 23 cm): a bulb or shade of another name the light sits

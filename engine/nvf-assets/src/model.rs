@@ -2704,6 +2704,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         if crate::surface_class::active() && !first_person && crate::painted_shade::is_card(path, &props, data) {
             crate::painted_shade::mark(&mut material);
         }
+        if crate::surface_class::active() && !first_person && crate::lamp_hollow::is_fixture_model(path) && crate::lamp_hollow::may_lack_a_bulb(&material) {
+            material.extension.bulbs = crate::lamp_hollow::spots(&mesh, t).into();
+        }
         // A billboard glow card's scale in its model (from below the root, which a placed
         // reference replaces): its fade then follows the reference's scale (#8385,
         // `nif_material::placed_soft_distance`). Only where a side is stored, so every other

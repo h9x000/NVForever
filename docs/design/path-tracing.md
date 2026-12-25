@@ -58,6 +58,21 @@ Which shapes: water, and what is blended by alpha and stands on its own (`nvf-as
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
+## Lamps that shine
+
+A light is paired with its lamp, and what shines on that lamp is drawn in the light's colour and strength, by
+instance, in the picture and to rays alike (`path_tracing/shine.rs`) [design]:
+
+- **What shines**: what the model lights itself, or the pale texels of a lens or of a floodlight's tubes.
+- **A lamp with neither** gets a small sphere at the rim of its shade, or under the head of a tall lamp
+  (`nvf-assets/src/lamp_hollow.rs` finds the place from the mesh, and none where it is not sure). A bulb that
+  is an object of its own in the shade shines with it; one that is switched off or broken leaves the lamp dark;
+  one that is on without a light shines by itself, but lights nothing.
+- **Which light**: the nearest lamp in reach, else one that the light hangs right under with nothing between.
+  A light with a shining part of its own is no stage light and keeps its full strength.
+- Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-snap` 0 leaves the lights where
+  the game has them.
+
 ## Smoke, dust and marks
 
 Drawn over the picture too, they take their light from what is traced already, with no ray of their own
