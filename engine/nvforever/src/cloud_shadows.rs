@@ -2206,6 +2206,11 @@ impl CloudShadowWork {
         self.flat
     }
 
+    /// The mean alpha of a drawn layer's texture, once it is read.
+    pub(crate) fn mean_alpha_of(&self, texture: &str) -> Option<f32> {
+        self.alpha_means.get(texture).copied()
+    }
+
     /// [`CloudShadowWork::deck`] for the drawn `layers` this frame.
     fn follow_deck(&mut self, layers: &[LayerInput], plane_height: f32, on: bool, loading: bool) {
         if !on {

@@ -6,7 +6,8 @@
 //
 //   pt_fog_reach   how far each column of cells is seen;
 //   pt_fog_light   the light each cell's air would send to the eye were it all scattered, from one
-//                  point of it a frame, over the frames before;
+//                  point of it a frame, over the frames before; and beside it the mean light there
+//                  from every side, for the smoke and dust drawn in it (mirror.wgsl);
 //   pt_fog_sum     along each column from the eye: the light added up to a cell's far side, and the
 //                  share of what lies behind that comes through.
 //
@@ -59,6 +60,8 @@ struct PtShaft {
 @group(0) @binding(4) var pt_light_before: texture_3d<f32>;
 @group(0) @binding(5) var pt_light_sampler: sampler;
 @group(0) @binding(6) var pt_light_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(7) var pt_mean_before: texture_3d<f32>;
+@group(0) @binding(8) var pt_mean_out: texture_storage_3d<rgba16float, write>;
 
 const PT_FOG_FAR: f32 = 1.0e6;
 // The most light one frame's point gives a cell [design]: a ray that happens on a small bright tube
@@ -151,7 +154,9 @@ fn pt_fog_shaft(s: PtShaft, p: vec3<f32>, view: vec3<f32>) -> PtAirLight {
     return out;
 }
 
-struct PtAir { light: vec3<f32>, quick: bool }
+// `mean`: the light at the place from every side alike, a radiance: what a white puff there sends each way
+// in the mean, whose light goes round in it until it has lost its way. No share of the air's (`room`).
+struct PtAir { light: vec3<f32>, mean: vec3<f32>, quick: bool }
 
 // The light a unit of scattering at `p` sends to the eye, `view` the way there from the eye.
 fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool) -> PtAir {
@@ -211,16 +216,21 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         } else {
             through = pt_lamp_through(p, kept.dir, 0.01, kept.reach, 0u);
         }
-        out.light += through * kept.light * (kept_scale * total / kept_target);
+        let found = through * kept.light * (kept_scale * total / kept_target);
+        out.light += found;
+        let share = pt_fog_phase(dot(kept.dir, view)) * select(1.0, pt_fog.room, kept.glow);
+        out.mean += found / (4.0 * PT_PI * max(share, 1e-4));
         out.quick = quick > 0.2 * total;
     }
 
     if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
         let to = normalize(pt_info.sun_to);
-        let light = pt_sun_light(p) * pt_fog_phase(dot(to, view));
+        let light = pt_sun_light(p);
         let dir = pt_cone_direction(to, 1.0 - pt_info.sun_cos, pt_random2());
         if pt_luminance(light) > 0.0 {
-            out.light += light * pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            let found = light * pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            out.light += found * pt_fog_phase(dot(to, view));
+            out.mean += found / (4.0 * PT_PI);
         }
     }
 
@@ -258,7 +268,9 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        out.light += min(found * through, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
+        let met = min(found * through, vec3(PT_FOG_MOST)) * PT_FOG_ROOM_EVERY;
+        out.light += met * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * pt_fog.room);
+        out.mean += met;
     }
     return out;
 }
@@ -294,11 +306,13 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let first = pt_fog_depth(f32(id.z));
     if first >= reach {
         textureStore(pt_light_out, at, vec4(0.0));
+        textureStore(pt_mean_out, at, vec4(0.0));
         return;
     }
     // Over the frames before: the cell's middle, where it was in the last one's grid.
     var known = 0.0;
     var before = vec3(0.0);
+    var mean_before = vec3(0.0);
     if (pt_fog.flags & PT_FOG_RESET) == 0u {
         let middle = pt_frame.eye + pt_fog_way((vec2<f32>(id.xy) + 0.5) / vec2<f32>(PT_FOG_CELLS.xy)) * pt_fog_depth(f32(id.z) + 0.5);
         let then = pt_project(pt_frame.prev_clip_from_world, middle);
@@ -308,6 +322,8 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
             if old.a > 0.0 {
                 known = 16.0 * old.a;
                 before = old.rgb / old.a;
+                // Weighed as the light is: the same share is known of both.
+                mean_before = textureSampleLevel(pt_mean_before, pt_light_sampler, cell, 0.0).rgb / old.a;
             }
         }
     }
@@ -317,6 +333,7 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let points = select(1u, PT_FOG_NEW_POINTS, (pt_fog.flags & PT_FOG_NEW) != 0u);
     let jitter = pt_fog_jitter(id.xy);
     var light = vec3(0.0);
+    var mean = vec3(0.0);
     var quick = false;
     for (var i = 0u; i < points; i++) {
         // R2 again, for the points beside the first.
@@ -329,6 +346,7 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let room = f32((id.x + id.y + id.z + pt_frame.frame + i) % u32(PT_FOG_ROOM_EVERY)) == 0.0;
         let air = pt_fog_gather(pt_frame.eye + way * depth, normalize(way), half_width, room);
         light += min(pt_scrub(air.light), vec3(PT_FOG_MOST * 8.0)) / f32(points);
+        mean += min(pt_scrub(air.mean), vec3(PT_FOG_MOST * 8.0)) / f32(points);
         quick |= air.quick;
     }
 
@@ -339,6 +357,7 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let now = mix(before, light, share);
     known = min(known + 1.0, 1.0 / pt_fog.rates.x);
     textureStore(pt_light_out, at, vec4(pt_scrub(now), 1.0) * (known / 16.0));
+    textureStore(pt_mean_out, at, vec4(pt_scrub(mix(mean_before, mean, share)), 1.0) * (known / 16.0));
 }
 
 // ---- from the eye outward ----

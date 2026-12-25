@@ -16,6 +16,10 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use nvf_pathtrace::layout::{bytes, Cloud, CLOUD_WORDS};
 
+/// How much of a cloud's shade the traced sun takes, over what the raster's does [design]: that one keeps a
+/// fifth of the sun under the thickest cloud, for want of the light the clouds and the sky send there.
+const SHADE: f32 = 1.15;
+
 /// Render world: the clouds' map as published this frame.
 #[derive(Resource, Default)]
 struct Published(Option<CloudShadowOutput>);
@@ -48,7 +52,7 @@ fn row(out: Option<&CloudShadowOutput>, origin: Vec3) -> Cloud {
         uv_scale: c.uv_scale.to_array(),
         uv_offset: (c.uv_offset + Vec2::new(origin.x, origin.z) * c.uv_scale).fract().to_array(),
         height: c.plane_height - origin.y,
-        strength: c.strength,
+        strength: (c.strength * super::settings::tuned("cloud-shade", SHADE)).clamp(0.0, 1.0),
         begins: crate::sun_visibility::CLOUD_FADE_FROM,
         whole: crate::sun_visibility::CLOUD_FADE_TO,
     }

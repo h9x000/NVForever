@@ -10,9 +10,9 @@
 //! **The sun or moon, an interior's directional.** Its colour is linear already under Physical
 //! lighting (sky.rs `aim_sun`): the irradiance is colour x illuminance x exposure.
 //!
-//! **Outdoors** a ray that leaves sees the base sky cube, at the share the raster's diffuse cube
-//! takes of it ([`SKY_SHARE`]) and the visual preset's scale. **Indoors** it takes the ambient the
-//! raster's indoor cube holds.
+//! **Outdoors** a ray that leaves sees the base sky cube with the clouds in force (sky.rs), at the
+//! share the raster's diffuse cube takes of it ([`SKY_SHARE`]) and the visual preset's scale.
+//! **Indoors** it takes the ambient the raster's indoor cube holds.
 
 use super::lamp_source::Given;
 use super::materials::{MaterialTable, TablesReady};
@@ -214,7 +214,8 @@ struct Lights<'w, 's> {
 }
 
 impl Lights<'_, '_> {
-    fn seen(&self) -> Option<Seen> {
+    /// `deck`: how closed the clouds are, 0 to 1.
+    fn seen(&self, deck: f32) -> Option<Seen> {
         let (eye, exposure, layers) = self.camera.single().ok()?;
         let exposure = exposure.copied().unwrap_or_default().exposure();
         // The world's lights alone: a terminal's, a menu's or the Pip-Boy's private ones are on layers
@@ -304,7 +305,8 @@ impl Lights<'_, '_> {
                 info.sun_light = greyed(info.sun_light, grey * night);
                 if night <= 0.0 {
                     let height = sky.sun_elevation();
-                    let gain = 1.0 + (super::settings::tuned("low-sun-gain", LOW_SUN_GAIN) - 1.0) * low_share(height);
+                    // Not under a closed deck, which would send the whole of it down as its own light.
+                    let gain = 1.0 + (super::settings::tuned("low-sun-gain", LOW_SUN_GAIN) - 1.0) * low_share(height) * (1.0 - deck);
                     info.sun_light = low_sun(info.sun_light, height, super::settings::tuned("low-sun", LOW_SUN_SHARE)).map(|v| v * gain);
                 }
                 let gain = super::settings::tuned("sun", 1.0);
@@ -447,20 +449,27 @@ fn quick(before: &[Lamp], now: &mut [Lamp]) {
     }
 }
 
-fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extract<Lights>) {
+fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, clouds: Res<super::sky::Overhead>, lights: Extract<Lights>) {
     let started = std::time::Instant::now();
-    let mut now = lights.seen().unwrap_or_default();
+    let mut now = lights.seen(clouds.deck()).unwrap_or_default();
+    // A deck that closes changes the sun, its own light and the sky: the watch knows it by its level alone, or
+    // the light cache would start over for each.
+    let clear = now.info;
+    if now.info.flags & INFO_SKY != 0 {
+        now.info.ambient[1] = clouds.light(luma(now.info.sun_light), now.info.sun_to[1]);
+        now.info.sun_light = now.info.sun_light.map(|v| v * clouds.sun_left());
+    }
     quick(&seen.lamps, &mut now.lamps);
     *seen = now;
     table.glow_gain = seen.glow_gain;
     let eye = lights.camera.single().map_or(Vec3::ZERO, |(at, ..)| at.translation());
-    table.steps += u32::from(table.watch.step(&seen.info, &seen.lamps, seen.glow_gain, eye.to_array()));
+    table.steps += u32::from(table.watch.step(&clear, &seen.lamps, seen.glow_gain, clouds.level(), eye.to_array()));
     table.spent = started.elapsed();
 }
 
 fn prepare(world: &mut World) {
     let started = std::time::Instant::now();
-    let sky = crate::physical_ibl::traced_sky(world);
+    let sky = super::sky::seen(world).or_else(|| crate::physical_ibl::traced_sky(world));
     let origin = world.get_resource::<SceneOrigin>().copied().unwrap_or_default().0;
     let (info, lamps) = words(world.resource::<Seen>(), origin, sky.is_some());
     let (device, queue) = (world.resource::<RenderDevice>().clone(), world.resource::<RenderQueue>().clone());
@@ -513,7 +522,7 @@ pub(super) fn build(app: &mut App) {
     render_app
         .init_resource::<Seen>()
         .init_resource::<LightTable>()
-        .add_systems(ExtractSchedule, extract.run_if(super::on))
+        .add_systems(ExtractSchedule, extract.after(super::sky::extract).run_if(super::on))
         .add_systems(Render, prepare.run_if(super::on).in_set(RenderSystems::PrepareResources).in_set(TablesReady));
     if super::settings::aid_asks() {
         render_app.add_systems(Render, say.run_if(super::on).in_set(RenderSystems::Cleanup));

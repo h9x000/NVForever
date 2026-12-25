@@ -14,6 +14,7 @@ pub const MASK_FIXTURE: u8 = 0x08;
 pub const MASK_FOLIAGE: u8 = 0x10;
 pub const MASK_WATER: u8 = 0x20;
 pub const MASK_GLASS: u8 = 0x40;
+pub const MASK_ARMS: u8 = 0x80;
 
 pub const INFO_SKY: u32 = 1;
 
@@ -46,7 +47,7 @@ pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 40;
 pub const LAMP_WORDS: usize = 16;
-pub const FRAME_WORDS: usize = 84;
+pub const FRAME_WORDS: usize = 88;
 pub const CLOUD_WORDS: usize = 8;
 
 /// `PtInfo`.

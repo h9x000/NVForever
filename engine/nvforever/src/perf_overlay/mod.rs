@@ -57,7 +57,7 @@ mod drm_usage;
 mod graph;
 #[cfg(target_os = "linux")]
 mod nvml;
-mod readings;
+pub(crate) mod readings;
 pub(crate) mod split;
 mod usage;
 

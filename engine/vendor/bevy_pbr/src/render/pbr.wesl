@@ -36,6 +36,9 @@ import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIN
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
 @if(NVF_PT && !PREPASS_PIPELINE)
 import nvf_assets::surface_pt::{nvf_pt_face, nvf_pt_surface};
+// NVForever path traced decals (decal/forward.rs `NVF_TRACED_DECALS`).
+@if(NVF_TRACED_MIRROR) import package::render::mesh_view_bindings::view;
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_mark};
 
 @fragment
 fn fragment(
@@ -91,7 +94,14 @@ fn fragment(
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
-        out.color = apply_pbr_lighting(pbr_input);
+        @if(!NVF_TRACED_MIRROR) out.color = apply_pbr_lighting(pbr_input);
+        // NVForever path traced decals: the light traced on the surface under the mark, in a view that
+        // has the traced scene.
+        @if(NVF_TRACED_MIRROR) if pt_mirror_on() {
+            out.color = pt_mirror_mark(in.position.xy, -1.0, in.world_position.xyz, pbr_input.N, view.world_position.xyz, pbr_input.material.base_color, pbr_input.material.emissive.rgb * mix(1.0, view.exposure, pbr_input.material.emissive.a), pbr_input.material.perceptual_roughness, pbr_input.material.reflectance.r);
+        } else {
+            out.color = apply_pbr_lighting(pbr_input);
+        }
         // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
         // surface_buffer.wesl): the normal and perceptual roughness the call above lit with, mark
         // 0, W 0; solid (tree trunks, the code mods' stock content; engine/vendor/README.md).

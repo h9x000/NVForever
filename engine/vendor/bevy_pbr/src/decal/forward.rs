@@ -22,6 +22,12 @@ use bevy_render::{
 use bevy_shader::{load_shader_library, ShaderDefVal};
 use bevy_shape::Rectangle;
 
+/// NVForever path traced decals: called last with a forward decal's pipeline, set once before the first is
+/// made, by a run that traces its light. It gives the pipeline the traced light under the decal, which
+/// `pbr.wesl` reads under `NVF_TRACED_MIRROR`. Never set in any other run.
+pub static NVF_TRACED_DECALS: std::sync::OnceLock<fn(&mut RenderPipelineDescriptor)> =
+    std::sync::OnceLock::new();
+
 /// Plugin to render [`ForwardDecal`]s.
 pub struct ForwardDecalPlugin;
 
@@ -181,6 +187,11 @@ impl MaterialExtension for ForwardDecalMaterialExt {
 
         if let Some(label) = &mut descriptor.label {
             *label = format!("forward_decal_{label}").into();
+        }
+
+        // NVForever path traced decals.
+        if let Some(opt_in) = NVF_TRACED_DECALS.get() {
+            opt_in(descriptor);
         }
 
         Ok(())

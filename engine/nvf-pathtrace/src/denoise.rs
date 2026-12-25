@@ -221,5 +221,7 @@ mod tests {
         let theirs = include_str!("../../nvf-assets/src/first_person_depth.wesl");
         assert!(theirs.contains("const FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;"));
         assert!(COMMON.contains("const PT_FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;"));
+        // Only what lies in that share is squeezed: the depth prepass of a camera holds the arms' own.
+        assert!(COMMON.contains("depth > 1.0 - PT_FIRST_PERSON_DEPTH_SHARE;"));
     }
 }

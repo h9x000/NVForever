@@ -13,6 +13,7 @@ use bevy::render::{
 };
 use nvf_pathtrace::denoise::{Composite, Denoiser};
 use nvf_pathtrace::fog::Fogger;
+use nvf_pathtrace::sky::Sky;
 use nvf_pathtrace::trace::{Accumulator, Traced, Tracer};
 use nvf_pathtrace::SceneLayouts;
 
@@ -37,6 +38,7 @@ struct Slots {
     accumulator: OnceLock<Accumulator>,
     tracer: OnceLock<Tracer>,
     fogger: OnceLock<Fogger>,
+    sky: OnceLock<Sky>,
 }
 
 impl Kernels {
@@ -54,6 +56,10 @@ impl Kernels {
 
     pub(super) fn fogger(&self) -> Option<&Fogger> {
         self.0.fogger.get()
+    }
+
+    pub(super) fn sky(&self) -> Option<&Sky> {
+        self.0.sky.get()
     }
 }
 
@@ -96,6 +102,11 @@ fn make(slots: &Slots, device: &wgpu::Device, cache: Option<&wgpu::PipelineCache
         Composite::new(device, PICTURE_FORMAT, cache)?
     };
     let _ = slots.composite.set(composite);
+    let sky = {
+        let _gate = gate();
+        Sky::new(device, crate::physical_ibl::TRACED_SIDE, cache)?
+    };
+    let _ = slots.sky.set(sky);
     let (denoiser, accumulator) = {
         let _gate = gate();
         (Denoiser::new(device, cache)?, Accumulator::new(device, cache)?)
@@ -137,7 +148,11 @@ pub(super) fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_trace");
-    tracer.record(device, ctx.command_encoder(), &frame.uniform, &surfaces, Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 }, raw);
+    let traced = Traced { groups: [&bindings.scene, &bindings.arrays], listed: &emitters.0 };
+    let cache = diagnostics.time_span(ctx.command_encoder(), "nvf_path_cache");
+    let aimed = tracer.light_cache(device, ctx.command_encoder(), &frame.uniform, &surfaces, &traced, raw);
+    cache.end(ctx.command_encoder());
+    tracer.rays(device, ctx.command_encoder(), &frame.uniform, &surfaces, &traced, &aimed, raw);
     work.raw_of = Some(frame.number);
     if frame.reference {
         if let (Some(accumulator), Some(sums)) = (kernels.0.accumulator.get(), work.sums.as_ref()) {

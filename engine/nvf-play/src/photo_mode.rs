@@ -1933,6 +1933,12 @@ fn place_names(world: Option<&crate::PlayWorld>, loc: Option<&crate::Location>) 
     }
 }
 
+/// Where the player is, by the one of [`place_names`] there is.
+pub fn place_name(world: &crate::PlayWorld, loc: &crate::Location) -> Option<String> {
+    let (outside, inside) = place_names(Some(world), Some(loc));
+    inside.or(outside)
+}
+
 /// What `adjust` reads of where the player is, for the Path tab.
 type PlaceParams<'w> = (Option<Res<'w, crate::PlayWorld>>, Option<Res<'w, crate::Location>>, Option<Res<'w, Player>>, Option<Res<'w, BodyView>>);
 
