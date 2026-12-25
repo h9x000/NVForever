@@ -1130,6 +1130,9 @@ pub struct NifSurface {
     /// The own alpha of a card of painted shade (`crate::painted_shade::is_card`), of which the material's
     /// is a share. CPU only.
     pub shade_card: Option<f32>,
+    /// Where a bulb would be in a lamp that has none (`crate::lamp_hollow`). CPU only.
+    #[reflect(ignore)]
+    pub bulbs: std::sync::Arc<[crate::lamp_hollow::Spot]>,
     /// What [`look`](Self::look) was made from, for a change of texture. CPU only.
     #[reflect(ignore)]
     pub class: Option<crate::surface_class::Shape>,
@@ -1360,6 +1363,7 @@ impl Default for NifSurface {
             albedo: Vec4::ZERO,
             shade: 0.0,
             shade_card: None,
+            bulbs: Default::default(),
             class: None,
         }
     }
