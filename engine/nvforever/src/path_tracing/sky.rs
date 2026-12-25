@@ -167,6 +167,29 @@ fn flat(sky: &SkyState, work: &CloudShadowWork) -> (([f32; 3], f32), [f32; 4]) {
     ((light, cover), weights)
 }
 
+/// The flat layers' light and cover where they are drawn, and the archetypes' weights and the amount of the
+/// clouds in force.
+fn above(sky: &SkyState, march: Option<&MainCloudArchetype>, work: Option<&CloudShadowWork>) -> (([f32; 3], f32), [f32; 4], f32) {
+    match (march.and_then(|m| m.drawn_uniform()), work) {
+        (Some(u), _) => (([0.0; 3], 0.0), u.weights.to_array(), u.map_xform.w),
+        (None, Some(work)) => {
+            let (flat, weights) = flat(sky, work);
+            (flat, weights, flat.1)
+        }
+        (None, None) => (([0.0; 3], 0.0), [1.0, 0.0, 0.0, 0.0], 0.0),
+    }
+}
+
+/// The part of the stars' light that comes through the clouds as a whole: none through a closed deck, whose
+/// thinnest places would show stars this bright ([`super::lights::STARS`]). 1 unless path tracing acts.
+pub(crate) fn stars_seen(sky: &SkyState, march: Option<&MainCloudArchetype>, work: Option<&CloudShadowWork>) -> f32 {
+    if !super::on() {
+        return 1.0;
+    }
+    let (_, weights, amount) = above(sky, march, work);
+    1.0 - closed(weights, amount)
+}
+
 /// What the frame before had.
 pub(super) struct Before {
     at: Instant,
@@ -194,14 +217,7 @@ pub(super) fn extract(
     };
     let (now, sun) = (Instant::now(), sky.sun_dir().normalize_or(Vec3::Y));
     let drawn = march.as_ref().and_then(|m| m.drawn_uniform());
-    let (flat, weights, amount) = match (&drawn, work.as_ref()) {
-        (Some(u), _) => (([0.0; 3], 0.0), u.weights.to_array(), u.map_xform.w),
-        (None, Some(work)) => {
-            let (flat, weights) = flat(sky, work);
-            (flat, weights, flat.1)
-        }
-        (None, None) => (([0.0; 3], 0.0), [1.0, 0.0, 0.0, 0.0], 0.0),
-    };
+    let (flat, weights, amount) = above(sky, march.as_deref(), work.as_deref());
     let lightning = Vec3::from(sky.flash).max_element() > 1e-4 || drawn.is_some_and(|u| u.flash.truncate().max_element() > 1e-4);
     let (seconds, settles) = match before.as_ref() {
         Some(b) if b.changes == sky.instant_changes && b.sun.dot(sun) > SUN_JUMP => {
@@ -324,6 +340,13 @@ mod tests {
         let (light, cover) = stacked([([2.0; 3], 0.25)].into_iter());
         assert!((light[0] - 2.0).abs() < 1e-5 && (cover - 0.25).abs() < 1e-6, "a thin layer keeps its own light: {light:?} {cover}");
         assert_eq!(stacked(std::iter::empty()).1, 0.0);
+    }
+
+    #[test]
+    fn stars_show_as_ever_while_path_tracing_does_not_act() {
+        let sky = crate::sky::authored_session_sky();
+        assert_eq!(stars_seen(&sky, None, None), 1.0);
+        assert_eq!(super::super::lights::night_clouds([0.1, 0.2, 0.4], [[0.1, 0.1, 0.3]; 2], -30.0), ([0.1, 0.2, 0.4], [[0.1, 0.1, 0.3]; 2]));
     }
 
     #[test]

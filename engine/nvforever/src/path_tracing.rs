@@ -39,7 +39,7 @@ pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod shade;
 mod shine;
-mod sky;
+pub(crate) mod sky;
 pub(crate) mod steps;
 pub(crate) mod trace;
 pub(crate) mod water_guides;

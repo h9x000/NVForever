@@ -55,6 +55,41 @@ pub(crate) fn stars() -> f32 {
     if super::on() { super::settings::tuned("stars", STARS) } else { 1.0 }
 }
 
+/// How many times stronger the light glow is round what shines in a room [design: by eye]: the raster holds it
+/// back there, for its painted halos glow already, and path tracing leaves those out.
+pub(super) const GLARE: f32 = 3.0;
+
+/// The factor on the light glow's strength: [`GLARE`] in a room, less of it at night outdoors, 1 by day and
+/// unless path tracing acts.
+pub(crate) fn glare(interior: bool, degrees: f32) -> f32 {
+    if !super::on() {
+        return 1.0;
+    }
+    glare_of(super::settings::tuned("glare", GLARE).max(0.0), interior, degrees)
+}
+
+fn glare_of(glare: f32, interior: bool, degrees: f32) -> f32 {
+    let share = if interior { 1.0 } else { 0.1 * crate::tone_presets::day_sunset_night_weights(degrees).2 };
+    1.0 + (glare - 1.0) * share
+}
+
+/// The part of the moon's light that the clouds of the night sky are lit by [design]: in full they are far
+/// brighter than the nearly black sky about them.
+pub(super) const MOONLIT_CLOUDS: f32 = 0.5;
+
+/// The clouds' light from the sun or moon, and the sky's above and at the horizon (sky.rs
+/// `physical_cloud_light`), as path tracing shows them: by night dimmer ([`MOONLIT_CLOUDS`]) and nearly without colour, as the land is; unchanged by
+/// day and unless path tracing acts.
+pub(crate) fn night_clouds(moon: [f32; 3], sky: [[f32; 3]; 2], degrees: f32) -> ([f32; 3], [[f32; 3]; 2]) {
+    let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+    if !super::on() || night <= 0.0 {
+        return (moon, sky);
+    }
+    let part = super::settings::tuned("night-clouds", MOONLIT_CLOUDS).max(0.0);
+    let grey = super::settings::tuned("night-grey", NIGHT_GREY).clamp(0.0, 1.0) * night;
+    (greyed(moon, grey).map(|v| v * (1.0 + (part - 1.0) * night)), sky.map(|light| greyed(light, grey)))
+}
+
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
 const NIGHT_GREY: f32 = 0.8;
@@ -614,6 +649,13 @@ mod tests {
         let twice = lamp_light(LinearRgba::rgb(1.0, 0.5, 0.0), 2.0 * intensity, e);
         assert!((twice[1] - 2.0 * l[1]).abs() < 1e-4);
         assert_eq!(linear_hdr([-1.0, 0.0, 0.04]), [0.0, 0.0, 0.04 / 12.92]);
+    }
+
+    #[test]
+    fn lamps_glare_in_rooms_and_at_night_only() {
+        assert_eq!([glare_of(3.0, true, 60.0), glare_of(3.0, false, 60.0)], [3.0, 1.0]);
+        assert!((glare_of(3.0, false, -40.0) - 1.2).abs() < 1e-6);
+        assert_eq!(glare(true, 0.0), 1.0, "as ever while path tracing does not act");
     }
 
     #[test]

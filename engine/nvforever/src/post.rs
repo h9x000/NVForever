@@ -326,7 +326,7 @@ fn image_space_glow(
         modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE)),
         physical,
         interior,
-    );
+    ) * crate::path_tracing::lights::glare(interior, sky.sun_elevation());
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let bloom_preset = presets.as_deref().map_or(
         crate::tone_presets::BloomSlot::default(),

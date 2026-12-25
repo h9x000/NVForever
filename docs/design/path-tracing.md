@@ -70,7 +70,7 @@ instance, in the picture and to rays alike (`path_tracing/shine.rs`) [design]:
   one that is on without a light shines by itself, but lights nothing.
 - **Which light**: the nearest lamp in reach, else one that the light hangs right under with nothing between.
   A light with a shining part of its own is no stage light and keeps its full strength.
-- Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-snap` 0 leaves the lights where
+- Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-off` is how far a light stands off its glass, `lamp-snap` 0 leaves the lights where
   the game has them.
 
 ## Smoke, dust and marks
@@ -423,7 +423,9 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
-  `cloud-shade` (times the clouds' map).
+  `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as
+  drawn: they go grey with `night-grey` too, and a closed deck hides the stars); `glare` (the light glow in
+  rooms, times the raster's, and part of it at night).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,

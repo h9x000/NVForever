@@ -2779,8 +2779,10 @@ impl SkyState {
         let gain = physical_directional_gain(false, sun_dir.y >= 0.0);
         let upper = self.physical_dome(self.color(ColorType::SkyUpper), Vec3::Y);
         let horizon = self.physical_dome(self.color(ColorType::Horizon), horizon_ray);
+        let sun = (Vec3::from_array(self.physical_sun_color()) * gain).to_array();
+        let (sun, [upper, horizon]) = crate::path_tracing::lights::night_clouds(sun, [upper, horizon], self.sun_elevation());
         CloudDaylight {
-            sun: (Vec3::from_array(self.physical_sun_color()) * gain).to_array(),
+            sun,
             upper,
             horizon,
             ground: ((Vec3::from_array(upper) + Vec3::from_array(horizon)) * 0.5).to_array(),
@@ -4270,8 +4272,8 @@ pub fn update_night_sky(
     mut stars: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut Visibility), (With<Stars>, Without<FlyCam>, Without<MoonDisc>)>,
     mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
-    mut last: Local<Option<(f32, f32)>>,
-    (photo, mut last_cam): (Option<Res<nvf_play::photo_mode::PhotoMode>>, Local<Option<Vec3>>),
+    (mut last, mut last_cam): (Local<Option<(f32, f32)>>, Local<Option<Vec3>>),
+    (photo, march, work): (Option<Res<nvf_play::photo_mode::PhotoMode>>, Option<Res<crate::cloud_archetypes::MainCloudArchetype>>, Option<Res<crate::cloud_shadows::CloudShadowWork>>),
 ) {
     let Ok(cam_t) = cam.single() else { return };
     let cam_pos = cam_t.translation;
@@ -4300,7 +4302,8 @@ pub fn update_night_sky(
         *vis = if star_vis > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
         if refresh {
             let c = sky.color(ColorType::Stars);
-            let v = star_vis * STAR_STRENGTH * crate::path_tracing::lights::stars();
+            let through = crate::path_tracing::sky::stars_seen(&sky, march.as_deref(), work.as_deref());
+            let v = star_vis * STAR_STRENGTH * crate::path_tracing::lights::stars() * through;
             let color = Color::LinearRgba(LinearRgba::new(c[0] * v, c[1] * v, c[2] * v, 1.0));
             // Read first: taking the material mutably marks it changed, and by day (the
             // stars at 0) every half game minute wrote the same black again.
