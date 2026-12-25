@@ -156,11 +156,11 @@ pub(crate) fn lamp_choice(choice: usize) -> usize {
 /// Why the device refused path tracing in this run ([`refused`]).
 static REASON: OnceLock<String> = OnceLock::new();
 
-/// The device cannot trace paths (scene.rs, once, as the renderer is made), with why in a few plain
-/// words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
+/// The device cannot trace paths (scene.rs, once, as the renderer is made; trace.rs, where a kernel is not
+/// made), with why in a few plain words (`this GPU has no ray queries`): said in the log and on the row, and the live switch-offs
 /// are lifted ([`super::refuse`]). What the start fixed ([`at_start`]) stays for this run.
 pub(crate) fn refused(reason: String) {
-    if !super::on() {
+    if !super::kept() {
         return;
     }
     warn!("path tracing: refused: {reason}. The rows' own lighting draws instead; Physical lighting stays on and the reflections on authored materials stay off until the next start");
