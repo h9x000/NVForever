@@ -78,6 +78,11 @@ const TAKES: f32 = 16.0;
 const LOOKS: u32 = 30;
 /// The size of a moved light's source: a filament's to a wide shade's.
 const RADII: (f32, f32) = (2.0, 16.0);
+/// How far aside a light stands off its lamp's glass at most, toward where the game hangs it: in the
+/// glass of a lamp on a wall it skims the wall, and every dent there throws a hard edge [observed: the
+/// corridor in Doc Mitchell's house]. Never up or down: over a lantern it would leave the table's gleam
+/// [observed: the bar of the Prospector Saloon]. Tune `lamp-off`.
+pub(super) const STANDS_OFF: f32 = 40.0;
 /// The brightness of a part at its middle, in the picture's linear light [design, by eye]: past white,
 /// under what the film curve makes a flat patch of.
 const BRIGHTNESS: (f32, f32) = (2.0, 14.0);
@@ -202,6 +207,13 @@ fn moved(at: Vec3, middle: Vec3, depth: f32) -> Option<Vec3> {
     (way.length() <= SNAP_REACH).then(|| middle + way.clamp_length_max(depth))
 }
 
+/// `place`, near a lamp's `middle`, further aside toward the light's own place `at`: `off` at most.
+fn aside(place: Vec3, at: Vec3, middle: Vec3, off: f32) -> Vec3 {
+    let level = Vec3::new(1.0, 0.0, 1.0);
+    let way = ((at - middle) * level).clamp_length_max(off);
+    if way.length() > ((place - middle) * level).length() { Vec3::new(middle.x + way.x, place.y, middle.z + way.z) } else { place }
+}
+
 /// How far below a lamp a light at `at` hangs, if right under it; `wide`: how far the lamp reaches from its
 /// `middle` along the world's axes.
 fn below(at: Vec3, middle: Vec3, wide: Vec3) -> Option<f32> {
@@ -217,6 +229,9 @@ fn before(at: Vec3, spot: &Spot) -> bool {
     d <= 3.0 * spot.radius || way.dot(spot.out) > 0.25 * d
 }
 
+/// A place for a bulb: its shape, its number there and where it is in the world.
+type Place = (Entity, usize, Spot);
+
 /// A part that can be a light's, in the world.
 #[derive(Clone, Copy, Debug)]
 struct Part {
@@ -224,7 +239,7 @@ struct Part {
     wide: Vec3,
     reference: u32,
     /// Its number of the shape's bulbs' places, if it is one of those.
-    spot: Option<(Entity, usize, Spot)>,
+    spot: Option<Place>,
     /// The lit bulb there, an object of its own.
     glass: Option<u32>,
 }
@@ -236,7 +251,7 @@ struct Pair {
     /// The middle of the part.
     at: Vec3,
     /// The bulb: its shape and its number there.
-    bulb: Option<(Entity, usize, Spot)>,
+    bulb: Option<Place>,
     /// The lit bulb of its own in the shade: it shines with the lamp.
     glass: Option<u32>,
     /// Far under it: only if nothing is between.
@@ -275,8 +290,8 @@ pub(super) struct Shines {
     glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
     spots: HashMap<Entity, (u32, Arc<[Spot]>)>,
-    /// The lit bulbs that stand in a lamp's shade.
-    lit: Vec<u32>,
+    /// The lit bulbs that stand in a lamp's shade, and the place there.
+    lit: Vec<(u32, Place)>,
     /// The lamp each light shines from, and the frames until it is asked again.
     lamps: HashMap<Entity, Pair>,
     wait: u32,
@@ -369,7 +384,7 @@ impl Shines {
     fn pair(&mut self, things: &Things) {
         let before = std::mem::take(&mut self.lamps);
         let mut parts = Vec::new();
-        let glass: Vec<(Vec3, u32)> = self.glass.iter().filter_map(|(e, r)| things.boxes.get(*e).ok().map(|(to_world, aabb)| (stand(to_world, aabb).0, *r))).collect();
+        let boxes: Vec<(Vec3, u32)> = self.glass.iter().filter_map(|(e, r)| things.boxes.get(*e).ok().map(|(to_world, aabb)| (stand(to_world, aabb).0, *r))).collect();
         for (reference, shapes) in &self.of {
             for (shape, rule) in shapes.iter().filter(|(_, rule)| *rule != Rule::Card) {
                 let Ok((to_world, aabb)) = things.boxes.get(*shape) else { continue };
@@ -386,7 +401,7 @@ impl Shines {
             let Ok((to_world, _)) = things.boxes.get(*shape) else { continue };
             for (i, s) in spots.iter().enumerate() {
                 let spot = placed(s, to_world);
-                let there = glass.iter().filter(|(at, r)| r != reference && at.distance(spot.at) < TAKES).map(|g| g.1);
+                let there = boxes.iter().filter(|(at, r)| r != reference && at.distance(spot.at) < TAKES).map(|g| g.1);
                 let lit = |r: &u32| self.of.get(r).is_some_and(|s| s.iter().any(|(_, rule)| *rule == Rule::Lit));
                 let there: Vec<u32> = there.collect();
                 let glass = there.iter().copied().filter(lit).min();
@@ -394,12 +409,13 @@ impl Shines {
                 if glass.is_none() && !there.is_empty() {
                     continue;
                 }
+                let spot = glass.and_then(|own| boxes.iter().find(|b| b.1 == own)).map_or(spot, |b| about(spot, b.0));
                 parts.push(Part { middle: spot.at, wide: Vec3::ZERO, reference: *reference, spot: Some((*shape, i, spot)), glass });
             }
         }
         // A bulb in a shade is a light's through its lamp.
-        self.lit = parts.iter().filter_map(|p| p.glass).collect();
-        parts.retain(|p| p.spot.is_some() || !self.lit.contains(&p.reference));
+        self.lit = parts.iter().filter_map(|p| Some((p.glass?, p.spot?))).collect();
+        parts.retain(|p| p.spot.is_some() || !self.lit.iter().any(|l| l.0 == p.reference));
         for (lamp, at, ..) in &things.lamps {
             let fixture = things.sources.fixture_of(lamp);
             let reach = if fixture.is_some() { SNAP_REACH } else { NEAR };
@@ -423,6 +439,13 @@ impl Shines {
             }
         }
     }
+}
+
+/// The place moved aside, not in or out, to the axis of the game's own bulb with its middle at `own`: beside
+/// it the two would be seen as two.
+fn about(spot: Spot, own: Vec3) -> Spot {
+    let off = own - spot.at;
+    Spot { at: spot.at + off - spot.out * off.dot(spot.out), ..spot }
 }
 
 /// Whether a shape with these half sides can be one light's shining part.
@@ -484,6 +507,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         shines.pair(&things);
     }
     let (shine, snap) = (tuned("lamp-shine", 1.0), tuned("lamp-snap", 1.0) > 0.0);
+    let off = tuned("lamp-off", STANDS_OFF);
     let lamp_white = tuned("lamp-white", LAMP_WHITE);
     let (exposure, grading) = things.camera.single().unwrap_or_default();
     let exposure = exposure.copied().unwrap_or_default().exposure();
@@ -513,12 +537,10 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         let colour = light.map(|c| c + (most - c) * WHITE);
         if let Some((shape, number, spot)) = pair.bulb {
             let glass: Vec<(Entity, Rule)> = pair.glass.and_then(|r| shines.of.get(&r)).into_iter().flatten().copied().filter(|(_, r)| *r == Rule::Lit).collect();
-            // The game's own bulb is seen there: a second one would stand half out of it.
-            if glass.is_empty() {
-                let word = word(Rule::Lit, colour, brightness(power, spot.radius, bright) * share * shine);
-                let held = shines.wanted.entry((shape, number)).or_insert((spot, word));
-                held.1 = held.1.max(word);
-            }
+            // Also where the shade holds a bulb of the game's own, which may be hidden in it: they are as one.
+            let word = word(Rule::Lit, colour, brightness(power, spot.radius, bright) * share * shine);
+            let held = shines.wanted.entry((shape, number)).or_insert((spot, word));
+            held.1 = held.1.max(word);
             if let Some(place) = moved(at.translation(), spot.at, spot.radius).filter(|_| snap && !pair.far) {
                 shines.places.insert(lamp, (place, spot.radius.clamp(RADII.0, RADII.1)));
             }
@@ -556,18 +578,19 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         }
         if snap && !pair.far && low.is_finite() {
             let middle = 0.5 * (low + high);
-            if let Some(place) = moved(at.translation(), middle, size[0].min(RADII.1)) {
+            if let Some(place) = moved(at.translation(), middle, size[0].min(RADII.1)).map(|p| aside(p, at.translation(), middle, off)) {
                 shines.places.insert(lamp, (place, size[1].clamp(RADII.0, RADII.1)));
             }
         }
     }
 
     // The bulbs set in as lit that no light has taken.
-    for glass in &shines.lit {
+    for (glass, (shape, number, spot)) in &shines.lit {
         if shines.lamps.values().any(|p| p.glass == Some(*glass)) {
             continue;
         }
         let word = word(Rule::Lit, ALONE.1, ALONE.0 * shine);
+        shines.wanted.insert((*shape, *number), (*spot, word));
         for &(glass, _) in shines.of.get(glass).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
             now.insert(glass, (ALONE.0 * shine, word));
         }
@@ -664,6 +687,12 @@ mod tests {
     }
 
     #[test]
+    fn a_bulb_stands_on_the_axis_of_the_games_own_at_its_own_depth() {
+        let spot = Spot { at: Vec3::new(2.0, 100.0, 0.0), out: Vec3::NEG_Y, radius: 4.0, under: false };
+        assert_eq!(about(spot, Vec3::new(0.0, 106.0, 1.0)), Spot { at: Vec3::new(0.0, 100.0, 1.0), ..spot });
+    }
+
+    #[test]
     fn a_part_is_what_gives_light_and_never_a_glow_card() {
         let of = |f: fn(&mut NifMaterial)| {
             let mut m = NifMaterial { base: StandardMaterial::default(), extension: default() };
@@ -739,6 +768,17 @@ mod tests {
         assert_eq!(moved(at, Vec3::ZERO, 6.0), Some(Vec3::new(0.0, -6.0, 0.0)));
         assert_eq!(moved(Vec3::new(0.0, -2.0, 0.0), Vec3::ZERO, 6.0), Some(Vec3::new(0.0, -2.0, 0.0)));
         assert_eq!(moved(Vec3::new(0.0, -161.0, 0.0), Vec3::ZERO, 6.0), None);
+    }
+
+    #[test]
+    fn a_light_stands_off_a_wall_lamp_and_stays_in_a_lantern() {
+        let (wall, over) = (Vec3::new(118.0, -42.0, 0.0), Vec3::new(0.0, 28.0, 0.0));
+        let stands = |at: Vec3, off: f32| aside(moved(at, Vec3::ZERO, 6.0).unwrap(), at, Vec3::ZERO, off);
+        let far = stands(wall, 40.0);
+        assert!((far.x - 40.0).abs() < 1e-3 && (-6.0..0.0).contains(&far.y) && far.z == 0.0, "{far}");
+        assert_eq!(stands(over, 40.0), Vec3::new(0.0, 6.0, 0.0));
+        assert_eq!(stands(wall, 0.0), moved(wall, Vec3::ZERO, 6.0).unwrap());
+        assert_eq!(stands(Vec3::new(20.0, -30.0, 0.0), 40.0).x, 20.0, "no further than the game has it");
     }
 
     #[test]

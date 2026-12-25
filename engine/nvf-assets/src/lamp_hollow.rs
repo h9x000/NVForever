@@ -203,15 +203,15 @@ fn settled(from: (f32, f32, Vec3A, Vec3A), shape: &[Triangle]) -> (f32, f32, Vec
     best
 }
 
-/// The point moved out along `out` to the rim, where half of the sides end (a rim is seldom even): half
-/// of a bulb there looks out, and by that alone a lamp is seen from the side to be on. A stand in the
-/// middle is no side.
+/// The point moved out along `out` to the rim's lowest third (a rim is seldom even): about half of a bulb
+/// there looks out, and by that alone a lamp is seen from the side to be on. At the rim's middle the
+/// saloon's hooded lamps hid theirs [observed]. A stand in the middle is no side.
 fn at_rim(at: Vec3A, out: Vec3A, shape: &[Triangle]) -> Vec3A {
     let (u, v) = out.any_orthonormal_pair();
     let around = Around::new(at, shape);
     let sides = |far: f32| {
         let ways = (0..12).map(|i| (i as f32 / 12.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| u * c + v * s);
-        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 6
+        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 4
     };
     let rim = (1..=RIM).map(|i| 0.5 * i as f32).take_while(|far| sides(*far)).last().unwrap_or(0.0);
     at + out * rim
@@ -349,7 +349,8 @@ mod tests {
         let s = found.first().expect("a hollow");
         let inside = Vec3A::from(s.at) - at;
         assert!(!s.under && s.out.z < -0.9, "{s:?}");
-        assert!(inside.x.abs() < 6.0 && inside.y.abs() < 6.0 && (-0.5..14.0).contains(&inside.z), "{s:?}");
+        // Its middle may hang a little under the rim, and never so far that the bulb leaves the shade.
+        assert!(inside.x.abs() < 6.0 && inside.y.abs() < 6.0 && (-0.5 * s.radius..14.0).contains(&inside.z), "{s:?}");
         // Seen from the side it looks out under the rim.
         assert!(inside.z < 0.5 * s.radius, "{s:?}");
         assert!((BULB.0..=BULB.1).contains(&s.radius));
