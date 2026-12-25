@@ -33,13 +33,13 @@ use std::time::Instant;
 /// How much the clouds of a fair sky count in its light, 1 as they are [design: by the shadows at noon]: the
 /// sky's gain (lights.rs) is there for the blue sky, and clouds in the sun are bright without it, so as they
 /// are they would wash the shadows out. A closed deck counts whole.
-const CLOUDS: f32 = 0.25;
+pub(super) const CLOUDS: f32 = 0.25;
 /// The part of the sun's or the moon's light that is left under a closed deck, before the clouds' map
 /// [design]: next to nothing in truth, and a little kept for the shapes of things.
 const DECK_SUN: f32 = 0.25;
 /// The part of what the deck takes from the sun that comes down as the deck's own even light [design: by eye;
 /// the weather has dimmed the sun by itself already].
-const DECK_LIGHT: f32 = 0.6;
+pub(super) const DECK_LIGHT: f32 = 0.6;
 /// Seconds the sky takes for about two thirds of the way to its new state.
 const FOLLOWS: f32 = 0.4;
 /// Frames the sky is taken as it is after a change at once: the clouds' cube comes some frames later.

@@ -75,7 +75,7 @@ const FORWARD_INDOORS: f32 = 0.5;
 pub(super) const EVEN: f32 = 0.15;
 /// How bright smoke and dust are drawn, against a white puff in the light there [design]: at 1 the game's
 /// thin smoke is hardly seen.
-const SMOKE: f32 = 2.0;
+pub(super) const SMOKE: f32 = 2.0;
 
 /// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.

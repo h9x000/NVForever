@@ -25,7 +25,7 @@
 use super::look::{self, KEYS, PREFIX};
 use super::looks::{self, Chosen, Kept, Mine, MINE};
 use super::settings::{give, given_line, laid, merged, pairs, tuned, TUNE_AID};
-use super::{fog, frame, lights, materials, rr};
+use super::{clouds, fog, frame, lights, materials, rr, sky};
 use crate::preset_editor::{draft::field_mut, Screen};
 use crate::tone_presets::TonePresets;
 use crate::tool_panel::ToolPanel;
@@ -109,6 +109,9 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "night-sky", "Sky at night", lights::NIGHT_SKY_GAIN, to(8.0)),
             Row { heading: None, name: format!("{PREFIX}{}", look::DOME), label: "Night sky you see", own: look::look().lighting.night.sky, shown: to(1.0) },
             row("", "stars", "Stars", lights::STARS, to(3.0 * lights::STARS)),
+            row("Clouds", "cloud-shade", "Cloud shadows", clouds::SHADE, to(1.25)),
+            row("", "cloud-sky", "Fair clouds light the land", sky::CLOUDS, to(1.0)),
+            row("", "deck-light", "Overcast light", sky::DECK_LIGHT, to(1.5)),
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
         ],
@@ -134,6 +137,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "dust-patches", "Patchiness", fog::DUST_PATCHES, to(1.0)),
             row("", "dust-storm", "In a dust storm", fog::DUST_STORM, to(4.0 * fog::DUST_STORM)),
             row("", "air-wisps", "Wisps", 0.6, to(1.0)),
+            row("Smoke", "smoke", "Smoke and mist", fog::SMOKE, to(6.0)),
         ],
         3 => {
             let labels = ["Exposure", "Contrast", "Open the shadows", "Highlight roll-off", "Saturation", "Warmth", "Bloom", "Halation", "Vignette"];
