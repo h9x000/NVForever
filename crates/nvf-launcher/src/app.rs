@@ -3910,10 +3910,12 @@ impl App {
         use nvf_dlss_files::download;
         let running = download::current().map(|h| h.progress()).filter(|p| !p.phase.finished());
         let last = download::current().map(|h| h.progress()).filter(|p| p.phase.finished());
-        if matches!(last.as_ref().map(|p| &p.phase), Some(download::Phase::Done(_))) && !self.dlss.complete() {
+        if matches!(last.as_ref().map(|p| &p.phase), Some(download::Phase::Done(_))) && !self.dlss.complete(true) {
             self.dlss = crate::dlss::Status::read(self.exe.as_deref());
         }
         let s = self.dlss.clone();
+        // Not known is off, as the game's own default.
+        let path_tracing = self.current("path-tracing").as_deref().and_then(nvf_settings_layout::parse_switch).unwrap_or(false);
         let need = |ui: &mut egui::Ui, ok: bool, words: String| {
             ui.horizontal(|ui| {
                 // A dot, green or red (the system font has no check marks).
@@ -3938,7 +3940,9 @@ impl App {
             need(ui, s.rtx(), format!("An NVIDIA RTX graphics card with a current driver ({gpu})"));
             need(ui, s.upscaling == nvf_dlss_files::FILES.len(), format!("Upscaling files: {} of {}", s.upscaling, nvf_dlss_files::FILES.len()));
             need(ui, s.frame_generation == nvf_dlss_files::FG_FILES.len(), format!("Frame generation files: {} of {}", s.frame_generation, nvf_dlss_files::FG_FILES.len()));
-            need(ui, s.ray_reconstruction == nvf_dlss_files::RR_FILES.len(), format!("Ray Reconstruction files (path tracing only): {} of {}", s.ray_reconstruction, nvf_dlss_files::RR_FILES.len()));
+            if path_tracing || s.ray_reconstruction > 0 {
+                need(ui, s.ray_reconstruction == nvf_dlss_files::RR_FILES.len(), format!("Ray Reconstruction files (path tracing only): {} of {}", s.ray_reconstruction, nvf_dlss_files::RR_FILES.len()));
+            }
             match &s.folder {
                 Ok(f) => ui.label(RichText::new(format!("In {}", f.display())).small().color(theme::p().weak)),
                 Err(e) => ui.label(RichText::new(e.clone()).small().color(theme::p().bad)),
@@ -3968,7 +3972,7 @@ impl App {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if s.windows && s.folder.is_ok() && !s.complete() && ui.add(gold_button("Download DLSS…", true)).on_hover_text("Shows NVIDIA's licence first; nothing is downloaded before you accept it.").clicked() {
+                if s.windows && s.folder.is_ok() && !s.complete(path_tracing) && ui.add(gold_button("Download DLSS…", true)).on_hover_text("Shows NVIDIA's licence first; nothing is downloaded before you accept it.").clicked() {
                     self.dlss_licence = true;
                 }
                 if let Ok(f) = &s.folder {
