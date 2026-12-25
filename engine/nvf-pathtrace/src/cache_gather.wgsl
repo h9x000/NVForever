@@ -48,10 +48,12 @@ fn pt_cache_add(slot: u32, light: vec3<f32>) {
     let kept = held * min(1.0, PT_CACHE_MOST / max(max(held.x, max(held.y, held.z)), 1e-6));
     // Rounded by chance, so that dim light is not lost.
     let words = vec3<u32>(kept * PT_CACHE_UNIT + pt_random2().x);
+    if atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 4u], 1u) >= PT_CACHE_FULL {
+        return;
+    }
     for (var i = 0u; i < 3u; i++) {
         atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 1u + i], words[i]);
     }
-    atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 4u], 1u);
 }
 
 @compute @workgroup_size(8, 8)

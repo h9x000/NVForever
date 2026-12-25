@@ -491,6 +491,18 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         }
     }
 
+    /// A cell's three sums are of 32 bits: as many samples as it takes in a frame, each the brightest it can
+    /// be and rounded up, do not pass them; and the mean is over those alone.
+    #[test]
+    fn a_cells_sums_hold_all_the_samples_it_takes() {
+        let number = |name: &str| -> f64 {
+            let text = CACHE.split(&format!("const {name}: ")).nth(1).unwrap_or_else(|| panic!("{name}"));
+            text.split(['=', ';']).nth(1).unwrap_or_default().trim().trim_end_matches('u').parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        assert!(number("PT_CACHE_FULL") * (number("PT_CACHE_MOST") * number("PT_CACHE_UNIT") + 1.0) <= f64::from(u32::MAX));
+        assert!(GATHER.contains(">= PT_CACHE_FULL") && RESOLVE.contains("min(pt_cache_new[row + 4u], PT_CACHE_FULL)"));
+    }
+
     /// The clouds shade the sun wherever its light falls: only light.wgsl's `pt_sun_light` reads it bare.
     #[test]
     fn a_path_takes_the_suns_light_with_the_clouds_shade() {

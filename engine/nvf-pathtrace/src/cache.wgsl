@@ -19,6 +19,7 @@ const PT_CACHE_GROWN: u32 = 16u;         // frames with some before a cell is be
 const PT_CACHE_WORDS: u32 = 5u;
 const PT_CACHE_UNIT: f32 = 4096.0;
 const PT_CACHE_MOST: f32 = 64.0;
+const PT_CACHE_FULL: u32 = 16383u;       // samples a cell takes in a frame: more of the brightest would pass 32 bits
 
 struct PtCached {
     key: u32,                            // 0: free
