@@ -257,10 +257,11 @@ fn turned(was: Option<bool>, on: bool) -> bool {
 }
 
 /// Say the start's line once the rows are read, and when it stops or starts to act mark [`Graphics`] changed (its
-/// values untouched), so what follows it by change detection reads [`effective`] again.
+/// values untouched), so what follows it by change detection reads [`effective`] again; and have the sky
+/// set a room's fog and clear colour again (lights.rs `indoor_air`).
 fn follow(
     graphics: Option<ResMut<Graphics>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    sky: Option<ResMut<crate::sky::SkyState>>,
     lamps: Option<Res<crate::light_shadows::LightShadows>>,
     msaa: Option<Res<crate::graphics::MsaaSetting>>,
     mut was: Local<Option<bool>>,
@@ -269,6 +270,9 @@ fn follow(
     let on = super::on();
     if turned(*was, on) {
         graphics.set_changed();
+        if let Some(mut sky) = sky {
+            sky.refresh();
+        }
     } else if on && was.is_none() {
         let mut off = taken_away(&graphics);
         let others = [
