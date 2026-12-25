@@ -61,10 +61,8 @@ const OVER: f32 = 48.0;
 const TALL: f32 = 100.0;
 /// No lamp has more triangles; a point's cost goes with them.
 const TRIANGLES: usize = 5000;
-/// Half units looked down for a shade's rim, and how far down a bulb hangs there: at 1 its middle is at
-/// the rim, at 0 all of it is above.
+/// Half units looked down for a shade's rim.
 const RIM: usize = 24;
-const PEEKS: f32 = 0.8;
 /// Points looked at, and places kept of each kind.
 const POINTS: usize = 1200;
 const KEPT: usize = 8;
@@ -205,17 +203,17 @@ fn settled(from: (f32, f32, Vec3A, Vec3A), shape: &[Triangle]) -> (f32, f32, Vec
     best
 }
 
-/// The point moved out along `out` until a bulb of `radius` there looks out under the rim, where the
-/// sides end: from the side a lamp is seen to be on by that alone. Never inward.
-fn at_rim(at: Vec3A, out: Vec3A, radius: f32, shape: &[Triangle]) -> Vec3A {
+/// The point moved out along `out` to the rim, where the last of the sides end: half of a bulb there looks
+/// out, and by that alone a lamp is seen from the side to be on. A stand in the middle is no side.
+fn at_rim(at: Vec3A, out: Vec3A, shape: &[Triangle]) -> Vec3A {
     let (u, v) = out.any_orthonormal_pair();
     let around = Around::new(at, shape);
     let sides = |far: f32| {
         let ways = (0..12).map(|i| (i as f32 / 12.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| u * c + v * s);
-        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 11
+        ways.filter(|w| around.way(at + out * far, *w).is_some_and(|d| d < REACH - far)).count() >= 4
     };
     let rim = (1..=RIM).map(|i| 0.5 * i as f32).take_while(|far| sides(*far)).last().unwrap_or(0.0);
-    at + out * (rim - (1.0 - PEEKS) * radius).max(0.0)
+    at + out * rim
 }
 
 /// Whether the shape hangs over the point, close and wide enough for a lens, with nothing under it.
@@ -302,8 +300,7 @@ fn find(shape: &[Triangle]) -> Vec<Spot> {
             continue;
         }
         let radius = (FILLS * room).clamp(BULB.0, BULB.1);
-        let at = at_rim(at, out, radius, shape);
-        found.push(Spot { at: at.into(), out: out.into(), radius, under: false });
+        found.push(Spot { at: at_rim(at, out, shape).into(), out: out.into(), radius, under: false });
     }
     let hollows = found.len();
     if foot.is_finite() {
@@ -351,7 +348,7 @@ mod tests {
         let s = found.first().expect("a hollow");
         let inside = Vec3A::from(s.at) - at;
         assert!(!s.under && s.out.z < -0.9, "{s:?}");
-        assert!(inside.x.abs() < 6.0 && inside.y.abs() < 6.0 && (0.0..14.0).contains(&inside.z), "{s:?}");
+        assert!(inside.x.abs() < 6.0 && inside.y.abs() < 6.0 && (-0.5..14.0).contains(&inside.z), "{s:?}");
         // Seen from the side it looks out under the rim.
         assert!(inside.z < 0.5 * s.radius, "{s:?}");
         assert!((BULB.0..=BULB.1).contains(&s.radius));

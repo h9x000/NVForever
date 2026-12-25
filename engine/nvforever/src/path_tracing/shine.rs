@@ -88,6 +88,9 @@ const SMALL: (f32, f32) = (18.0, 2.5);
 const FORGETS: f32 = 0.002;
 /// And how it goes with the light's radiance on the part's surface.
 const GAIN: f32 = 1.5;
+/// The brightness and colour of a lit bulb set into a lamp that no light belongs to: it was put there as
+/// one that is on [observed: 0010A400 over the saloon's bar].
+const ALONE: (f32, [f32; 3]) = (8.0, [1.0, 0.93, 0.8]);
 /// How far a part's colour goes from the light's to white.
 const WHITE: f32 = 0.35;
 
@@ -268,6 +271,8 @@ pub(super) struct Shines {
     glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
     spots: HashMap<Entity, (u32, Arc<[Spot]>)>,
+    /// The lamps with a lit bulb in them.
+    lit: Vec<(Entity, usize, Spot, u32)>,
     /// The lamp each light shines from, and the frames until it is asked again.
     lamps: HashMap<Entity, Pair>,
     wait: u32,
@@ -388,6 +393,7 @@ impl Shines {
                 parts.push(Part { middle: spot.at, wide: Vec3::ZERO, reference: *reference, spot: Some((*shape, i, spot)), glass });
             }
         }
+        self.lit = parts.iter().filter_map(|p| p.spot.zip(p.glass).map(|((shape, number, spot), glass)| (shape, number, spot, glass))).collect();
         // A bulb in a shade is a light's through its lamp.
         let taken: Vec<u32> = parts.iter().filter_map(|p| p.glass).collect();
         parts.retain(|p| p.spot.is_some() || !taken.contains(&p.reference));
@@ -546,6 +552,18 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             if let Some(place) = moved(at.translation(), middle, size[0].min(RADII.1)) {
                 shines.places.insert(lamp, (place, size[1].clamp(RADII.0, RADII.1)));
             }
+        }
+    }
+
+    // The bulbs set in as lit that no light has taken.
+    for (shape, number, spot, glass) in &shines.lit {
+        if shines.lamps.values().any(|p| p.glass == Some(*glass)) {
+            continue;
+        }
+        let word = word(Rule::Lit, ALONE.1, ALONE.0 * shine);
+        shines.wanted.insert((*shape, *number), (*spot, word));
+        for &(glass, _) in shines.of.get(glass).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
+            now.insert(glass, (ALONE.0 * shine, word));
         }
     }
 
