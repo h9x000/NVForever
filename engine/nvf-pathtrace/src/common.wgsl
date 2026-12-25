@@ -87,12 +87,17 @@ fn pt_kind(s1: vec4<f32>) -> u32 {
 }
 
 fn pt_unsqueezed(depth: f32, kind: u32) -> f32 {
-    return select(depth, 1.0 - (1.0 - depth) / PT_FIRST_PERSON_DEPTH_SHARE, kind == PT_KIND_FIRST_PERSON);
+    let squeezed = kind == PT_KIND_FIRST_PERSON && depth > 1.0 - PT_FIRST_PERSON_DEPTH_SHARE;
+    return select(depth, 1.0 - (1.0 - depth) / PT_FIRST_PERSON_DEPTH_SHARE, squeezed);
 }
 
 fn pt_ndc(at: vec2<f32>) -> vec2<f32> {
     let uv = at / vec2<f32>(pt_frame.size);
     return vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+// The depth prepass holds the first person's depth as it is (nif_material.rs `first_person_depth` leaves a
+// view alone whose key names no projection, and a camera's prepass key names none), the main pass's is
+// squeezed: told apart by the share itself, as first_person_depth.wesl `unsqueeze` does. Taken for squeezed,
+// a depth that is not lies behind the eye.
 }
 
 // The point of a depth at a place of the picture in pixels.

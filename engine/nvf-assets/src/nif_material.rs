@@ -2297,6 +2297,11 @@ mod tests {
     }
 
     /// [design] The ordinary interface (with #2551's `terrain` row and #2462's window
+        // As does a camera's prepass, whose key names no projection (vendored bevy_pbr prepass/mod.rs
+        // `prepass_view_key`): its readers find the arms' own depth, which the path tracer counts on
+        // (nvf-pathtrace common.wgsl `pt_unsqueezed` takes both).
+        first_person_depth(&mut shadow, MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS);
+        assert!(shadow.fragment.is_none());
     /// environment map: the `env` row after it, then #2841's `env_how` row, the cube, its
     /// sampler and the mask at 54-56): 50..57, table 100, data 101, and eleven 16-byte rows
     /// (176 bytes). No

@@ -15,8 +15,8 @@
 //                     light (leaves, grass), a kind / 3 (PT_KIND_*)
 //   nvf_surface_2     Rgba8UnormSrgb: rgb base colour (linear once read), a metallic
 //   nvf_surface_3     Rg16Float: the geometric normal, octahedral in [0, 1], toward the eye
-//   depth             Depth32Float, reversed, infinite: 0 nothing. First person is squeezed into the
-//                     nearest 1/64 (first_person_depth.wesl); rebuild with the JITTERED matrix.
+//   depth             Depth32Float, reversed, infinite: 0 nothing. First person may be squeezed into
+//                     the nearest 1/64 (common.wgsl `pt_unsqueezed`); rebuild with the JITTERED matrix.
 //   motion            Rg16Float: previous uv = uv - motion, unjittered, uv of the drawn rectangle.
 const PT_KIND_NONE: u32 = 0u;        // sky, unlit: nothing to light
 const PT_KIND_FOLIAGE: u32 = 1u;
