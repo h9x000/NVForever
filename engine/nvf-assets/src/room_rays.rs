@@ -570,6 +570,14 @@ pub(crate) fn painted_light(props: &Props, data: &Struct, animated: bool, round:
     if texture.is_none() { panel() } else { None }
 }
 
+/// Whether painted light in a model where a texture moves over some shape (`burns`) is a flame's or a
+/// flash's own, which goes with what burns there: a flare, a rocket, a muzzle flash outside its folder. A
+/// lamp's follows an outside light, or nothing in its model moves so [observed: every model of the game's
+/// archives; the five it tells are three flares and flares' shots and two flame throwers' flashes].
+pub(crate) fn burns_there(kind: PaintedLight, outside: bool, burns: bool) -> bool {
+    burns && !outside && kind != PaintedLight::Beam
+}
+
 /// The longer side of the shape's box where all of it lies in one plane.
 fn flat_card(verts: &[Vec3], tris: &[[u32; 3]]) -> Option<f32> {
     let corners = |t: &[u32; 3]| Some([*verts.get(t[0] as usize)?, *verts.get(t[1] as usize)?, *verts.get(t[2] as usize)?]);
@@ -919,6 +927,14 @@ mod tests {
             assert_eq!(kind(&Props::added_card("streaks", false, true), &d), Some(Glow), "{sweep}: no fade");
             assert_eq!(kind(&Props::added_card("streaks", false, false), &d), None);
         }
+    }
+
+    #[test]
+    fn a_flares_glow_goes_with_its_flame() {
+        use PaintedLight::{Beam, Glow, Halo};
+        assert!(burns_there(Halo, false, true) && burns_there(Glow, false, true));
+        assert!(!burns_there(Halo, false, false), "a lamp's");
+        assert!(!burns_there(Halo, true, true) && !burns_there(Beam, false, true), "an outside light's, a lamp's beam");
     }
 
     #[test]

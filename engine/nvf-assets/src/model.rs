@@ -2468,6 +2468,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .flat_map(|c| c.visibility.iter().map(|(n, ..)| n.clone()).chain(c.free_visibility.iter().map(|(n, ..)| n.clone())))
         .collect();
     let may_be_painted = !first_person && crate::room_rays::may_be_painted(path);
+    let burns = file.blocks.iter().any(|b| b.type_name == "NiTextureTransformController");
     // Nodes a clip of the rig moves, shows or hides.
     let moved_nodes: HashSet<String> = idle
         .iter()
@@ -2673,7 +2674,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             if let Some(kind) = crate::room_rays::painted_light(&props, data, clip_moves, |t| crate::room_rays::round_shine(&game, t)) {
                 // What turns or comes and goes with a node is an alarm's, a spark's; a beam that turns is a lamp's.
                 let turns = std::iter::once(&shape_name).chain(&ancestors).any(|n| moved_nodes.contains(n));
-                if kind == crate::room_rays::PaintedLight::Beam || !turns {
+                let flame = crate::room_rays::burns_there(kind, props.external_emittance(), burns);
+                if !flame && (kind == crate::room_rays::PaintedLight::Beam || !turns) {
                     let painted = crate::room_rays::Painted { kind, full: material.base.base_color.to_linear() };
                     material.base.base_color = painted.color(LinearRgba::WHITE);
                     material.extension.painted = Some(painted);
