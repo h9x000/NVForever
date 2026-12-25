@@ -581,6 +581,12 @@ impl Shell<'_> {
         out
     }
 
+    /// Rows that never scroll: a few at the top, to be seen whatever the body below them has.
+    pub fn fixed_rows<R>(&mut self, add: impl FnOnce(&mut Rows) -> R) -> R {
+        let (density, surface, width, rgb) = (self.density, self.surface, self.width, self.rgb);
+        add(&mut Rows::new(self.ui, self.nav, density, surface, width, rgb))
+    }
+
     /// A notice line (saved, refused, unsaved changes) in the small print, wrapped.
     pub fn status(&mut self, line: &str, tone: Tone) {
         let em = if self.surface == Surface::Framed { FRAMED_SMALL_EM } else { SMALL_EM };

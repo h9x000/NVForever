@@ -4325,6 +4325,16 @@ fn overlay_build_line(shown: bool) -> &'static str {
     }
 }
 
+/// The next screenshot's file: the first free number in the home's screenshots folder, through the
+/// write guard.
+pub(crate) fn screenshot_file() -> Result<std::path::PathBuf, String> {
+    let dir = fnv_install::EngineHome::user().map_or_else(|| std::path::PathBuf::from("."), |h| h.screenshots());
+    let path = fnv_install::first_unused(&dir, "nvforever-", "png");
+    fnv_install::guard_write(&path, None).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(path)
+}
+
 fn keys(
     input: nvf_play::pad::ActionButtons<KeyCode>,
     play_state: Option<Res<State<nvf_play::PlayState>>>,
@@ -4368,14 +4378,9 @@ fn keys(
         None => input.just_pressed(KeyCode::F12),
     };
     if shot {
-        let dir = fnv_install::EngineHome::user().map_or_else(|| std::path::PathBuf::from("."), |h| h.screenshots());
-        let path = fnv_install::first_unused(&dir, "nvforever-", "png");
-        let ready = fnv_install::guard_write(&path, None)
-            .map_err(|e| e.to_string())
-            .and_then(|()| std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())));
         let shift = input.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        match ready {
-            Ok(()) => {
+        match screenshot_file() {
+            Ok(path) => {
                 info!("screenshot: {}", path.display());
                 match hidden.as_mut().filter(|_| shift && tweaks.as_ref().is_some_and(|t| t.shift_screenshot_hides)) {
                     Some(h) => {

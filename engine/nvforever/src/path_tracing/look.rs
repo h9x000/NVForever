@@ -10,7 +10,15 @@ use crate::tone_presets::{AtmosphereOverride, AtmospherePreset, BloomPreset, Exp
 /// The developer aid: a preset file (docs/design/tonemapping-presets.md) in the look's place.
 const LOOK_AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LOOK";
 
-pub(crate) fn look() -> TonePreset {
+/// The picture's look of the look that acts (looks.rs).
+pub(super) fn look() -> TonePreset {
+    let mut look = neutral();
+    super::looks::paint(&mut look);
+    look
+}
+
+/// The design's own.
+pub(crate) fn neutral() -> TonePreset {
     let Some(path) = crate::dev_aids::var(LOOK_AID) else { return own() };
     match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| TonePreset::from_toml(&text, "look")) {
         Ok(look) => look,

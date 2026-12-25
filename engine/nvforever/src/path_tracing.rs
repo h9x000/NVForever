@@ -34,6 +34,7 @@ pub(crate) mod frame;
 mod lamp_source;
 pub(crate) mod lights;
 pub(crate) mod look;
+mod looks;
 pub(crate) mod materials;
 pub(crate) mod mirror;
 pub(crate) mod rr;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::path_tracing::looks::LOOKS;
 use crate::path_tracing::settings::version;
 use crate::path_tracing::test_as;
 use nvf_play::tool_kit::headless::Headless;
@@ -12,6 +13,7 @@ fn alone<R>(f: impl FnOnce() -> R) -> R {
     for (name, _) in pairs(&given_line()) {
         give(&name, None);
     }
+    looks::act(0, &[]);
     out
 }
 
@@ -35,7 +37,9 @@ fn every_row_starts_at_its_own_number_and_can_show_it() {
     }
     assert_eq!(VIEWS.len(), nvf_pathtrace::trace::VIEWS.len() + 1);
     assert_eq!(BOUNCES.len(), frame::REFERENCE_BOUNCES as usize + 1);
-    assert_eq!(rows(3).len(), KEYS.len());
+    // The look's and the game's grade.
+    assert_eq!(rows(3).len(), KEYS.len() + 1);
+    assert!(rows(SCENE).is_empty());
 }
 
 /// A window on a headless egui: what a click asks is done, as between two frames.
@@ -144,6 +148,110 @@ fn the_aid_reads_its_asks() {
     let asks = asked_later("8:open,9:tab=2,10:lamp=0.5,11:look-exposure=-1,12:off,x:on,13:nothing");
     let want = [(8.0, Ask::Open), (9.0, Ask::Tab(2)), (10.0, Ask::Give("lamp".into(), Some(0.5))), (11.0, Ask::Give("look-exposure".into(), Some(-1.0))), (12.0, Ask::Switch(false))];
     assert_eq!(asks, want);
+    let asks = asked_later("1:look=witcher,2:look=none,3:against=off,4:against=my-2,5:compare=1,6:keep=3,6:keep=4,7:hour=18.5,8:hour=game,9:weather=W,10:weather=game,11:picture");
+    let want = [Ask::Look(Chosen::Look(3)), Ask::Against(None), Ask::Against(Some(Chosen::Mine(1))), Ask::Hold(true), Ask::Keep(2), Ask::Hour(Some(18.5)), Ask::Hour(None), Ask::Weather(Some("W".into())), Ask::Weather(None), Ask::Picture];
+    assert_eq!(asks.into_iter().map(|(_, ask)| ask).collect::<Vec<_>>(), want);
+}
+
+/// A window without a screen, and what it is asked.
+fn asked(w: &mut Window, asks: impl IntoIterator<Item = Ask>) {
+    let (mut live, mut panel) = (LiveTool::default(), ToolPanel::default());
+    for ask in asks {
+        w.answer(ask, &mut live, &mut panel);
+    }
+}
+
+const CYBERPUNK: Chosen = Chosen::Look(2);
+
+#[test]
+fn neutral_changes_no_number() {
+    alone(|| {
+        let designed: Vec<_> = (0..TABS.len()).flat_map(designed).map(|r| (r.name, r.own)).collect();
+        let picture = look::given();
+        let mut w = Window::default();
+        asked(&mut w, [Ask::Look(CYBERPUNK)]);
+        assert_ne!(look::given(), picture);
+        assert_ne!(all().map(|r| (r.name, r.own)).collect::<Vec<_>>(), designed);
+        asked(&mut w, [Ask::Look(Chosen::default())]);
+        assert_eq!((look::given(), look::look()), (picture.clone(), picture));
+        assert_eq!(all().map(|r| (r.name, r.own)).collect::<Vec<_>>(), designed);
+        assert!(merged().is_empty() && given_line().is_empty());
+    });
+}
+
+#[test]
+fn ones_own_numbers_lie_over_a_look_and_reset_leaves_it() {
+    alone(|| {
+        let mut w = Window::default();
+        let own = LOOKS[2].numbers.iter().find(|(n, _)| *n == "lamp").expect("its lamps").1;
+        asked(&mut w, [Ask::Look(CYBERPUNK), Ask::Give("lamp".into(), Some(3.0))]);
+        assert_eq!((tuned("lamp", 2.0), rows(0)[0].own), (3.0, own), "the row goes back to the look's");
+        asked(&mut w, [Ask::Aside(true)]);
+        assert_eq!(tuned("lamp", 2.0), own);
+        asked(&mut w, [Ask::Look(Chosen::Look(3))]);
+        assert_eq!((tuned("lamp", 2.0), w.aside.is_some()), (2.0, true), "aside stays aside");
+        asked(&mut w, [Ask::Aside(false), Ask::Look(CYBERPUNK), Ask::Reset]);
+        assert_eq!((tuned("lamp", 2.0), given_line().as_str(), w.kept.chosen), (own, "", CYBERPUNK));
+    });
+}
+
+#[test]
+fn the_held_key_shows_the_other_look_and_goes_back() {
+    alone(|| {
+        let mut w = Window::default();
+        asked(&mut w, [Ask::Look(CYBERPUNK), Ask::Give("lamp".into(), Some(3.0)), Ask::Against(Some(Chosen::Look(0)))]);
+        let before = (merged(), look::given(), w.kept.chosen);
+        asked(&mut w, [Ask::Hold(true), Ask::Hold(true)]);
+        assert!(merged().is_empty() && w.kept.chosen == Chosen::default(), "the plain look, without one's own numbers");
+        asked(&mut w, [Ask::Hold(false), Ask::Hold(false)]);
+        assert_eq!((merged(), look::given(), w.kept.chosen), before);
+        // A change meanwhile is for what was seen before.
+        asked(&mut w, [Ask::Hold(true), Ask::Give("sky".into(), Some(1.0))]);
+        assert!(w.held.is_none());
+        assert_eq!((tuned("lamp", 2.0), tuned("sky", lights::SKY_GAIN), w.kept.chosen), (3.0, 1.0, CYBERPUNK));
+        // Path tracing off: the numbers stay.
+        asked(&mut w, [Ask::Against(None), Ask::Hold(true)]);
+        assert_eq!((given_line().as_str(), w.kept.chosen), ("lamp=3,sky=1", CYBERPUNK));
+        asked(&mut w, [Ask::Hold(false)]);
+        assert_eq!(w.next(), Chosen::Look(3));
+    });
+}
+
+#[test]
+fn ones_own_look_is_the_look_with_the_numbers() {
+    alone(|| {
+        let mut w = Window::default();
+        asked(&mut w, [Ask::Look(CYBERPUNK), Ask::Give("lamp".into(), Some(3.0)), Ask::Give("look-contrast".into(), Some(0.9))]);
+        let (seen, picture) = (tuned("glow", 1.0), look::given());
+        w.kept.mine[0] = Some(Mine { look: looks::acting(), numbers: merged() });
+        w.clear();
+        w.choose(Chosen::Mine(0));
+        assert_eq!((given_line().as_str(), tuned("lamp", 2.0), tuned("glow", 1.0), look::given()), ("", 3.0, seen, picture));
+        // Over it, and back to it.
+        asked(&mut w, [Ask::Give("lamp".into(), Some(1.0)), Ask::Reset]);
+        assert_eq!(tuned("lamp", 2.0), 3.0);
+        // From the file at the next start.
+        let kept = Kept::read(&w.kept.text());
+        looks::act(0, &[]);
+        kept.act();
+        assert_eq!((kept.chosen, tuned("lamp", 2.0), tuned("glow", 1.0)), (Chosen::Mine(0), 3.0, seen));
+    });
+}
+
+#[test]
+fn the_switcher_is_on_every_tab() {
+    alone(|| {
+        test_as(false, || {
+            for tab in 0..TABS.len() {
+                let mut bench = Bench::new(tab);
+                assert!(bench.rows().iter().any(|r| r.label == "Look" && r.kind == RowKind::Choice), "{tab}");
+                // Its `>`: the next one.
+                bench.click("Look", 2);
+                assert_eq!(bench.1.kept.chosen, Chosen::Look(1), "{tab}");
+                looks::act(0, &[]);
+            }
+        });
+    });
 }
 
 #[test]

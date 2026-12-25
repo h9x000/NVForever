@@ -2503,10 +2503,10 @@ impl SkyState {
         out
     }
 
-    /// Whether the image space grades the picture: the Colour grade row, never while path tracing
-    /// acts, whose light has its own colours (path_tracing/look.rs).
+    /// Whether the image space grades the picture: the Colour grade row; while path tracing acts,
+    /// whose light has its own colours, only in a look that asks for it (path_tracing/looks.rs).
     pub fn graded(&self) -> bool {
-        crate::path_tracing::settings::raster(self.grade)
+        self.grade && crate::path_tracing::settings::game_grade()
     }
 
     /// The image-space grade now: the base image space with the weather's adapters for

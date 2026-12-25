@@ -48,14 +48,54 @@ fn given<R>(f: impl FnOnce(&[(String, f32)]) -> R) -> R {
     f(given.get_or_insert_with(|| crate::dev_aids::var(TUNE_AID).map_or_else(Vec::new, |text| pairs(&text))))
 }
 
-/// The number `name`, `own` unless another was given. Ask it each time: it changes while the game runs.
+/// The number `name`: the one given, else the chosen look's, else `own`. Ask it each time: it changes
+/// while the game runs.
 pub(crate) fn tuned(name: &str, own: f32) -> f32 {
-    given(|g| g.iter().find(|(n, _)| n == name).map_or(own, |(_, v)| *v))
+    given(|g| number(g, name)).unwrap_or_else(|| laid(name, own))
+}
+
+fn number(list: &[(String, f32)], name: &str) -> Option<f32> {
+    list.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+}
+
+/// The chosen look's numbers (looks.rs), under the given ones.
+static LAID: RwLock<Vec<(String, f32)>> = RwLock::new(Vec::new());
+
+/// The chosen look's number `name`, else `own`.
+pub(super) fn laid(name: &str, own: f32) -> f32 {
+    number(&LAID.read().unwrap_or_else(PoisonError::into_inner), name).unwrap_or(own)
+}
+
+/// Put another look's numbers under the given ones.
+pub(super) fn lay(numbers: Vec<(String, f32)>) {
+    *LAID.write().unwrap_or_else(PoisonError::into_inner) = numbers;
+    VERSION.fetch_add(1, Ordering::Relaxed);
+    super::steps::tell();
+}
+
+/// The chosen look's numbers with the given ones over them, as [`pairs`].
+pub(super) fn merged() -> Vec<(String, f32)> {
+    let mut all = LAID.read().unwrap_or_else(PoisonError::into_inner).clone();
+    given(|g| {
+        all.retain(|(name, _)| number(g, name).is_none());
+        all.extend_from_slice(g);
+    });
+    all
+}
+
+/// Whether the game's Colour grade may work on the picture: not while path tracing acts, but for a look
+/// that asks for it.
+pub(crate) fn game_grade() -> bool {
+    !super::on() || tuned("grade", 0.0) > 0.0
 }
 
 /// All numbers given, as [`TUNE_AID`] takes them.
 pub(super) fn given_line() -> String {
-    given(|g| g.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(","))
+    given(line_of)
+}
+
+pub(super) fn line_of(numbers: &[(String, f32)]) -> String {
+    numbers.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(",")
 }
 
 /// Goes up with each [`give`]: a mean over frames begins anew.
