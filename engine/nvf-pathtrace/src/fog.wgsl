@@ -223,12 +223,25 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         let z = 1.0 - 2.0 * u.x;
         let r = sqrt(max(1.0 - z * z, 0.0));
         let dir = vec3(r * cos(2.0 * PT_PI * u.y), z, r * sin(2.0 * PT_PI * u.y));
-        let hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
         var found = vec3(0.0);
-        if hit.t < 0.0 {
+        // By day the sky outshines what glows and is not listed [design]: whether the ray gets there is all to
+        // ask, and what it meets on the way is not shaded.
+        let day = (pt_info.flags & PT_INFO_SKY) != 0u && pt_luminance(pt_info.sun_light) > PT_FOG_DAY;
+        var hit: PtHit;
+        var through = vec3(0.0);
+        var open = false;
+        if day {
+            through = pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            open = any(through > vec3(0.0));
+        } else {
+            hit = pt_closest(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
+            through = hit.through;
+            open = hit.t < 0.0;
+        }
+        if open {
             let sky = pt_miss(dir);
             found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY);
-        } else {
+        } else if !day {
             let s = pt_surface(hit, dir, 0.25 * hit.t);
             // What is listed is asked directly, above.
             if !s.has_lamp && pt_glow_density(hit.instance, hit.primitive) <= 0.0 {
@@ -238,7 +251,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        out.light += min(found * hit.through, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
+        out.light += min(found * through, vec3(PT_FOG_MOST)) * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * PT_FOG_ROOM_EVERY * pt_fog.room);
     }
     return out;
 }
@@ -248,6 +261,9 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
 const PT_FOG_NEW_POINTS: u32 = 4u;
 // Each cell asks for the room's light every so many frames, its neighbours in other ones.
 const PT_FOG_ROOM_EVERY: f32 = 2.0;
+// The sun's light from which on it is day enough for that ray to ask for the sky alone: the moon gives 0.8,
+// a low sun 14 [observed].
+const PT_FOG_DAY: f32 = 2.0;
 
 // The frame's place in a cell: R2 (M. Roberts, 2018) [documented] over 16 frames, a shift of its own for
 // each column, the same along it.
