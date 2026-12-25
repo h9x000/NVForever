@@ -2699,6 +2699,8 @@ pub struct TexelStats {
     pub alpha: crate::surface_class::Mask,
     /// Of the red channel as stored (an environment mask's).
     pub red: crate::surface_class::Mask,
+    /// It shows a lamp's lens: a bright pale patch ([`has_lens`]).
+    pub lens: bool,
 }
 
 /// The longest side of the level [`texel_stats`] reads: small enough to be quick, large enough that
@@ -2742,9 +2744,11 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
     // By alpha, and as if there were none (a colour picture whose alpha is empty has another use for it).
     let mut shown = [[0.0f64; 6]; 2];
     let mut sums = [[0.0f64; 2]; 2];
+    let mut pale = Vec::with_capacity(texels.len());
     for t in texels {
         let [r, g, b] = [t[0], t[1], t[2]].map(|v| linear[v as usize]);
         let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        pale.push(l > 0.4 && r.min(g).min(b) > 0.42 * r.max(g).max(b));
         if l > 0.0015 {
             for (sum, weight) in shown.iter_mut().zip([f64::from(t[3]) / 255.0, 1.0]) {
                 for (sum, v) in sum.iter_mut().zip([1.0, r, g, b, l, l * l]) {
@@ -2766,7 +2770,23 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
     let count = count.max(1e-9);
     let l = l / count;
     let colour = Vec3::new((r / count) as f32, (g / count) as f32, (b / count) as f32);
-    Some(TexelStats { luminance: l as f32, colour, spread: (squares / count - l * l).max(0.0).sqrt() as f32, alpha, red })
+    Some(TexelStats { luminance: l as f32, colour, spread: (squares / count - l * l).max(0.0).sqrt() as f32, alpha, red, lens: has_lens(&pale, w as usize) })
+}
+
+/// Whether the `pale` texels of a picture `w` wide lie together as a lamp's lens does, and not as the
+/// scratches of its metal: blocks of 8 that are nearly all pale take a twentieth of it, and under half (a
+/// white wall is no lens) [design: of the lamps' pictures the lenses take 7 to 23 %, the bare metal at
+/// most 3, a tiled wall 4].
+fn has_lens(pale: &[bool], w: usize) -> bool {
+    const SIDE: usize = 8;
+    let (across, down) = (w / SIDE, pale.len() / w.max(1) / SIDE);
+    let full = (0..across * down)
+        .filter(|i| {
+            let corner = (i / across * w + i % across) * SIDE;
+            (0..SIDE * SIDE).filter(|t| pale[corner + t / SIDE * w + t % SIDE]).count() * 10 > SIDE * SIDE * 7
+        })
+        .count();
+    full * 20 >= (across * down).max(1) && full * 2 < across * down
 }
 
 /// `compute`'s answer for `key`, worked out the first time only. The map is not held while
@@ -2783,6 +2803,18 @@ fn remembered<T: Copy>(known: &Mutex<HashMap<String, T>>, key: String, compute: 
 #[cfg(test)]
 mod tests {
     use super::first_person_texture;
+
+    #[test]
+    fn a_lens_is_a_patch_and_scratches_and_a_white_wall_are_none() {
+        let picture = |f: fn(usize, usize) -> bool| (0..128 * 64).map(|i| f(i % 128, i / 128)).collect::<Vec<_>>();
+        assert!(super::has_lens(&picture(|x, y| (80..112).contains(&x) && y < 32), 128));
+        // As many pale texels, but strewn.
+        assert!(!super::has_lens(&picture(|x, y| (x * 7 + y * 3) % 8 == 0), 128));
+        assert!(!super::has_lens(&picture(|_, _| true), 128));
+        assert!(!super::has_lens(&picture(|_, _| false), 128));
+        assert!(!super::has_lens(&[true; 16], 4), "too small to tell");
+    }
+
     use super::{alpha_shares, dds_image, remembered, AlphaShares, TextureFormat};
     use std::collections::HashMap;
     use std::sync::Mutex;

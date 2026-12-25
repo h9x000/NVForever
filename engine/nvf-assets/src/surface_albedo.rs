@@ -215,7 +215,7 @@ mod tests {
 
     /// A picture of the brightness `mean`, grey but for `tint`, its luminance spread by `spread`.
     fn picture(mean: f32, tint: Vec3, spread: f32) -> TexelStats {
-        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default() }
+        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default(), lens: false }
     }
 
     fn mean_after(path: &str, class: Class, mean: f32) -> f32 {

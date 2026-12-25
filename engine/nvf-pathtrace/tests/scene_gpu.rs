@@ -112,7 +112,7 @@ fn rays_meet_what_the_picture_draws() {
 
     let mesh = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 1, first_index: 3, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: NONE, tangent_at: NONE, color_at: NONE, deformed_slab: NONE, deformed_first: 0 };
     let geometries = make(storage, &[mesh.words(), Geometry { deformed_slab: 1, deformed_first: DEFORMED_WORDS, ..mesh }.words()].concat());
-    let row = |geometry, flags| Instance { geometry, material: 0, flags, tag: 0 }.words();
+    let row = |geometry, flags| Instance { geometry, material: 0, flags, shine: 0 }.words();
     let instances = make(storage, &[row(0, layout::FLAG_CULL_BACK), row(0, 0), row(0, layout::FLAG_CULL_BACK), row(0, layout::FLAG_ALPHA_TEST), row(1, 0), row(0, layout::FLAG_ALPHA_TEST | layout::FLAG_GLASS)].concat());
 
     // Down (-z) and up (+z) through each, beside its diagonal; the cut-out's two halves.

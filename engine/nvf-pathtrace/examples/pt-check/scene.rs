@@ -141,7 +141,7 @@ impl Scene {
             geometries.extend(
                 Geometry { vertex_slab: 0, index_slab: 0, first_vertex, first_index, stride: 6, normal_at: 3, uv0_at: layout::NONE, uv1_at: layout::NONE, tangent_at: layout::NONE, color_at: layout::NONE, deformed_slab: layout::NONE, deformed_first: 0 }.words(),
             );
-            instances.extend(Instance { geometry: i as u32, material: i as u32, flags: o.material.flags, tag: 0 }.words());
+            instances.extend(Instance { geometry: i as u32, material: i as u32, flags: o.material.flags, shine: 0 }.words());
             materials.extend(o.material.words());
         }
         let input = wgpu::BufferUsages::BLAS_INPUT;

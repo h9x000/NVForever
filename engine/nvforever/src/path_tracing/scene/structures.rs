@@ -947,13 +947,13 @@ impl Scene {
             // `glow-list=0` leaves them to the paths' own rays, to compare.
             let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS && crate::path_tracing::settings::tuned("glow-list", 1.0) > 0.0;
             let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
-            let emitter = made.filter(|m| shape.is_some() && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            let emitter = made.filter(|m| shape.is_some_and(|s| s.shine == 0) && glows(flags) && m.moved.is_none() && m.standing().is_some());
             self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             // Glass whose row is not there yet would stop the light like a wall.
             let known = shape.filter(|s| s.mask != MASK_GLASS || flags & FLAG_GLASS != 0);
             let instance = made.and_then(|m| Some((m.geometry, m.standing()?))).zip(known).map(|((geometry, blas), shape)| {
                 let material = held.material.and_then(|id| self.materials.get(&id)).map_or((0, 0), |h| (h.row, h.flags));
-                self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1 | if shape.pane { FLAG_PANE } else { 0 }, tag: shape.entity.index_u32() }.words());
+                self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1 | if shape.pane { FLAG_PANE } else { 0 }, shine: shape.shine }.words());
                 wgpu::TlasInstance::new(blas, rows_of(&place), slot, shape.mask)
             });
             if let Some(at) = self.tlas.get_mut_single(slot as usize) {

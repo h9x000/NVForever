@@ -1247,6 +1247,7 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
         mask: mask.unwrap_or(Mask::default()),
         class: Class::Plain,
         luminance: 1.0,
+        lens: false,
         // No normal map, or a flat one: the colour stands in for it.
         flat: (material.base.depth_map.is_none() && !props.decal && !matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Premultiplied))
             .then(|| props.textures.get(1).filter(|_| material.base.normal_map_texture.is_some()).and_then(|path| textures.texel_stats(path)).map_or(1.0, |s| flatness(s.red.spread))),
@@ -4678,7 +4679,7 @@ mod bc5_material_tests {
             let props = Props { textures: vec![format!(r"textures\clutter\{name}.dds"), "n.dds".into()], specular: true, ..Default::default() };
             let mask = masked.then(|| Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(7), std::marker::PhantomData));
             let material = nif_material(StandardMaterial { normal_map_texture: mask.clone(), specular_texture: mask, ..default() });
-            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, colour: Vec3::splat(0.1), spread: 0.02, alpha, red: Mask::default() }));
+            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, colour: Vec3::splat(0.1), spread: 0.02, alpha, red: Mask::default(), lens: false }));
             surface_shape(&props, &material, None, &texels).expect("lit")
         };
         for (name, class) in [("metalbox", Class::Metal), ("bathroomtile", Class::Tile), ("curtain01", Class::Cloth), ("thing07", Class::Plain)] {

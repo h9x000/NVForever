@@ -56,7 +56,7 @@ fn view(@builtin(global_invocation_id) id: vec3<u32>) {
             colour = normalize(world) * 0.5 + 0.5;
         } else {
             // A little of the distance, so that shapes read as shapes.
-            colour = pt_colour(pt_instances[hit.instance].tag + 1u) * (0.4 + 0.6 * exp(-hit.t / 2000.0));
+            colour = pt_colour(hit.instance + 1u) * (0.4 + 0.6 * exp(-hit.t / 2000.0));
         }
     }
     textureStore(pt_picture, id.xy, vec4<f32>(colour, 1.0));

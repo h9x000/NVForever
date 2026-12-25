@@ -190,6 +190,8 @@ pub struct Shape {
     pub class: Class,
     /// The colour picture's mean linear luminance (1: not known).
     pub luminance: f32,
+    /// The colour picture shows a lamp's lens (`crate::texture::TexelStats::lens`).
+    pub lens: bool,
     /// It has a glow map: its colours belong with its light.
     pub glows: bool,
     /// How flat its normal map is, 1 for none; `None` where no relief may be added: it has heights of
@@ -258,6 +260,7 @@ impl Shape {
         self.class = classify(path, self.role, self.family);
         self.picture = crate::surface_albedo::is_picture(path);
         self.luminance = stats.filter(|_| self.class.measured()).map_or(1.0, |s| s.luminance);
+        self.lens = stats.is_some_and(|s| s.lens);
         self.albedo = stats.filter(|_| !self.glows).map_or(bevy::math::Vec4::ZERO, |s| crate::surface_albedo::correction(path, self.class, &s));
     }
 
@@ -534,7 +537,7 @@ mod tests {
     }
 
     fn shape(class: Class, mask: Mask) -> Shape {
-        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, glows: false, flat: None, picture: false, albedo: bevy::math::Vec4::ZERO }
+        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, lens: false, glows: false, flat: None, picture: false, albedo: bevy::math::Vec4::ZERO }
     }
 
     /// A picture of 256 by 256 that repeats, and its slopes by the shaders' rule.

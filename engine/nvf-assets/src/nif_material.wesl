@@ -106,6 +106,8 @@ import bevy_pbr::{
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // NVForever path tracing surfaces (nvf_assets surface_pt.wesl).
 @if(NVF_PT && !PREPASS_PIPELINE) import nvf_assets::surface_pt::{nvf_pt_albedo, nvf_pt_face, nvf_pt_glowing, nvf_pt_look, nvf_pt_metal_base, nvf_pt_surface};
+@if(NVF_PT || NVF_TRACED_MIRROR) import bevy_pbr::render::mesh_functions::get_tag;
+@if(NVF_PT || NVF_TRACED_MIRROR) import nvf_assets::surface_pt::nvf_lamp_shine;
 @if(NVF_PT && !PREPASS_PIPELINE && VERTEX_UVS_A) import nvf_assets::surface_pt::{nvf_pt_look_relief, nvf_pt_relief_level, nvf_pt_relief_normal, nvf_pt_relief_slope, nvf_pt_uv_directions};
 @if(NVF_PT && !PREPASS_PIPELINE && FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::KIND_FIRST_PERSON;
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
@@ -1813,6 +1815,10 @@ fn nif_fragment(
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR && !NVF_PT) out.color = vec4(out.color.rgb + hot_e, out.color.a);
         // NVForever path tracing surfaces: a lit shape's own light shines as an unlit one's does.
         @if(NVF_PT && !PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        @if(NVF_PT && !PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) {
+            let shone = nvf_lamp_shine(get_tag(in.instance_index), hot_e, pbr_input.material.base_color.rgb, dot(normalize(pbr_input.world_normal), pbr_input.V));
+            out.color = vec4(mix(out.color.rgb, shone.rgb, shone.a), out.color.a);
+        }
         // Environment map (nif_material.rs NifSurface::env, env_how; docs/spec-notes/nif.md
         // §6 "Window glass and environment maps", "Environment maps on other shapes"): the
         // cube read in the view direction reflected about the normal (`env_lookup`), × the scale × the
@@ -1929,6 +1935,11 @@ fn nif_fragment(
             var nvf_mirror_glow = pbr_input.material.emissive.rgb * mix(1.0, view.exposure, pbr_input.material.emissive.a);
             @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) nvf_mirror_glow += hot_e;
             out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)), nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED);
+            // A lamp's glass that is on hides most of what is behind it.
+            @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) {
+                let shone = nvf_lamp_shine(get_tag(in.instance_index), hot_e, pbr_input.material.base_color.rgb, abs(dot(normalize(pbr_input.world_normal), pbr_input.V)));
+                out.color = mix(out.color, vec4(shone.rgb, 1.0), 0.85 * shone.a);
+            }
         }
         // NVForever path tracing surfaces: all four targets, in place of the two writers above; the
         // arms and weapon too. The holes' edge band is a colour of its own in the picture (below),
@@ -1980,6 +1991,10 @@ fn nif_fragment(
             } else {
                 out.color = vec4(hot_light(vec3(0.0), unlit_e), out.color.a);
             }
+        }
+        @if(NVF_PT && !PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) {
+            let shone = nvf_lamp_shine(get_tag(in.instance_index), out.color.rgb, pbr_input.material.base_color.rgb, dot(nvf_pt_normal, pbr_input.V));
+            out.color = vec4(mix(out.color.rgb, shone.rgb, shone.a), out.color.a);
         }
     }
     @if(!PREPASS_PIPELINE) out.color = vec4(mix(out.color.rgb, surface.holes_edge.rgb, holes_band), out.color.a);
