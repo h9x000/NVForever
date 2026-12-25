@@ -309,6 +309,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
   3840x2160 [measured: the saloon, the store]; of the surfaces a path meets later only a third ask for it
   (`PT_WINDOWS_ASKED`), for the others too.
+- **Depth of field** (`imagespace_blur.wesl` `dof_takes`) [design]: what is sharp stays out of the blur beside it. The
+  game's blur averages a lit head into the wall behind it, a bright rim round the hair; here a pixel takes from another
+  only as much as that one is blurred itself, next to its own. A wall by itself is blurred as before.
 - **Painted shade** (`nvf-assets/src/painted_shade.rs`, `shade.rs`): the soft black cards under furniture and
   the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
   since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the

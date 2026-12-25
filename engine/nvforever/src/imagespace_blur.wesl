@@ -23,7 +23,8 @@ struct Grade {
     // VATS mode: the grade's colour, what a picture's lightness is multiplied by.
     vats_tint: vec4<f32>,
     // Depth of field: strength, distance, range, the target's distance (< 0: the screen
-    // centre's); use target, flags, the camera's near plane (imagespace.rs).
+    // centre's); use target, flags, the camera's near plane, whether what is sharp stays out
+    // of the blur beside it (imagespace.rs).
     dof: vec4<f32>,
     dof_mode: vec4<f32>,
     // Motion blur: the exposure in frames (0: none), the sharp depth of the player's own
@@ -75,9 +76,18 @@ const MAX_PAIRS: i32 = 48;
 // The blurred picture of the depth of field has this blur radius [hypothesis, §8.5].
 const DOF_BLUR_RADIUS: f32 = 3.0;
 
+// How much of the picture at `uv` goes into the blur of a point whose own ramp is `own`: none of
+// what is sharp itself, or a lit head would glow into the wall behind it. `own` 0: all of it.
+fn dof_takes(uv: vec2<f32>, own: f32) -> f32 {
+    if own <= 0.0 {
+        return 1.0;
+    }
+    return min(dof_ramp(view_distance(uv)) / own, 1.0);
+}
+
 // A Gaussian blur of `radius` (blur radius units) along `dir`; `centre` is the point's
-// own value.
-fn gauss(uv: vec2<f32>, dir: vec2<f32>, radius: f32, centre: vec4<f32>) -> vec4<f32> {
+// own value, `own` as in `dof_takes`.
+fn gauss(uv: vec2<f32>, dir: vec2<f32>, radius: f32, centre: vec4<f32>, own: f32) -> vec4<f32> {
     let dims = vec2<f32>(textureDimensions(screen));
     // The reach is two standard deviations of the Gaussian.
     let sigma = 0.5 * radius * dims.y * REACH_PER_RADIUS;
@@ -96,9 +106,12 @@ fn gauss(uv: vec2<f32>, dir: vec2<f32>, radius: f32, centre: vec4<f32>) -> vec4<
         let wb = exp(k * (a + 1.0) * (a + 1.0));
         let w = wa + wb;
         let off = dir * ((a * wa + (a + 1.0) * wb) / w) / dims;
+        // A sample lies between two pixels: it counts as the sharper of them does.
+        let one = dir * a / dims;
+        let two = dir * (a + 1.0) / dims;
         // What is near is left out of the blur behind it.
-        let wp = select(w, 0.0, near(uv + off));
-        let wm = select(w, 0.0, near(uv - off));
+        let wp = select(w, 0.0, near(uv + off)) * min(dof_takes(uv + one, own), dof_takes(uv + two, own));
+        let wm = select(w, 0.0, near(uv - off)) * min(dof_takes(uv - one, own), dof_takes(uv - two, own));
         acc += wp * textureSampleLevel(screen, screen_sampler, uv + off, 0.0).rgb + wm * textureSampleLevel(screen, screen_sampler, uv - off, 0.0).rgb;
         total += wp + wm;
     }
@@ -153,16 +166,17 @@ fn blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     if near(uv) {
         return centre;
     }
-    let base = gauss(uv, dir, grade.blur, centre);
+    let base = gauss(uv, dir, grade.blur, centre, 0.0);
     if grade.dof.x == 0.0 {
         return base;
     }
-    let w = grade.dof.x * dof_ramp(view_distance(uv));
+    let ramp = dof_ramp(view_distance(uv));
+    let w = grade.dof.x * ramp;
     if w == 0.0 {
         return base;
     }
     // Not clamped: past 1 the mix goes beyond the blur (§8.5).
-    let blurred = gauss(uv, dir, max(DOF_BLUR_RADIUS, grade.blur), centre);
+    let blurred = gauss(uv, dir, max(DOF_BLUR_RADIUS, grade.blur), centre, select(0.0, ramp, grade.dof_mode.w > 0.5));
     return vec4(max(mix(base.rgb, blurred.rgb, w), vec3(0.0)), centre.a);
 }
 
