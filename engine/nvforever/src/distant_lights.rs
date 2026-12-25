@@ -1443,6 +1443,8 @@ pub struct DistantLights {
     material: Option<Handle<GlowMaterial>>,
     night: f32,
     turbidity: f32,
+    /// The halo share in the material.
+    halo: f32,
     stats: Stats,
     /// The static models' glows (main thread only).
     models: GlowModels,
@@ -1888,21 +1890,29 @@ fn update(
     st.poll_merges();
     st.check_present(&shows, CHECKS_PER_FRAME);
     // The material: made once, its night share and weather turbidity kept current.
+    // Traced, the camera's bloom makes a lamp's halo, and the point stays [design].
+    let halo = if crate::path_tracing::on() { 0.0 } else { HALO_SHARE };
+    let params = || {
+        let p = GlowParams::at(night, overcast, limits);
+        GlowParams { extra: p.extra.truncate().extend(halo), ..p }
+    };
     let material = match &st.material {
         Some(h) => h.clone(),
         None => {
-            let h = materials.add(GlowMaterial { params: GlowParams::at(night, overcast, limits) });
+            let h = materials.add(GlowMaterial { params: params() });
             st.night = night;
             st.turbidity = overcast;
+            st.halo = halo;
             st.material = Some(h.clone());
             h
         }
     };
-    if (night - st.night).abs() > 0.002 || (overcast - st.turbidity).abs() > 0.01 {
+    if (night - st.night).abs() > 0.002 || (overcast - st.turbidity).abs() > 0.01 || halo != st.halo {
         st.night = night;
         st.turbidity = overcast;
+        st.halo = halo;
         if let Some(mut m) = materials.get_mut(&material) {
-            m.params = GlowParams::at(night, overcast, limits);
+            m.params = params();
         }
     }
     // The mesh again when the centre, view octant, a cell's share or its present lights changed.

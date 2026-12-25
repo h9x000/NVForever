@@ -15,11 +15,12 @@
 use crate::data::GameData;
 use crate::nif_spawn::{clean_vertex_color, shaded_model, shape_alpha_mode, shape_props, Props};
 use bevy::math::{Vec2, Vec3};
-use bevy::prelude::AlphaMode;
+use bevy::prelude::{AlphaMode, Color, LinearRgba, Reflect};
 use fnv_nif::scene::{scene_objects, triangle_indices, Decoded, SceneObject, SHAPE_TYPES};
 use fnv_nif::{NifFile, Struct};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// Edges within this of one direction share it (cosine of 2 degrees) [design].
 const SAME_DIRECTION: f32 = 0.999_39;
@@ -35,6 +36,9 @@ pub const LEAST_ASPECT: f32 = 0.1;
 /// A shape is long when its beam is this many times its mean width [design: `model_glow`'s
 /// LONG].
 pub const LONG: f32 = 1.5;
+/// A beam goes somewhere when it is this many times its mean width: a wide window's, or a skylight's
+/// [observed: every model of the game's archives; none that passes is anything else].
+pub const SHAFT: f32 = 0.4;
 
 /// One ray shape's beam, in the shape's own space (game units before the reference's scale).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,6 +70,11 @@ impl RayBeam {
 
     pub fn is_long(&self) -> bool {
         self.length >= LONG * self.width()
+    }
+
+    /// Whether it has a way to go from its opening: not the patch of light at its end.
+    pub fn is_shaft(&self) -> bool {
+        self.length >= SHAFT * self.width()
     }
 }
 
@@ -453,34 +462,176 @@ fn read_rays(data: &GameData, path: &str) -> Option<Vec<RayShape>> {
     Some(out)
 }
 
-/// The share of its brightness a painted beam is drawn with; 1 unless something else shows the light
-/// it stands for (nvforever's path tracer, whose air the lamps and the windows light) [design].
-static PAINTED_BEAMS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// Light painted as cards, by what it stands for. A further kind is a value here, a rule in
+/// [`painted_light`], and its share and stand-in at who asks (nvforever's path_tracing/fog.rs) [design].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum PaintedLight {
+    /// A shaft of light in the air, from a window or a lamp.
+    Beam,
+    /// The patch of light at a beam's end or round a lamp, on a wall, on the floor.
+    Glow,
+    /// The round shine about a lamp's bulb or flame.
+    Halo,
+}
+
+impl PaintedLight {
+    pub const ALL: [PaintedLight; 3] = [PaintedLight::Beam, PaintedLight::Glow, PaintedLight::Halo];
+}
+
+/// Painted light in a material: its kind, and its colour when it is drawn whole.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Painted {
+    pub kind: PaintedLight,
+    pub full: LinearRgba,
+}
+
+impl Painted {
+    /// The colour at the kind's share now, `by` times as bright.
+    pub fn color(&self, by: LinearRgba) -> Color {
+        let (c, s) = (self.full, painted_share(self.kind).unwrap_or(1.0));
+        Color::LinearRgba(LinearRgba::new(c.red * by.red * s, c.green * by.green * s, c.blue * by.blue * s, c.alpha))
+    }
+}
+
+/// The share of its brightness each kind is drawn with now, as bits; [`NOT_TOLD`]: nobody asks, and no
+/// shape is looked at for it.
+static PAINTED_LIGHT: [AtomicU32; PaintedLight::ALL.len()] = [const { AtomicU32::new(NOT_TOLD) }; PaintedLight::ALL.len()];
+const NOT_TOLD: u32 = u32::MAX;
+
+/// Set for every kind before the first model is read, so that each material of painted light is marked
+/// (`NifSurface::painted`); whoever changes one afterwards colours those materials again.
+pub fn set_painted_share(kind: PaintedLight, share: f32) {
+    PAINTED_LIGHT[kind as usize].store(share.to_bits(), Ordering::Relaxed);
+}
+
+/// What was set, if anything was.
+pub fn painted_share(kind: PaintedLight) -> Option<f32> {
+    let bits = PAINTED_LIGHT[kind as usize].load(Ordering::Relaxed);
+    (bits != NOT_TOLD).then(|| f32::from_bits(bits))
+}
 
 /// The shortest painted beam that stands for light in the air, in game units [design]: muzzle flashes and
 /// laser sights are made of the same cards, 14 to 59 long; the shortest lamp's beam is 174 [observed: every
 /// model of the game's archives].
 const LEAST_BEAM: f32 = 150.0;
 
-/// Set before the first model is read: a material keeps the share it was made with.
-pub fn set_painted_beams(share: f32) {
-    PAINTED_BEAMS.store(share.to_bits(), Ordering::Relaxed);
+/// The smallest and the largest halo: a mine's or a grenade's own lights are smaller cards, up to 13
+/// [observed]; a larger one is a sheet that fills a room.
+const LEAST_HALO: f32 = 24.0;
+const LARGEST_HALO: f32 = 200.0;
+/// A painted panel, light on the wall behind a sconce: at least this large, and how bright its vertices
+/// are at the darkest and at the brightest (0.34 [observed]; a filter's or a door's glow is brighter).
+const LEAST_PANEL: f32 = 60.0;
+const PANEL_LIGHT: [f32; 2] = [ALPHA_STEP, 0.4];
+
+/// Whether a model may hold painted light: not the interface's, whose scopes and slides are lit so on
+/// purpose, and not what a weapon fires, which is a light itself [observed: the folders of the game's].
+pub(crate) fn may_be_painted(path: &str) -> bool {
+    !fnv_vfs::normalize(path).split('\\').any(|folder| ["interface", "projectiles", "muzzleflashes"].contains(&folder))
 }
 
-/// The share for this shape, where beams are dimmed and it is one: unlit, added to the frame, moved by
-/// no clip (`scrolled`: its texture is: flames, waterfalls, smoke), and cards that fade along one direction from a bright end ([`RayBeam::is_long`]). Never
-/// told by a name [design].
-pub(crate) fn beam_share(props: &Props, data: &Struct, scrolled: bool) -> Option<f32> {
-    let share = f32::from_bits(PAINTED_BEAMS.load(Ordering::Relaxed));
-    (share != 1.0 && !scrolled && is_painted_beam(props, data)).then_some(share)
-}
-
-fn is_painted_beam(props: &Props, data: &Struct) -> bool {
-    if !props.is_still() || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
-        return false;
+/// Whether the shape is light painted as cards, and which. Unlit, added to the frame and still (`animated`:
+/// a sequence of the model moves it), so no flame, smoke, spark, laser, muzzle flash or screen; and either
+/// coloured by an outside light or daylight (External_Emittance), as the beams and glows placed by
+/// themselves are; or cards that fade along one direction from a bright end ([`RayBeam::is_shaft`]), as a
+/// lamp's own; or one flat card with a round shine on it (`round`: whether its texture is one), or without a
+/// texture and dimly lit by its vertices [observed: every model of the game's archives, 2362 such shapes].
+/// Never told by a name.
+pub(crate) fn painted_light(props: &Props, data: &Struct, animated: bool, round: impl FnOnce(&str) -> bool) -> Option<PaintedLight> {
+    let moved = animated || props.scale_animated || props.skinned || props.animated_alpha || props.animated_emissive;
+    if moved || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
+        return None;
     }
     let (verts, tris, alphas) = cards(props, data);
-    ray_beam_why(&verts, &tris, alphas.as_deref()).is_ok_and(|b| b.is_long() && b.length >= LEAST_BEAM)
+    let texture = props.textures.first().filter(|t| !t.is_empty());
+    let round = || flat_card(&verts, &tris).filter(|side| *side >= LEAST_HALO && texture.is_some_and(|t| round(t)));
+    // A large one that no outside light colours is an explosion's or a force field's.
+    let halo = |side: f32| if side <= LARGEST_HALO { Some(PaintedLight::Halo) } else { props.external_emittance().then_some(PaintedLight::Glow) };
+    if props.billboard {
+        return round().and_then(halo);
+    }
+    let beam = ray_beam_why(&verts, &tris, alphas.as_deref()).ok().filter(RayBeam::is_shaft);
+    if beam.is_some_and(|b| b.length >= LEAST_BEAM) {
+        return Some(PaintedLight::Beam);
+    }
+    if let Some(side) = round() {
+        return halo(side);
+    }
+    if props.external_emittance() {
+        return Some(if beam.is_some() { PaintedLight::Beam } else { PaintedLight::Glow });
+    }
+    let panel = || {
+        let colors = data.floats("vertex_colors")?;
+        let light = colors.as_chunks::<4>().0.iter().map(|c| c[0].max(c[1]).max(c[2]) * if alphas.is_some() { c[3] } else { 1.0 });
+        let (dark, bright) = light.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+        let side = flat_card(&verts, &tris)?;
+        (side >= LEAST_PANEL && dark < PANEL_LIGHT[0] && bright > dark && bright <= PANEL_LIGHT[1]).then_some(PaintedLight::Glow)
+    };
+    if texture.is_none() { panel() } else { None }
+}
+
+/// The longer side of the shape's box where all of it lies in one plane.
+fn flat_card(verts: &[Vec3], tris: &[[u32; 3]]) -> Option<f32> {
+    let corners = |t: &[u32; 3]| Some([*verts.get(t[0] as usize)?, *verts.get(t[1] as usize)?, *verts.get(t[2] as usize)?]);
+    let crosses = tris.iter().filter_map(corners).map(|[a, b, c]| (b - a).cross(c - a));
+    let normal = crosses.max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?.try_normalize()?;
+    let (lo, hi) = verts.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+    let side = (hi - lo).max_element();
+    let first = *verts.first()?;
+    verts.iter().all(|p| (*p - first).dot(normal).abs() <= 0.01 * side).then_some(side)
+}
+
+/// The texture sizes looked at, and the rings a round shine is told by.
+const LARGEST_SHINE: u32 = 1024;
+const RINGS: usize = 8;
+
+/// Whether an RGBA8 picture is a round shine: brightest in the middle, nothing at the rim, and alike all
+/// the way round.
+fn is_round_shine(w: u32, h: u32, rgba: &[u8]) -> bool {
+    let (mut sum, mut square, mut count) = ([0.0f32; RINGS], [0.0f32; RINGS], [0.0f32; RINGS]);
+    for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let i = i as u32;
+        let at = Vec2::new(((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32) * 2.0 - 1.0;
+        let ring = (at.length() * RINGS as f32) as usize;
+        if ring < RINGS {
+            let light = f32::from(p[0].max(p[1]).max(p[2])) / 255.0 * f32::from(p[3]) / 255.0;
+            sum[ring] += light;
+            square[ring] += light * light;
+            count[ring] += 1.0;
+        }
+    }
+    if count.contains(&0.0) {
+        return false;
+    }
+    let mean: [f32; RINGS] = std::array::from_fn(|r| sum[r] / count[r]);
+    let uneven = |r: usize| (square[r] / count[r] - mean[r] * mean[r]).max(0.0).sqrt();
+    mean[0] > 0.2
+        && mean[RINGS - 1] < 0.05 * mean[0]
+        && mean.windows(2).all(|m| m[1] <= m[0] + 0.02 * mean[0])
+        // The innermost ring says how sharp it is, not whether it is round.
+        && (1..RINGS).all(|r| uneven(r) < 0.15 * mean[0])
+}
+
+/// The largest level of a texture up to [`LARGEST_SHINE`], as RGBA8, block compressed or not.
+fn pixels(dds: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let dds = fnv_dds::Dds::parse(dds).ok()?;
+    let face = dds.levels.first()?;
+    (0u32..).zip(face).find_map(|(level, data)| {
+        let [w, h] = [dds.header.width, dds.header.height].map(|side| (side >> level).max(1));
+        let rgba = || fnv_dds::decode_blocks(dds.format, w, h, data).or_else(|| fnv_dds::to_rgba8(dds.format, data));
+        (w.max(h) <= LARGEST_SHINE).then(rgba)?.map(|p| (w, h, p))
+    })
+}
+
+/// [`is_round_shine`] of a texture of the game's, asked once for each.
+pub(crate) fn round_shine(game: &GameData, path: &str) -> bool {
+    static KNOWN: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+    if let Some(known) = KNOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|k| k.get(path)) {
+        return *known;
+    }
+    let is = game.read(path).and_then(|b| pixels(&b)).is_some_and(|(w, h, p)| is_round_shine(w, h, &p));
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(path.to_owned(), is);
+    is
 }
 
 /// A shape's vertices, triangles and drawn alphas, in its own space, as its mesh (nif_spawn) is.
@@ -498,6 +649,7 @@ fn vertex_alphas(colors: Option<&[f32]>, vertex_alpha: bool) -> Option<Vec<f32>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_nif::Value;
 
     /// A fan of flat cards swept along `sweep` from the plane y = 0: each card a chord of
     /// the section (x within 50, z within 240), with a dim row near the window.
@@ -708,6 +860,95 @@ mod tests {
     }
 
     /// A flat strip on the floor (as a light patch is): no beam, and the census's reason says why.
+    fn shape(verts: &[Vec3], tris: &[[u32; 3]], colors: impl Fn(usize) -> [f32; 4]) -> Struct {
+        let triangles = tris.iter().flatten().map(|&i| i64::from(i)).collect();
+        Struct {
+            fields: vec![
+                ("vertices".into(), Value::Floats(verts.iter().flat_map(|v| v.to_array()).collect())),
+                ("vertex_colors".into(), Value::Floats((0..verts.len()).flat_map(colors).collect())),
+                ("triangles".into(), Value::IntList(triangles)),
+            ],
+        }
+    }
+
+    fn square(side: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let h = 0.5 * side;
+        (vec![Vec3::new(-h, 0.0, -h), Vec3::new(h, 0.0, -h), Vec3::new(h, 0.0, h), Vec3::new(-h, 0.0, h)], vec![[0, 1, 2], [0, 2, 3]])
+    }
+
+    #[test]
+    fn painted_light_is_told_by_what_it_is() {
+        use PaintedLight::{Beam, Glow, Halo};
+        let kind = |p: &Props, d: &Struct| painted_light(p, d, false, |t| t == "round");
+        let lit = |d: f32| move |_: usize| [d, d, d, 1.0];
+        let card = |side: f32| {
+            let (v, t) = square(side);
+            shape(&v, &t, lit(1.0))
+        };
+        let props = |texture: &str| Props::added_card(texture, false, false);
+        // A halo is a card with a round shine, whether it turns to the eye or not; a larger one is a sheet.
+        for billboard in [false, true] {
+            let turning = |texture: &str| {
+                let mut p = props(texture);
+                p.billboard = billboard;
+                p
+            };
+            let p = turning("round");
+            assert_eq!(kind(&p, &card(33.0)), Some(Halo));
+            assert_eq!(kind(&p, &card(12.0)), None, "a mine's own light");
+            assert_eq!(kind(&turning("a flame"), &card(33.0)), None);
+        }
+        assert_eq!(kind(&Props::added_card("round", false, true), &card(512.0)), Some(Glow));
+        assert_eq!(kind(&props("round"), &card(512.0)), None, "an explosion's");
+        // What a clip moves is a flame, an arc, a muzzle flash.
+        assert_eq!(painted_light(&props("round"), &card(33.0), true, |_| true), None);
+        let mut flash = props("round");
+        flash.animated_alpha = true;
+        assert_eq!(kind(&flash, &card(33.0)), None);
+        // A panel on the wall behind a sconce, and a door's glow.
+        let panel = |bright: f32| {
+            let (v, t) = square(120.0);
+            shape(&v, &t, move |i| if i == 0 { lit(bright)(i) } else { lit(0.0)(i) })
+        };
+        assert_eq!((kind(&props(""), &panel(0.34)), kind(&props(""), &panel(1.0))), (Some(Glow), None));
+        // A beam, also a wide one; and what follows the daylight without being one.
+        for sweep in [Vec3::new(0.0, -716.0, -325.0), Vec3::new(0.0, -180.0, 0.0)] {
+            let (v, t, a) = fan(sweep);
+            let d = shape(&v, &t, |i| [1.0, 1.0, 1.0, a[i]]);
+            assert_eq!(kind(&Props::added_card("streaks", true, false), &d), Some(Beam), "{sweep}");
+            assert_eq!(kind(&Props::added_card("streaks", false, true), &d), Some(Glow), "{sweep}: no fade");
+            assert_eq!(kind(&Props::added_card("streaks", false, false), &d), None);
+        }
+    }
+
+    #[test]
+    fn scopes_and_shots_are_no_painted_light() {
+        assert!(may_be_painted("meshes\\effects\\ambient\\fxlightbeam01.nif"));
+        for path in ["meshes\\interface\\hud\\scope.nif", "meshes/projectiles/PlasmaProjectile01.nif", "meshes\\effects\\muzzleflashes\\rifle.nif"] {
+            assert!(!may_be_painted(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_round_shine_is_bright_in_the_middle_and_nothing_at_the_rim() {
+        let picture = |f: &dyn Fn(f32, f32) -> f32| -> Vec<u8> {
+            let at = |i: u32| (i as f32 + 0.5) / 32.0 * 2.0 - 1.0;
+            (0..32 * 32).flat_map(|i| [255, 255, 255, (f(at(i % 32), at(i / 32)).clamp(0.0, 1.0) * 255.0) as u8]).collect()
+        };
+        let round = |x: f32, y: f32| (1.0 - x.hypot(y)).max(0.0).powi(2);
+        assert!(is_round_shine(32, 32, &picture(&round)));
+        for (what, f) in [
+            ("a streak", &(|x: f32, _: f32| (1.0 - 3.0 * x.abs()).max(0.0)) as &dyn Fn(f32, f32) -> f32),
+            ("a ring", &|x, y| if (x.hypot(y) - 0.5).abs() < 0.2 { 1.0 } else { 0.0 }),
+            ("a flame", &|x, y| if y > 0.0 { round(x, y) } else { 0.0 }),
+            ("a full card", &|_, _| 1.0),
+            ("nothing", &|_, _| 0.0),
+        ] {
+            assert!(!is_round_shine(32, 32, &picture(f)), "{what}");
+        }
+        assert!(!is_round_shine(4, 4, &[255; 64]), "too small to tell");
+    }
+
     #[test]
     fn a_flat_strip_is_no_beam_and_says_why() {
         let (mut verts, mut tris, mut alphas) = (Vec::new(), Vec::new(), Vec::new());

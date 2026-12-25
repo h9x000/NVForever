@@ -2933,6 +2933,8 @@ impl SkyState {
         // The weather's Sun Glare, blended across a weather fade.
         let glare = self.weather.glare_scale();
         let glare = self.look.prev.as_ref().map_or(glare, |p| p.glare_scale() + (glare - p.glare_scale()) * self.look.fade);
+        // Traced, the lit air and the camera's bloom make the glare; the disc stays [design].
+        let glare = if crate::path_tracing::on() { glare * crate::path_tracing::fog::sun_glare() } else { glare };
         let clearness = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() {
             self.physical_sky_clearness()
         } else {

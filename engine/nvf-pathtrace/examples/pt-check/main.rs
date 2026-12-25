@@ -11,7 +11,7 @@ mod gpu;
 mod rig;
 mod scene;
 
-use nvf_pathtrace::fog::Medium;
+use nvf_pathtrace::fog::{Medium, Shaft};
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
 use nvf_pathtrace::trace::FRAME_HURRY;
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
@@ -564,6 +564,39 @@ fn air(rig: &Rig, checks: &mut Checks) {
     checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
+/// Daylight from an opening in the left wall, straight across the view: by hand, and with a post in it.
+fn shafts(rig: &Rig, checks: &mut Checks) {
+    let camera = Camera { eye: [0.0, 150.0, 380.0], to: [0.0, 150.0, -100.0], fov: 1.2 };
+    let way = Way { bounces: 0, ..GAME };
+    let medium = Medium { phase: 0.0, wisps: 0.0, dust: 0.0, height: 0.0, ..AIR };
+    let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3] };
+    let mut run = Run::new(rig, [640, 360]);
+    run.medium = Some((medium, vec![shaft], false));
+    // The way through it, its soft border (a quarter of the half width) counted half.
+    let thick = 80.0 * (1.0 - 0.25 * 0.5);
+    let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * (-medium.extinction * 480.0).exp());
+    for (name, post) in [("open", false), ("a post in it", true)] {
+        let mut plan = Plan { lamps: vec![], ..dark_room(false) };
+        plan.objects.truncate(1);
+        if post {
+            plan.objects.push(object(Shape::default().cuboid([-200.0, 0.0, -160.0], [-190.0, 300.0, -40.0]), Material { reflectance: 0.0, ..paint([0.0; 3], 1.0) }));
+        }
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        run.restart();
+        for i in 0..96 {
+            run.frame(&mut scene, camera, halton(i), way, Light::Raw);
+        }
+        let picture = run.picture(&run.main);
+        picture.write(&format!("shaft-{post}.ppm"));
+        let found = picture.mean(|x, y| (0.47..0.53).contains(&x) && (0.49..0.51).contains(&y));
+        if post {
+            checks.say(found < 0.02 * truth, format!("a shaft of daylight, {name}: {found:.5}, none allowed past it"));
+        } else {
+            checks.near(&format!("a shaft of daylight, {name}"), found, truth, 0.15);
+        }
+    }
+}
+
 const SKIN: V3 = [0.75, 0.55, 0.45];
 
 fn skin(base: V3) -> Material {
@@ -886,6 +919,9 @@ fn main() {
     }
     if wants("air") {
         air(&rig, &mut checks);
+    }
+    if wants("shafts") {
+        shafts(&rig, &mut checks);
     }
     if wants("skin") {
         scattering(&rig, &mut checks);

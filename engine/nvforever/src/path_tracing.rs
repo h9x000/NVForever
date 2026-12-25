@@ -120,7 +120,6 @@ pub(crate) fn refuse() {
     for from in [ASKED, RESTS] {
         let _ = STATE.compare_exchange(from, REFUSED, Ordering::Relaxed, Ordering::Relaxed);
     }
-    fog::dim_painted(false);
 }
 
 /// Whether DLSS Ray Reconstruction takes the traced light as it is this frame (rr.rs): the denoiser
