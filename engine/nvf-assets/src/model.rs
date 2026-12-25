@@ -257,6 +257,16 @@ fn clip_scales_node(keyed: &HashSet<String>, posed: &[(String, f32)], name: Opti
     })
 }
 
+/// Whether a clip's scale channel makes a node larger or smaller as it plays: many hold keys that are
+/// all the same [observed: the museum's track lights].
+fn scale_changes(scale: &Channel<1>) -> bool {
+    match scale {
+        Channel::Static(_) => false,
+        Channel::Keys(k) => k.keys.iter().any(|key| (key.value[0] - k.keys[0].value[0]).abs() > crate::nif_material::SOFT_SCALE_SAME),
+        Channel::BSpline { .. } | Channel::Path(_) => true,
+    }
+}
+
 /// Node `n`'s transform from the model's root (the root's own excluded, as in
 /// [`PreparedShape::transform`]); `None`: the root, the identity.
 pub fn node_from_root(nodes: &[ModelNode], n: Option<usize>) -> Affine3A {
@@ -2486,8 +2496,13 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // script's node scale, acts like a reference's scale.
     let mut scale_keyed: HashSet<String> = HashSet::new();
     let mut scale_posed: Vec<(String, f32)> = Vec::new();
+    // Nodes a clip makes larger or smaller as it plays.
+    let mut resized: HashSet<String> = HashSet::new();
     for c in idle.iter().chain(door.iter().flat_map(|d| [&d.open, &d.close])).chain(groups.iter()).chain(effect.iter()) {
         for (n, track) in c.tracks.iter().map(|(n, t)| (n, t)).chain(c.free.iter().map(|(n, t, _)| (n, t))) {
+            if scale_changes(&track.scale) {
+                resized.insert(n.clone());
+            }
             match &track.scale {
                 Channel::Static(None) => {}
                 Channel::Static(Some([v])) => scale_posed.push((n.to_ascii_lowercase(), *v)),
@@ -2596,6 +2611,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // included (#8385, `nif_spawn::billboard_glow_card`).
         let mut billboard = false;
         let mut scaled = scale_animated(o);
+        let resizes = |x: &SceneObject| x.name.as_ref().is_some_and(|n| resized.contains(n));
+        let mut changes_size = resizes(o);
         let mut cur = o.parent;
         let mut depth = 0;
         while let Some(p) = cur {
@@ -2606,6 +2623,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                 billboard |= node_index.get(&p).is_some_and(|&i| out.nodes[i].billboard.is_some());
             }
             scaled |= scale_animated(po);
+            changes_size |= resizes(po);
             hidden |= hidden_self(p);
             for_good |= hidden_self(p) && !shown_by_track(p);
             cur = po.parent;
@@ -2669,8 +2687,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
-        let clip_moves = scrolled_shapes.contains(&shape_name) || animated_shapes.contains(&shape_name);
         if may_be_painted && crate::room_rays::painted_share(crate::room_rays::PaintedLight::Beam).is_some() {
+            let clip_moves = scrolled_shapes.contains(&shape_name) || changes_size;
             if let Some(kind) = crate::room_rays::painted_light(&props, data, clip_moves, |t| crate::room_rays::round_shine(&game, t)) {
                 // What turns or comes and goes with a node is an alarm's, a spark's; a beam that turns is a lamp's.
                 let turns = std::iter::once(&shape_name).chain(&ancestors).any(|n| moved_nodes.contains(n));
@@ -2904,6 +2922,16 @@ mod handle_tests {
 mod tests {
     use super::*;
     use fnv_nif::scene::Transform as NifTransform;
+
+    #[test]
+    fn scale_keys_that_are_all_the_same_change_no_size() {
+        let keys = |values: [f32; 2]| {
+            let key = |(i, v): (usize, f32)| fnv_nif::anim::Key { time: i as f32, value: [v], forward: [0.0], backward: [0.0], tbc: [0.0; 3] };
+            Channel::Keys(fnv_nif::anim::Keys { kind: fnv_nif::anim::KeyKind::Linear, keys: values.into_iter().enumerate().map(key).collect() })
+        };
+        assert!(!scale_changes(&keys([1.0, 1.0])) && !scale_changes(&Channel::Static(Some([0.5]))));
+        assert!(scale_changes(&keys([1.0, 1.4])));
+    }
 
     #[test]
     fn a_clip_scales_a_node_by_keys_a_changed_pose_or_any_root_channel() {

@@ -531,7 +531,7 @@ pub(crate) fn may_be_painted(path: &str) -> bool {
 }
 
 /// Whether the shape is light painted as cards, and which. Unlit, added to the frame and still (`animated`:
-/// a sequence of the model moves it), so no flame, smoke, spark, laser, muzzle flash or screen; nor does its
+/// a sequence of the model scrolls or resizes it), so no flame, smoke, spark, laser, muzzle flash or screen; nor does its
 /// glow change, but for a lamp's beam, which flickers with it (the museum's track lights); and either
 /// coloured by an outside light or daylight (External_Emittance), as the beams and glows placed by
 /// themselves are; or cards that fade along one direction from a bright end ([`RayBeam::is_shaft`]), as a
@@ -539,7 +539,7 @@ pub(crate) fn may_be_painted(path: &str) -> bool {
 /// texture and dimly lit by its vertices [observed: every model of the game's archives, 2362 such shapes].
 /// Never told by a name.
 pub(crate) fn painted_light(props: &Props, data: &Struct, animated: bool, round: impl FnOnce(&str) -> bool) -> Option<PaintedLight> {
-    let moved = animated || props.scale_animated || props.skinned || props.animated_alpha;
+    let moved = animated || props.skinned || props.animated_alpha;
     if moved || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
         return None;
     }
