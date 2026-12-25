@@ -223,7 +223,7 @@ fn pt_met_lights(v: PtVertex, start: vec3<f32>, dir: vec3<f32>, density: f32, hi
     let rise = 1.0 - pt_info.sun_cos;
     if hit_at >= PT_FAR && rise > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 && dot(dir, normalize(pt_info.sun_to)) > pt_info.sun_cos {
         let theirs = 1.0 / (2.0 * PT_PI * rise);
-        sum += glass * pt_info.sun_light / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
+        sum += glass * pt_sun_light(v.position) / (PT_PI * (1.0 - pt_info.sun_cos * pt_info.sun_cos)) * (density / (density + theirs));
     }
     return sum;
 }

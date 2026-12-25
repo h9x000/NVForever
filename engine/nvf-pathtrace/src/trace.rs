@@ -491,6 +491,12 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         }
     }
 
+    /// The clouds shade the sun wherever its light falls: only light.wgsl's `pt_sun_light` reads it bare.
+    #[test]
+    fn a_path_takes_the_suns_light_with_the_clouds_shade() {
+        assert!(!PATH.contains("pt_info.sun_light") && PATH.matches("pt_sun_light(v.position)").count() == 2);
+    }
+
     #[test]
     fn the_flags_and_views_are_the_shaders() {
         for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY)] {
