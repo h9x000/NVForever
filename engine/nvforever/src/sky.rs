@@ -62,6 +62,8 @@ use std::f32::consts::PI;
 
 #[path = "sky_ini.rs"]
 pub mod ini;
+#[path = "sky_try_weather.rs"]
+mod try_weather;
 pub use ini::{CloudUpgradeConfig, MoonlightConfig, CLOUD_UPGRADE_INI_PATH, MOONLIGHT_INI_PATH};
 
 /// Dome radius in Bevy units (inside the camera's far plane).
@@ -1268,6 +1270,8 @@ pub struct SkyState {
     /// of day (`set_preview_hour` / `clear_preview_hour`) [design, #7524]. Never written back
     /// to the game simulation (`sky_follows_game`) or saves.
     preview_clock: Option<PreviewClock>,
+    /// The game's weather while a live tool shows another (sky_try_weather.rs) [design].
+    preview_weather: Option<Box<try_weather::Waiting>>,
 }
 
 /// Saved clock state during a live tool's temporary time-of-day preview [design, #7524].
@@ -1298,7 +1302,7 @@ pub const SAVE_HOOK: nvf_play::save::SaveHook = nvf_play::save::SaveHook {
     key: "sky",
     save: |w| {
         let s = w.get_resource::<SkyState>()?;
-        Some(serde_json::json!({"weather": s.weather.edid, "held": s.script.is_some_and(|sw| sw.hold), "rng": s.rng.to_string()}))
+        Some(serde_json::json!({"weather": s.real_weather().edid, "held": s.really_held(), "rng": s.rng.to_string()}))
     },
     load: |_, _| {},
     remap: None,
@@ -1528,6 +1532,7 @@ impl SkyState {
             display_lights: DisplayLights::default(),
             codemod_override: None,
             preview_clock: None,
+            preview_weather: None,
         })
     }
 
@@ -1537,6 +1542,9 @@ impl SkyState {
     /// [design: worldspace.rs::carry_sky] Keep override visuals and their adapters,
     /// including an unfinished fade, without importing the old climate's roll lists.
     pub(crate) fn carry_weather_from(&mut self, from: &SkyState) {
+        // A weather a tool shows is not the game's to carry.
+        let own = from.without_preview_weather();
+        let from = own.as_ref().unwrap_or(from);
         // The clock goes on in the same step: what it has read of it, and given the fade.
         if self.hour == from.real_hour() {
             (self.clock_ahead, self.look.fade_given) = (from.clock_ahead, from.look.fade_given);
@@ -1937,6 +1945,7 @@ impl SkyState {
     /// A script's weather (SetWeather fades to it, ForceWeather is `instant`), held
     /// against the weather system with `hold` until [`SkyState::release_script_weather`].
     pub fn script_weather(&mut self, w: Weather, adapters: [Option<Adapter>; 6], instant: bool, hold: bool) {
+        self.clear_preview_weather();
         self.adapters.entry(w.form_id).or_insert(adapters);
         self.script = Some(ScriptWeather { hold, roll: self.rolls });
         info!(
@@ -1968,6 +1977,7 @@ impl SkyState {
     /// system's next roll (a MoveTo into another region ended it) [observed: same capture,
     /// world.md §6 "Choosing a weather", #6097].
     pub fn release_script_weather(&mut self) {
+        self.clear_preview_weather();
         match self.script {
             Some(sw) if !sw.hold => {
                 info!("weather: a script releases the weather, which is not held: it stays until the next roll");
@@ -2681,6 +2691,7 @@ impl SkyState {
     pub fn set_interior(&mut self, lighting: Option<fnv_world::lighting::CellLighting>) {
         if lighting.is_some() {
             self.clear_preview_hour();
+            self.clear_preview_weather();
         }
         self.interior = lighting;
         // Every Travel calls this, including same-cell exterior moves [design, #2531;
@@ -5166,6 +5177,7 @@ mod tests {
             display_lights: DisplayLights::default(),
             codemod_override: None,
             preview_clock: None,
+            preview_weather: None,
         };
         sky.place(Some(None), false);
         assert_eq!((sky.rolls, sky.pick), (0, SAVED), "the first look keeps the saved weather");
@@ -5251,6 +5263,7 @@ mod tests {
             display_lights: DisplayLights::default(),
             codemod_override: None,
             preview_clock: None,
+            preview_weather: None,
         }
     }
 

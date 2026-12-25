@@ -4449,7 +4449,10 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     if g.take_weather_release() {
         sky.release_script_weather();
     }
-    report_script_weather(g, &sky);
+    // The scripts are told of the game's weather, not of one a tool shows.
+    if !sky.is_previewing_weather() {
+        report_script_weather(g, &sky);
+    }
     // The scripts' wind and lightning (SetWindDirection, TriggerLightningFX;
     // `fnv_extender::nvse_jip12`); their climate and moons: `worldspace::script_sky`.
     let wind = g.script_wind();
