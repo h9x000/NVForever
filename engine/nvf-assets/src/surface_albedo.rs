@@ -69,7 +69,7 @@ const BROWN: Hue = Hue { colour: Vec3::new(1.17, 0.98, 0.70), pull: 0.60, most: 
 /// Collaborative gives it (dry asphalt 9 to 15 %, concrete 25 to 35) and Wikipedia, "Albedo" (fresh
 /// asphalt 4 %, worn 12, desert sand 40). The ends are widened for dirt and mixed pictures [design].
 const MINERALS: &[(&[&str], Range)] = &[
-    (&["asphalt", "road", "tarmac", "rooftop"], Range { low: 0.06, high: 0.15, saturation: 0.20, hue: Some(GREY), cracks: 1.0 }),
+    (&["asphalt", "road", "tarmac", "rooftop", "rooftile"], Range { low: 0.06, high: 0.15, saturation: 0.20, hue: Some(GREY), cracks: 1.0 }),
     (&["concrete", "cement", "sidewalk", "pavement", "cinder"], Range { low: 0.20, high: 0.35, saturation: 0.25, hue: Some(GREY), cracks: 1.0 }),
     (&["brick", "adobe"], Range { low: 0.10, high: 0.30, saturation: 0.80, hue: None, cracks: 1.0 }),
     (&["plaster", "stucco", "drywall", "wall", "ceiling"], Range { low: 0.20, high: 0.60, saturation: 0.45, hue: None, cracks: 1.0 }),
@@ -93,7 +93,9 @@ const PICTURES: &[&str] = &[
 pub(crate) fn is_picture(path: &str) -> bool {
     let path = path.to_ascii_lowercase().replace('/', "\\");
     let file = path.rsplit('\\').next().unwrap_or(&path);
-    PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood")))
+    // A road sign for falling rock is no rock; the boards the signs hang on are wood.
+    let sign = path.split('\\').rev().skip(1).any(|folder| folder.starts_with("sign")) && !file.contains("wood");
+    sign || PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood")))
 }
 
 fn range(path: &str, class: Class) -> Option<Range> {
