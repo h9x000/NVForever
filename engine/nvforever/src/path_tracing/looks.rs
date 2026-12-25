@@ -53,6 +53,11 @@ pub(super) static LOOKS: [Look; 6] = [
             ("night-eyes", 2.6),
             ("glow", 8.0),
             ("night-glow", 1.5),
+            // The windows glow by day as they did, and nothing falls in from them.
+            ("day-glow", 1.0),
+            ("day-lamps", 1.0),
+            ("window-light", 0.0),
+            ("room-bounce", 1.0),
             // Much light from nowhere, and no corner darker for it.
             ("ambient", 3.0),
             ("ao", 0.0),
@@ -122,6 +127,8 @@ pub(super) static LOOKS: [Look; 6] = [
             ("softness", 1.5),
             ("ambient", 0.2),
             ("stage-lamp", 0.2),
+            ("day-glow", 0.3),
+            ("day-lamps", 0.8),
             ("sky", 2.6),
             ("air", 1.0),
             ("air-indoors", 2.0),

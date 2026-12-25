@@ -237,6 +237,15 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
   4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
   picture's middle stay below 8 of 255; it was 97 % [observed].
+- **Rooms by day** (`lights.rs`) [design]: where a surface follows the daylight (`EmittanceState::windows_daylight`) and
+  the sun is up, the panes light the room at a fifth of their glow, since they send it every way alike and filled the room
+  evenly [observed: the General Store's median at noon was 59 of 255, 43 without them, 37 at night]. Their daylight comes in
+  directed instead: each window has a lamp in its opening that shines along its painted shafts (`window_lamps`), so it falls
+  on the floor and the tables. The lamps burn at six tenths then. A room without a window has no day. Bounced light is
+  0.85 times as strong then, for a clear step from what a window reaches to what it does not. The indoor exposure is
+  -0.4 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
+  at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are pale glass, and the windows
+  give twice the light. The windows' lamps cost 0.7 ms of the GPU in the store and 1.4 in the saloon, at 1920x1080.
 - **Painted shade** (`nvf-assets/src/painted_shade.rs`, `shade.rs`): the soft black cards under furniture and
   the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
   since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the
@@ -454,7 +463,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
-  `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
+  `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `indoor-air`, `lamp`, `outdoor-lamp`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and

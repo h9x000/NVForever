@@ -99,6 +99,9 @@ fn designed(tab: usize) -> Vec<Row> {
     match tab {
         0 => vec![
             row("Lamps", "lamp", "Lamps indoors", lights::LAMP_GAIN, to(8.0)),
+            row("", "day-lamps", "Lamps in rooms by day", lights::DAY_LAMPS, to(2.0)),
+            row("", "day-lamps-off", "Lamps off by day", 0.0, Shown::Switch),
+            row("", "window-light", "Daylight from windows", lights::WINDOW_LIGHT, to(4.0 * lights::WINDOW_LIGHT)),
             row("", "outdoor-lamp", "Lamps outdoors", lights::OUTDOOR_LAMP_GAIN, to(16.0)),
             row("", "black-body", "Real light temperatures", 1.0, Shown::Switch),
             row("", "balance", "White balance (kelvin)", super::kelvin::BALANCE, Shown::Between(2000.0, 6500.0)),
@@ -122,6 +125,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "deck-light", "Overcast light", sky::DECK_LIGHT, to(1.5)),
             row("", "night-clouds", "Moonlit clouds you see", lights::MOONLIT_CLOUDS, to(1.0)),
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
+            row("", "day-glow", "Windows glow by day", lights::DAY_GLOW, to(2.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
         ],
         1 => vec![
@@ -134,6 +138,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "ao-reach", "Contact shade reach", frame::CONTACT_REACH, Shown::Between(10.0, 500.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
+            row("", "room-bounce", "Of that in rooms by day", lights::ROOM_BOUNCE, to(2.0)),
             row("People", "skin", "Light through skin", 1.0, to(2.0)),
         ],
         2 => vec![

@@ -222,6 +222,12 @@ impl EmittanceState {
         (sunlight(12.0) > sunlight(0.0)).then(|| color(source, sky).0)
     }
 
+    /// The brightest daylight (linear) that a surface drawn here follows: a window's; none without one.
+    pub(crate) fn windows_daylight(&self, sky: &SkyState) -> Option<LinearRgba> {
+        let lights = self.driven.iter().filter_map(|d| self.daylight(sky, d.source));
+        lights.max_by(|a, b| linear_luma(*a).total_cmp(&linear_luma(*b)))
+    }
+
     /// Mark a light as driven by `xemi`, if that resolves.
     pub fn light(&mut self, world: &WorldData, xemi: u32, color: LinearRgba) -> Option<LightEmittance> {
         self.hour = None;
@@ -478,6 +484,28 @@ mod tests {
         world.despawn(light_e);
         schedule.run(&mut world);
         assert_eq!(world.resource::<EmittanceState>().weather_daylight_luma, 0.0);
+    }
+
+    /// A window's day is that of what is drawn with it, and what shines by night alone is none.
+    #[test]
+    fn only_a_drawn_surface_brings_the_windows_day() {
+        let weather = |id: u32, day: [u8; 3], night: [u8; 3]| {
+            let mut w = Weather { form_id: id, colors: vec![vec![[0; 3]; 4]; 10], ..Default::default() };
+            // 4 times: sunrise, day, sunset, night.
+            w.colors[ColorType::Sunlight as usize] = vec![day, day, day, night];
+            Some(Source::Weather(RegionEmittance { listed: vec![id], best: id }, HashMap::from([(id, w)])))
+        };
+        let mut sky = SkyState::default();
+        (sky.climate.sunrise, sky.climate.sunset, sky.hour) = ((5.0, 7.0), (18.0, 20.0), 12.0);
+        let mut state = EmittanceState::default();
+        state.sources.insert(1, weather(0x15e, [255, 227, 170], [0; 3]));
+        state.sources.insert(2, weather(0x15f, [90; 3], [255; 3]));
+        let drawn = |source| Driven { copy: Handle::default(), source, base_color: LinearRgba::WHITE, emissive: LinearRgba::WHITE, unlit: true };
+        assert!(state.windows_daylight(&sky).is_none(), "a source nothing is drawn with");
+        state.driven.push(drawn(2));
+        assert!(state.windows_daylight(&sky).is_none(), "a lamp of the night");
+        state.driven.push(drawn(1));
+        assert!(state.windows_daylight(&sky).is_some_and(|c| linear_luma(c) > 0.5));
     }
 
     /// #8580: what a room's image-based light is lifted by counts the lights of the place the

@@ -257,9 +257,9 @@ struct Kept {
 
 /// The frame's air, in world space.
 #[derive(Resource, Clone, Debug, Default)]
-struct Seen {
+pub(super) struct Seen {
     medium: Option<Medium>,
-    shafts: Vec<Shaft>,
+    pub(super) shafts: Vec<Shaft>,
     /// Worldspace, or an interior: another one starts anew.
     place: u32,
 }

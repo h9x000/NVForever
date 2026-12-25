@@ -328,6 +328,7 @@ fn prepare(
     work.accumulated = if goes_on { work.accumulated + 1 } else { 0 };
 
     let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size, lights.glow_gain());
+    frame.bounce_gain *= lights.bounce();
     // The denoiser's own history is its last frame's, or none.
     let forgets = reset || work.denoised_of != Some(before);
     frame.frame = camera.frame;

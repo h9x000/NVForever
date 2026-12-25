@@ -399,6 +399,8 @@ pub(super) struct Things<'w, 's> {
     materials: Res<'w, Assets<NifMaterial>>,
     world: Option<Res<'w, WorldData>>,
     sources: Res<'w, LampSources>,
+    sky: Option<Res<'w, crate::sky::SkyState>>,
+    emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
 }
 
 /// On a bulb that [`hang`] put into a lamp: it is no shape of the game's.
@@ -557,6 +559,10 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
     let exposure = exposure.copied().unwrap_or_default().exposure();
     // As bright on the screen whatever the look's own exposure for this place and hour.
     let shine = shine * (-grading.map_or(0.0, |g| g.global.exposure).clamp(-2.0, 2.0)).exp2();
+    // Pale glass where the lamps are off by day, but for flames (lights.rs).
+    let by_day = super::lights::ByDay::now(super::lights::room_day(things.sky.as_deref(), things.emittance.as_deref())).bulbs;
+    let flames = shine;
+    let shine = shine * by_day;
     shines.places.clear();
     shines.wanted.clear();
     shines.steady.retain(|lamp, _| things.lamps.contains(*lamp));
@@ -569,6 +575,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             (None, None) => continue,
         };
         let Some(pair) = shines.lamps.get(&lamp).copied().filter(|p| !p.far || things.sources.by_part(lamp)) else { continue };
+        let shine = if things.sources.flame(lamp) { flames } else { shine };
         // The colour the tracer gives it (lights.rs).
         let light = whites.lamp(lamp_light(color.to_linear(), intensity, exposure), if things.sources.flame(lamp) { Source::Flame } else { shines.source(lamp) });
         let bright = if shown.get() { luma(light) } else { 0.0 };
