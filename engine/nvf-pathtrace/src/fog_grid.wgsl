@@ -12,7 +12,8 @@ struct PtFog {
     dust_albedo: vec4<f32>,   // rgb: the share of light met that dust scatters on
     flags: u32, wisps: f32, even: f32, room: f32,
     panes: vec4<f32>,    // how far a window's light spreads a unit of its way; how far off the air begins;
-                         // z: the share of `room` that the sky's own light has
+                         // z: the share of `room` that the sky's own light has;
+                         // w: how many times more dust the windows' beams meet than the rest of the air
     // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
     // light of sky, room and glowing surfaces it takes
 }

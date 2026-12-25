@@ -57,6 +57,8 @@ pub struct Medium {
     pub room: f32,
     /// And of that, the share the sky's own light has: at night the air must not grey the black sky.
     pub sky: f32,
+    /// How many times more dust a window's beam meets than the rest of the room's air.
+    pub beams: f32,
     /// It lies at `ground` (scene space) and thins above by e every `height`; 0: the same everywhere.
     pub height: f32,
     pub ground: f32,
@@ -108,6 +110,7 @@ impl Medium {
         out[28] = self.pane_spread.max(0.0).to_bits();
         out[29] = self.begins.max(0.0).to_bits();
         out[30] = self.sky.to_bits();
+        out[31] = self.beams.to_bits();
         out
     }
 }
@@ -334,7 +337,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, beams: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
         pane_spread: 0.02, begins: 300.0, drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };

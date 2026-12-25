@@ -129,6 +129,10 @@ const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 /// each row of panes throws a beam that is seen against the dark, the seats behind it
 /// clear [design].
 pub(super) const WINDOW: f32 = 45.0;
+/// The dust that light meets at least [design]: the saloon's. In the cleaner general store a beam as strong was
+/// hardly seen, and more dust everywhere would grey the room. No more than so many times the room's own.
+const BEAM_DUST: f32 = 5.4e-5;
+const BEAM_MOST: f32 = 2.0;
 /// The share of it at night: a window's weather can keep nearly its noon's sunlight then [observed: the
 /// saloon's, 23:00].
 const WINDOW_NIGHT: f32 = 0.1;
@@ -155,7 +159,7 @@ impl Window {
 
 /// The daylight of a [`Window`], in the shape's own space: one beam as wide as all its cards, since what the
 /// window lets in is looked up in the scene (fog.wgsl `pt_fog_panes`). `cards`: how often over they cover it, for
-/// that much light they paint.
+/// that much light they paint; no less than once, for what lies dark between them is found there too.
 #[derive(Component, Debug)]
 struct Shafts {
     xemi: u32,
@@ -204,7 +208,7 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
             continue;
         }
         let area = |b: &RayBeam| b.half_a[0] * b.half_a[1];
-        let cards = if shape.shafts.is_empty() { 1.0 } else { (shape.shafts.iter().map(area).sum::<f32>() / area(&beam).max(1e-3)).clamp(0.25, 2.0) };
+        let cards = if shape.shafts.is_empty() { 1.0 } else { (shape.shafts.iter().map(area).sum::<f32>() / area(&beam).max(1e-3)).clamp(1.0, 2.0) };
         debug!("path tracing: {} block {}: a shaft of daylight, {:?} wide, {} long, its cards {cards:.2} times over it", window.path, window.block, beam.half_a, beam.length);
         commands.entity(entity).insert(Shafts { xemi: window.xemi, beam, cards });
     }
@@ -303,12 +307,13 @@ impl Place<'_, '_> {
         if amount <= 0.0 {
             return None;
         }
-        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, ..NO_AIR };
+        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
-            let extinction = room(cell) * tuned("air-indoors", 1.0) * amount;
+            let own = room(cell);
+            let extinction = own * tuned("air-indoors", 1.0) * amount;
             // A clean room has none.
             let dust = if extinction > 1.5 * CLEAN_ROOM * amount { extinction * DUST_INDOORS * tuned("dust", 1.0) } else { 0.0 };
-            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), dust, begins: tuned("air-begins", BEGINS), ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
+            (Medium { end: 4000.0, thins: 4000.0, near: 300.0, extinction, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), dust, begins: tuned("air-begins", BEGINS), beams: (BEAM_DUST / own).clamp(1.0, BEAM_MOST), ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
         } else {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
@@ -350,7 +355,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -360,6 +365,9 @@ fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>,
     if *said != Some(key) {
         *said = Some(key);
         info!("path tracing: the air takes {:.1} % over ten metres, {} shafts of daylight", (1.0 - (-medium.extinction * ROOM_WAY).exp()) * 100.0, seen.shafts.len());
+        for s in &seen.shafts {
+            debug!("path tracing: daylight from {:.0?} along {:.2?}, {:.0?} wide, light {:.1?}", s.a, s.axis, s.half_a, s.light);
+        }
     }
 }
 

@@ -151,6 +151,8 @@ Reconstruction or the upscaler.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   A shaft painted of several cards is one beam, as bright as the cards together, and at night a tenth.
+  In a room cleaner than the saloon it meets up to twice the dust that the rest of the air has, so that it is seen
+  [design].
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
 - **What of the opening lets light in** is asked of the scene [design]: parallel rays look out through it along the

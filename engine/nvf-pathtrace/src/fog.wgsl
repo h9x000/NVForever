@@ -313,7 +313,7 @@ fn pt_fog_shaft(i: u32, s: PtShaft, p: vec3<f32>, view: vec3<f32>, blur: f32) ->
     out.reach = d;
     // As wide as it gets, as thin.
     let spread = (s.halves.x * s.halves.y) / (size.x * size.y);
-    out.light = s.light * (share * min(spread, 1.0) * pt_fog_phase(dot(out.dir, view)));
+    out.light = s.light * (pt_fog.panes.w * share * min(spread, 1.0) * pt_fog_phase(dot(out.dir, view)));
     return out;
 }
 
@@ -411,7 +411,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
             out.due = 1.0;
             out.clear = select(0.0, 1.0, window <= 0.01 || pt_visible(p, from_window.dir, 0.01, window, PT_MASK_ALL));
             let found = from_window.light * (out.clear * due / pt_luminance(from_window.light));
-            out.mean += found / (4.0 * PT_PI * max(pt_fog_phase(dot(from_window.dir, view)), 1e-4));
+            out.mean += found / (4.0 * PT_PI * max(pt_fog.panes.w * pt_fog_phase(dot(from_window.dir, view)), 1e-4));
         }
     }
 
