@@ -75,12 +75,13 @@ pub struct Instance {
     pub geometry: u32,
     pub material: u32,
     pub flags: u32,
-    pub tag: u32,
+    /// How it shines as a lamp's part (material.wgsl `pt_shine`), 0 not.
+    pub shine: u32,
 }
 
 impl Instance {
     pub fn words(&self) -> [u32; INSTANCE_WORDS] {
-        [self.geometry, self.material, self.flags, self.tag]
+        [self.geometry, self.material, self.flags, self.shine]
     }
 }
 

@@ -126,7 +126,7 @@ fn run(rows: &[Material], extra: &[u32], info: Info, lamps: &[Lamp; 2], texels: 
         t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
     };
     let geometry = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 0, first_index: 0, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: 8, tangent_at: 10, color_at: 14, deformed_slab: NONE, deformed_first: 0 };
-    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: 0, tag: 0 }.words()).collect();
+    let instances: Vec<u32> = (0..rows.len() as u32).flat_map(|material| Instance { geometry: 0, material, flags: 0, shine: 0 }.words()).collect();
     let out = buffer(&vec![0; rows.len() * 24]);
     let tables = [
         buffer(&info.words()),

@@ -181,6 +181,7 @@ struct Lights<'w, 's> {
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     preset: Option<Res<'w, crate::environment_light::SkyLight>>,
     sources: Option<Res<'w, super::lamp_source::LampSources>>,
+    parts: Option<Res<'w, super::shine::Shines>>,
 }
 
 impl Lights<'_, '_> {
@@ -214,7 +215,9 @@ impl Lights<'_, '_> {
             let light = lamp_light(color.to_linear(), intensity, exposure);
             // As bright, less coloured.
             let light = greyed(light, lamp_white).map(|v| v * gain);
-            let position = at.translation();
+            // In the bulb or the glass of its lamp, where it has one (shine.rs).
+            let part = self.parts.as_ref().and_then(|p| p.place(entity));
+            let position = part.map_or(at.translation(), |p| p.0);
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
             }
@@ -222,7 +225,7 @@ impl Lights<'_, '_> {
                 Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
                 _ if flashlight => FLASHLIGHT_RADIUS,
                 _ if given.stage => super::settings::tuned("stage-size", super::lamp_source::STAGE_RADIUS),
-                _ => LAMP_RADIUS,
+                _ => part.map_or(LAMP_RADIUS, |p| p.1),
             } * soft;
             let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
@@ -283,7 +286,7 @@ impl Lights<'_, '_> {
 }
 
 /// `light` as bright, `share` of the way to grey.
-fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
+pub(super) fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
     let l = luma(light);
     light.map(|v| v + (l - v) * share)
 }
@@ -477,6 +480,7 @@ const SAID_EVERY: u32 = 300;
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<super::lamp_source::LampSources>().add_systems(Last, super::lamp_source::judge.run_if(super::asked));
+    app.init_resource::<super::shine::Shines>().add_systems(Last, super::shine::judge.after(super::lamp_source::judge).run_if(super::on));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()

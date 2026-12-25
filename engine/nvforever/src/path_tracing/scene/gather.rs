@@ -74,6 +74,8 @@ pub(super) struct Shape {
     pub(super) place: Affine3A,
     /// A patch of grass's middle in the world (elsewhere 0).
     pub(super) middle: Vec3,
+    /// How it shines as a lamp's part (shine.rs), 0 not.
+    pub(super) shine: u32,
 }
 
 /// What a grass material's patches are grown with (grass.rs `GrassInstanced`).
@@ -157,9 +159,9 @@ impl Shapes {
             (Some(slot), Some(shape)) => {
                 let held = &mut self.slots[slot as usize];
                 if let Some(was) = held {
-                    if (Shape { place: was.place, ..shape }) != *was {
+                    if (Shape { place: was.place, shine: was.shine, ..shape }) != *was {
                         self.changed.insert(slot);
-                    } else if was.place != shape.place {
+                    } else if was.place != shape.place || was.shine != shape.shine {
                         self.moved.push(slot);
                     }
                 }
@@ -246,7 +248,7 @@ type Drawn<'a> = (
         Option<&'a MeshMaterial3d<WaterMaterial>>,
         Option<&'a MeshMaterial3d<StandardMaterial>>,
     ),
-    (Has<SkinnedMesh>, Option<&'a LeafOrder>, Has<crate::light_shadows::LightFixture>),
+    (Has<SkinnedMesh>, Option<&'a LeafOrder>, Has<crate::light_shadows::LightFixture>, Option<&'a MeshTag>),
     (Has<crate::solid_cores::SolidCore>, Has<crate::effect_shaders::Overlay>, Has<crate::fsr::FsrReactive>),
 );
 
@@ -260,6 +262,7 @@ type Touched = (
         Changed<PlaceLayered>,
         Changed<VisibilityRange>,
         Changed<SkinnedMesh>,
+        Changed<MeshTag>,
         Or<(
             Changed<MeshMaterial3d<NifMaterial>>,
             Changed<BlendShape>,
@@ -324,7 +327,7 @@ fn above(world: &MainWorld, e: Entity) -> Above {
 
 impl Shapes {
     fn judge(&mut self, world: &MainWorld, slots: PlaceSlots, e: Entity) {
-        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass, board, water, plain), (skinned, orders, fixture), (core, overlay, particles))) = world.drawn.get(e) else {
+        let Ok((mesh, place, visible, (layers, hidden, placed, range), (nif, blend, land, leaf, bark, codemod, grass, board, water, plain), (skinned, orders, fixture, tag), (core, overlay, particles))) = world.drawn.get(e) else {
             self.forget(e);
             return;
         };
@@ -406,6 +409,7 @@ impl Shapes {
                 form,
                 place: place.affine(),
                 middle,
+                shine: tag.filter(|_| fixture && nif.is_some()).map_or(0, |t| t.value),
             })
         });
         self.set(e, nif, shape);
@@ -590,7 +594,7 @@ mod tests {
     const OUT: Result<Shape, &str> = Err("out");
 
     fn shape(entity: Entity, form: Form) -> Shape {
-        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO }
+        Shape { entity, mesh: AssetId::default(), material: AssetId::<NifMaterial>::default().untyped(), mask: 1, form, place: Affine3A::IDENTITY, middle: Vec3::ZERO, shine: 0 }
     }
 
     #[test]
