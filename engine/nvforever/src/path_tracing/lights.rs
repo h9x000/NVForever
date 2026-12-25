@@ -327,7 +327,7 @@ pub(super) fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
 }
 
 /// How low a sun at `degrees` is: 0 high, 1 at the horizon.
-fn low_share(degrees: f32) -> f32 {
+pub(super) fn low_share(degrees: f32) -> f32 {
     let (low, high) = LOW_SUN_HEIGHTS;
     let t = ((high - degrees) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
