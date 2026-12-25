@@ -94,7 +94,8 @@ impl Class {
             Class::VarnishedWood => row(0.50, 0.20, 0.04),
             Class::Metal => metal(0.62, 0.28, (0.55, 1.0, 0.0), 0.45),
             Class::RustyMetal => metal(0.94, 0.55, (0.0, 0.7, 0.75), 0.30),
-            Class::PaintedMetal => metal(0.72, 0.40, (0.0, 0.7, 0.8), 0.30),
+            // Its metal comes in over the whole mask: from a high edge up, worn paint had hard bright patches.
+            Class::PaintedMetal => metal(0.60, 0.36, (0.0, 0.6, 0.2), 0.22),
             Class::Chrome => metal(0.25, 0.05, (1.0, 1.0, 0.0), 0.60),
             Class::Brass => metal(0.40, 0.12, (1.0, 1.0, 0.0), 0.55),
             Class::Glass => row(0.20, 0.04, 0.04),
@@ -251,7 +252,7 @@ pub const LOOK_ENV_MASK: u32 = 1;
 /// The most a metal's colour is lifted.
 const MOST_GAIN: f32 = 12.0;
 /// The same where paint or rust lies on it: the picture is as dark as those are, not as the metal.
-const MOST_WORN_GAIN: f32 = 4.0;
+const MOST_WORN_GAIN: f32 = 3.0;
 /// The mean from which a colour picture stands for the thing's own brightness, and the least share of
 /// the highlight below it [design]. The game's pictures are three to five times darker than paint,
 /// vinyl or plaster is, and its light makes up for that in the diffuse part. A highlight has no
@@ -277,15 +278,25 @@ pub(crate) fn unpack(v: f32) -> [f32; 3] {
 }
 
 impl Shape {
+    /// Whether the picture of a [`Class::Coated`] shape shows metal in places [design]. Two signs together:
+    /// its mask swings by half its mean or more, as only a painter who told bare metal from rubber and dull
+    /// paint makes it (boards in the vehicles' folder, overalls and plaster have an even one), and it is
+    /// kept with things of metal or has a polished thing's glossiness [observed: examples/surface_survey.rs].
+    fn blank_in_places(&self, path: &str) -> bool {
+        let Mask { mean, spread } = self.mask;
+        mean > 0.0 && spread >= 0.5 * mean && (self.glossiness >= 60.0 || in_a_folder_of_metal(path))
+    }
+
     /// The class for the texture at `path` in place of the one worn before; the mask stays the
     /// shape's own. `stats`: the texture's texels.
     pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
-        // Where the game mirrors its surroundings in it as well, the coat is worn to the metal.
-        if self.class == Class::Coated && self.mirrors {
+        self.picture = crate::surface_albedo::is_picture(path);
+        // Where the game mirrors its surroundings in it as well, or its mask tells blank from dull, the coat is
+        // worn to the metal.
+        if self.class == Class::Coated && (self.mirrors || !self.picture && self.blank_in_places(path)) {
             self.class = Class::PaintedMetal;
         }
-        self.picture = crate::surface_albedo::is_picture(path);
         self.luminance = stats.filter(|_| self.class.measured()).map_or(1.0, |s| s.luminance);
         self.grey = stats.map_or(1.0, |s| greyness(s.colour));
         self.lens = stats.is_some_and(|s| s.lens);
@@ -295,15 +306,18 @@ impl Shape {
     /// The look the shaders read: matte, smooth, reflectance | metal low, high, edge | the mask's
     /// mean, inverse spread, weight | class, flags, the metal colour's gain.
     pub fn look(&self) -> [f32; 4] {
-        let Row { mut matte, mut smooth, f0, metal: (mut low, mut high, mut edge), luminance } = self.class.row();
+        let Row { mut matte, mut smooth, f0, metal: (mut low, mut high, edge), luminance } = self.class.row();
         if matches!(self.class, Class::Metal | Class::RustyMetal | Class::PaintedMetal) {
             (low, high) = (low * self.grey, high * self.grey);
         }
+        let Mask { mean, spread } = self.mask;
+        let weight = smoothstep(0.008, 0.03, spread);
+        // A mask that tells nothing apart bares nothing.
+        if self.class == Class::PaintedMetal {
+            high *= weight;
+        }
         if self.mirrors && !matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
             smooth -= 0.08;
-            if self.class == Class::PaintedMetal {
-                edge = 0.5;
-            }
         }
         if matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
             // Their files' glossiness is no measure of them.
@@ -325,8 +339,6 @@ impl Shape {
         // As the picture is seen, its correction with it.
         let seen = if self.albedo.w > 0.0 { self.luminance * self.albedo.truncate().dot(bevy::math::Vec3::new(0.2126, 0.7152, 0.0722)) } else { self.luminance };
         let f0 = if self.class.pales() { f0 * (seen / PALEST.0).clamp(PALEST.1, 1.0) } else { f0 };
-        let Mask { mean, spread } = self.mask;
-        let weight = smoothstep(0.008, 0.03, spread);
         let head = self.class as u32 as f32 / 255.0;
         // Bits 1 to 4 the relief's strength over MOST_RELIEF, 5 to 7 how much of it the colour gives; those
         // alone, how much of the normal map is levelled.
@@ -447,6 +459,13 @@ pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
     named(&file).or(family.filter(|c| *c != Class::Coated)).or_else(|| last(&folder_words, SUBSTANCES)).or(family).or_else(folder).unwrap_or(Class::Plain)
 }
 
+/// Whether the folder of the texture at `path` is named after things of metal.
+fn in_a_folder_of_metal(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    let folder = path.rsplit_once('\\').map_or("", |(folder, _)| folder);
+    last(&words(folder), OBJECTS).is_some_and(|c| c.row().luminance > 0.0)
+}
+
 /// The class surface_class_overrides.txt gives the lower case path below `textures\\`, if any; its
 /// first line that fits.
 fn overridden(path: &str) -> Option<Class> {
@@ -517,7 +536,7 @@ const TRAPS: &[(&str, &str)] = &[
     ("businessman", "_"), ("busted", "_"), ("livingroom", "_"), ("mudcrab", "_"), ("milestone", "_"), ("barkeep", "_"), ("embark", "_"), ("hideout", "_"),
     ("hider", "_"), ("drugs", "_"), ("rugged", "_"), ("struggle", "_"), ("metalcan", "can"), ("american", "_"), ("mexican", "_"), ("company", "_"),
     ("hatch", "_"), ("projectile", "_"), ("that", "_"), ("latin", "_"), ("platinum", "chrome"), ("testing", "_"), ("meeting", "_"), ("setting", "_"), ("marigold", "_"),
-    ("rocket", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
+    ("rocket", "_"), ("rocker", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
     ("bookshel", "bkcase"), ("bushulk", "bus"), ("planter", "stone"),
 ];
 
@@ -544,7 +563,7 @@ const SUBSTANCES: &[(&str, Class)] = {
         ("card", Paper), ("money", Paper),
         ("bone", Organic), ("skeleton", Organic), ("skull", Organic), ("meat", Organic), ("gore", Organic), ("flesh", Organic), ("chitin", Organic),
         ("bush", Foliage), ("cactus", Foliage), ("yucca", Foliage), ("grass", Foliage), ("shrub", Foliage), ("weed", Foliage), ("plant", Foliage),
-        ("leaf", Foliage), ("leaves", Foliage), ("foliage", Foliage), ("agave", Foliage),
+        ("leaf", Foliage), ("leaves", Foliage), ("foliage", Foliage), ("agave", Foliage), ("vines", Foliage),
     ]
 };
 
@@ -566,7 +585,10 @@ const OBJECTS: &[(&str, Class)] = {
         ("bridge", Metal), ("elevator", Metal), ("chain", Metal), ("anvil", Metal), ("ibeam", RustyMetal), ("rebar", RustyMetal), ("beartrap", RustyMetal), ("engine", PaintedMetal),
         ("scaffold", PaintedMetal), ("walkway", PaintedMetal), ("vertibird", PaintedMetal), ("helm", PaintedMetal), ("powerarmor", PaintedMetal),
         ("dumpster", PaintedMetal), ("electricbox", PaintedMetal), ("mailbox", PaintedMetal), ("toolbox", PaintedMetal), ("bucket", PaintedMetal),
-        ("toaster", PaintedMetal), ("hydrant", PaintedMetal),
+        ("toaster", PaintedMetal), ("hydrant", PaintedMetal), ("safe", PaintedMetal), ("gurney", PaintedMetal), ("transformer", PaintedMetal),
+        ("ebox0", PaintedMetal), ("vent01", PaintedMetal), ("meterbox", PaintedMetal), ("maildrop", PaintedMetal), ("postalbox", PaintedMetal), ("lunchbox", PaintedMetal), ("satdish", PaintedMetal),
+        ("sewerlid", PaintedMetal), ("punchpress", PaintedMetal), ("harmonica", PaintedMetal), ("autowheel", PaintedMetal), ("shovel", PaintedMetal), ("artillery", PaintedMetal),
+        ("legatearmor", PaintedMetal), ("legatecustom", PaintedMetal), ("surgicaltray", PaintedMetal), ("turbineshaft", PaintedMetal), ("rephqrocket", PaintedMetal), ("mccomplane", PaintedMetal),
         ("bed", Cloth), ("coat", Cloth), ("shirt", Cloth), ("dress", Cloth), ("outfit", Cloth), ("suit", Cloth), ("hat", Cloth),
         ("wallpaper", Paper), ("ceiling", Mineral),
     ]
@@ -712,7 +734,7 @@ mod tests {
         assert_eq!(thing(r"textures\vehicles\mobilehome02nv.dds"), Class::Coated, "nor by a folder's word");
         assert_eq!(classify(r"textures\clutter\steelbox01.dds", Role::Thing, steel), Class::Metal);
         assert_eq!(classify(r"textures\armor\metalarmor\armor_d.dds", Role::Thing, steel), Class::Metal, "a folder's substance");
-        assert_eq!(classify(r"textures\projectiles\357shell.dds", Role::Thing, steel), Class::Coated, "no tile");
+        assert_eq!(classify(r"textures\projectiles\arrow01.dds", Role::Thing, steel), Class::Coated, "no tile");
         assert_eq!(classify(r"textures\traps\chain.dds", Role::Thing, steel), Class::Metal);
         let mut post = Shape { family: steel, ..shape(Class::Plain, Mask { mean: 0.09, spread: 0.11 }) };
         post.wear(r"textures\dungeons\basement\basement01.dds", None);
@@ -726,6 +748,29 @@ mod tests {
         assert_eq!(post.class, Class::PaintedMetal);
     }
 
+    /// A motorcycle's sheet, whose mask is dark on rubber and bright on steel, lost its sheen with the boards.
+    #[test]
+    fn a_mask_that_tells_metal_apart_gives_worn_metal() {
+        let worn = |path: &str, mean, spread, glossiness| {
+            let mut s = Shape { family: Some(Class::Coated), glossiness, ..shape(Class::Plain, Mask { mean, spread }) };
+            s.wear(path, None);
+            s.class
+        };
+        assert_eq!(worn(r"textures\vehicles\motorcycle01.dds", 0.097, 0.133, 10.0), Class::PaintedMetal);
+        assert_eq!(worn(r"textures\vehicles\mobilehome02nv.dds", 0.126, 0.045, 10.0), Class::Coated, "boards: an even mask");
+        assert_eq!(worn(r"textures\dungeons\rivetcity\rcsmdoor01.dds", 0.155, 0.163, 80.0), Class::PaintedMetal, "a polished thing");
+        assert_eq!(worn(r"textures\dungeons\basement\basement01.dds", 0.09, 0.11, 10.0), Class::Coated, "one sign alone");
+        assert_eq!(worn(r"textures\vehicles\blooddecal01.dds", 0.1, 0.2, 80.0), Class::Coated, "a picture");
+        // A sheet of plaster, brick, boards and one field of rusty metal, the mask's only bright one.
+        let mut mine = Shape { family: Some(Class::Wood), glossiness: 100.0, ..shape(Class::Plain, Mask { mean: 0.060, spread: 0.103 }) };
+        mine.wear(r"textures\architecture\suburban\resident01.dds", None);
+        assert_eq!(mine.class, Class::Wood, "a model that collides as wood");
+        // Its sheen comes in with the mask, not at an edge.
+        let bike = Shape { luminance: 0.061, ..shape(Class::PaintedMetal, Mask { mean: 0.097, spread: 0.133 }) }.look();
+        let metal = [0.0, 0.1, 0.17, 0.24, 0.31, 0.5].map(|mask| read_look(bike, mask)[2]);
+        assert!(metal[0] < 0.02 && metal[5] > 0.55 && metal.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.3), "{metal:?}");
+    }
+
     #[test]
     fn a_coloured_picture_is_paint_or_rust_and_not_metal() {
         let mask = Mask { mean: 0.1, spread: 0.08 };
@@ -733,11 +778,11 @@ mod tests {
         let (steel, yellow) = (greyness(bevy::math::Vec3::new(0.10, 0.10, 0.09)), greyness(bevy::math::Vec3::new(0.30, 0.20, 0.05)));
         assert_eq!((steel, yellow), (1.0, 0.0));
         for class in [Class::Metal, Class::PaintedMetal, Class::RustyMetal] {
-            assert!(of(class, steel)[2] > 0.6 && of(class, yellow)[2] == 0.0, "{class:?}");
+            assert!(of(class, steel)[2] > 0.55 && of(class, yellow)[2] == 0.0, "{class:?}");
         }
         assert_eq!(of(Class::Brass, yellow)[2], 1.0, "a metal with a colour is named after it");
         // Its bare spots are not brightened as a whole picture of metal is.
-        assert!(of(Class::PaintedMetal, steel)[3] < 4.1 && of(Class::Metal, steel)[3] > 11.0);
+        assert!(of(Class::PaintedMetal, steel)[3] < 3.1 && of(Class::Metal, steel)[3] > 11.0);
         // A weapon's stock, a little brighter in the mask than its mean, stays wood.
         assert!(read_look(shape(Class::Weapon, mask).look(), 0.12)[2] < 0.1);
     }

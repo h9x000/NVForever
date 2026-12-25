@@ -92,3 +92,8 @@ architecture\thefort\nv_headpikeskin.dds Organic
 # Copper and brass by their pictures alone.
 clutter\junk\coffeeurn01.dds Brass
 clutter\sunsetsarsaparilladepbadge\nvssdeputybadge.dds Brass
+projectiles\shells.dds Brass
+projectiles\357shell.dds Brass
+
+# Concrete on a model that collides as metal.
+dungeons\metro\platforms\platformwall01.dds Mineral

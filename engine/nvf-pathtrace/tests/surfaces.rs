@@ -30,7 +30,7 @@ const STRIDE: u32 = 18;
 
 /// A look as nvf-assets surface_class.rs packs one: roughness 153 to 51, reflectance 128; metal 0 to
 /// 230 from 64 up; the mask's mean 64, inverse spread 20, full weight; class 1, a gain of about 4.
-const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 204 << 16) as f32];
+const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 102 << 16) as f32];
 const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 16) as f32, (64 | 20 << 8 | 255 << 16) as f32, (1 | 70 << 16) as f32];
 
 struct Case {
@@ -228,6 +228,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
         Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
         Material { base_tex: 0, cutoff: 2.0, ..plain },
+        // 19: rock, darker than its mean of 0.25: a contrast of 1.6 deepens its cracks.
+        Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: [1.0, 1.0, 1.0, (128 | 255 << 8 | 204 << 16) as f32], base: [0.2, 0.1, 0.05, 1.0], ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -280,6 +282,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     let part = 204.0 / 255.0;
     let lift = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(part - 1.0).clamp(0.6, 1.6);
     near(rgb(cases[10].out[0]), std::array::from_fn(|i| (l + (before[i] - l) * part) * lift * FIX[i]), "a texture's correction");
+    let crack = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(0.6);
+    near(rgb(cases[19].out[0]), before.map(|v| v * crack), "a crack deepened");
     near([cases[12].out[1][3], cases[12].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 
