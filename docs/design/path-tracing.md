@@ -159,7 +159,8 @@ Reconstruction or the upscaler.
 - **The low sun's rays** [design, by eye]: by day the air thins out from 6,000 units on; with a low sun it reaches to
   the grid's end, so hills and far houses throw shadows in it. The sky's light in it is cut to a third then and the
   sun's is `rays` times brighter ("Sun rays at sunset" in the window), with no more of it to hide the land; it goes wider round the sun than by day, or it would all stand there as a white glow. As the
-  sun sets, from 3 degrees above to 3 below, the air goes over to the night's.
+  sun sets, from 3 degrees above to 3 below, the air goes over to the night's. With distance it thins, to a half 6,000
+  units off and on from there (`air-low-halves`), so that from a high place the land under a low sun is still seen.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   A shaft painted of several cards is one beam, as bright as the cards together, and at night a tenth.
@@ -192,6 +193,12 @@ Reconstruction or the upscaler.
 - **The weather's own fog** where it ends within 80,000 units (none of this from 150,000; the add-ons' weathers) rises
   evenly under path tracing, not by the weather's power of 0.35 to 0.6, which has a third of it across the street
   (`fog.rs` `weather_power`, tune `weather-fog`, 0: as in the game).
+- **A fog bank** [design]: a weather whose own fog has 0.22 or more at 1,000 units both by day and by night (none below
+  0.16) is fog set on purpose, such as Dead Money's red cloud, and stands in the traced air instead of over the picture
+  (`fog.rs` `banked`, `bank_share`; `fog.wgsl` `pt_fog_bank`). Its colour is the weather's fog colour, its depth follows
+  the weather's share (`fog-bank`), even along the way and in billows that drift; it thins with height. It swallows
+  the lamps' light on the way and scatters some of it on, in the lamp's colour and its own. The clear weathers of the
+  Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear. Not in rooms.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
   water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
@@ -543,7 +550,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-panes`, `air-begins`, `air-room` and `air-sky` (the share taken of what comes from every side),
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `air-low-halves`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray

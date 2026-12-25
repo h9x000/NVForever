@@ -280,13 +280,18 @@ fn pt_mirror_puff(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     return pt_mirror_lit(world, v, v, v, vec3(1.0), 1.0, 0.0, distance).diffuse;
 }
 
+// How much of a lamp's colour the light in a puff loses, as bright as before [design]: it goes from drop to drop and
+// mixes with what comes from every side. All of it on white spray by a torch at night is olive [observed: Zion's falls].
+const PT_MIRROR_PUFF_GREY: f32 = 0.6;
+
 // Smoke, dust, mist and spray, drawn unlit: the colour in the light there and behind the air before it.
 // The texture is painted as the smoke was to look on the screen, so what it sends back of the light is
 // taken as that shade, not as the light the shade stands for: a middle grey is half, soot stays dark.
 // `adds`: the colour is added to the picture, which has that air already.
 fn pt_mirror_smoke(world: vec3<f32>, eye: vec3<f32>, color: vec4<f32>, adds: bool) -> vec4<f32> {
     let air = pt_mirror_air(world, -1.0);
-    let lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * pt_mirror_puff(world, eye) * air.a;
+    let light = pt_mirror_puff(world, eye);
+    let lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY) * air.a;
     return vec4(lit + select(air.rgb, vec3(0.0), adds), color.a);
 }
 

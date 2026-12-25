@@ -4528,6 +4528,7 @@ pub(crate) fn apply_cell_fog_scaled(
     } else {
         let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
         let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
+        let strength = strength * (1.0 - crate::path_tracing::fog::bank_share(sky));
         // Under Physical lighting the game's fog fades far land into the physical dome's
         // horizon colour, the sky behind it (graphics-enhanced.md §3.25). Apply the active
         // preset's sky brightness and saturation to both physical and non-physical fog so the

@@ -20,7 +20,7 @@ pub const MOST_SHAFTS: usize = 64;
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const REACH_FORMAT: TextureFormat = TextureFormat::R32Float;
 
-const MEDIUM_WORDS: usize = 32;
+const MEDIUM_WORDS: usize = 40;
 /// fog.wgsl's `PT_PANES`: an opening is looked at in so many places each way.
 const PANES: u32 = 128;
 const SHAFT_WORDS: usize = 24;
@@ -36,12 +36,29 @@ pub fn fog_text(library: &[&str]) -> String {
     kernel(&parts)
 }
 
+/// A bank of fog that the game sets on purpose, in the air beside its haze and dust.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bank {
+    /// How far off it begins.
+    pub near: f32,
+    /// What a unit of the way takes; 0: no bank.
+    pub extinction: f32,
+    /// The light it shines with by itself, as it shows where it hides everything.
+    pub light: [f32; 3],
+    /// How much of the lamps' light it scatters on, in its own tint.
+    pub scatters: f32,
+    /// It thins above the ground by e every `height`; 0: nowhere.
+    pub height: f32,
+}
+
 /// What the air is made of and how it is averaged: `PtFog`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Medium {
     /// How far the grid reaches, and from where on the air thins out toward it (the same: nowhere).
     pub end: f32,
     pub thins: f32,
+    /// Over how far the air thins to a half, and on to nothing the further off; 0: nowhere.
+    pub halves: f32,
     /// How deep the first cells are against the last: the depth at which they have grown to e times.
     pub near: f32,
     /// The share of the light met that is scattered on, not taken.
@@ -76,6 +93,8 @@ pub struct Medium {
     pub pane_spread: f32,
     /// How far off the air begins: nearer there is next to none, and near things keep their blacks.
     pub begins: f32,
+    /// Dense fog that the game sets on purpose. It is no dust: near things are hidden by it too.
+    pub bank: Bank,
     /// How far the wind has carried it.
     pub drift: [f32; 3],
     /// The new frame's share of the average, and near a light that changes.
@@ -111,6 +130,11 @@ impl Medium {
         out[29] = self.begins.max(0.0).to_bits();
         out[30] = self.sky.to_bits();
         out[31] = self.beams.to_bits();
+        let b = self.bank;
+        let height = if b.height > 0.0 { 1.0 / b.height } else { 0.0 };
+        for (word, value) in out[32..].iter_mut().zip([b.near, b.extinction, height, b.scatters, b.light[0], b.light[1], b.light[2], self.halves.max(0.0)]) {
+            *word = value.to_bits();
+        }
         out
     }
 }
@@ -337,7 +361,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, beams: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0 }, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
         pane_spread: 0.02, begins: 300.0, drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };

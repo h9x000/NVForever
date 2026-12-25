@@ -14,6 +14,10 @@ struct PtFog {
     panes: vec4<f32>,    // how far a window's light spreads a unit of its way; how far off the air begins;
                          // z: the share of `room` that the sky's own light has;
                          // w: how many times more dust the windows' beams meet than the rest of the air
+    bank: vec4<f32>,     // a fog bank the game sets: how far off it begins; what it takes a unit of the way, 0: none;
+                         // how fast it thins with height; how much of the lamps' light it scatters on
+    bank_light: vec4<f32>,    // rgb: the light it shines with by itself; w: over how far the air (not the bank) thins to
+                         // a half, 0: nowhere
     // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
     // light of sky, room and glowing surfaces it takes
 }

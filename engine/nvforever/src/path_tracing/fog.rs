@@ -33,7 +33,7 @@ use fnv_world::lighting::CellLighting;
 use fnv_world::sky::smoothstep;
 use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
+use nvf_pathtrace::fog::{Air, Bank, Fog, Medium, Shaft, MOST_SHAFTS};
 use std::collections::HashMap;
 
 use super::frame::{surfaces, Frame, Work};
@@ -99,6 +99,9 @@ const LOW_SKY_LIGHT: f32 = 0.33;
 /// behind [design, by eye]: the sky's glow round the sun lies behind every shadow in the air, and at 1 the rays
 /// between them are hardly seen.
 pub(super) const RAYS: f32 = 2.0;
+/// Over how far the low sun's air thins to a half, and on from there [design]: the rays that are seen stand within some
+/// thousand units, while over the whole way to the hills as much of it hid four fifths of the land under a high place.
+pub(super) const LOW_HALVES: f32 = 6000.0;
 /// How far onward the air throws the low sun's light, and its even share: wider than by day, or all of it lies
 /// round the sun as a white glow and none is left for the rays.
 const LOW_FORWARD: f32 = 0.6;
@@ -257,6 +260,46 @@ pub(crate) fn weather_power(far: f32, power: f32) -> f32 {
     power + (1.0 - power) * left * tuned("weather-fog", 1.0).clamp(0.0, 1.0)
 }
 
+/// A weather's own fog is a bank of fog, set on purpose, by the share it has this near both by day and by night: none of
+/// one at the first share, all at the second. The Mojave's, Zion's and Big MT's weathers have 0 to 0.15 there, the clear
+/// one of the Lonesome Road 0.07 by day; Dead Money's red ones have 0.22 to 0.94 [observed].
+const BANK: (f32, f32, f32) = (1000.0, 0.16, 0.22);
+/// The optical depth it has over that way, for that share [design]: with the game's own curve and colour, but the traced
+/// picture behind it is brighter than the game's, so that what hides a courtyard's far side there hardly veils it here.
+/// Even, not steep near the eye as the game's curve is: what stands at hand is seen.
+pub(super) const BANK_DEPTH: f32 = 4.0;
+/// How bright its colour stands there [design, by eye]: at 1 the red cloud is a pale pink one, and nothing in it is dark.
+const BANK_LIGHT: f32 = 0.4;
+/// The share of the lamps' light it scatters on, and the height over which it thins by e [design].
+const BANK_SCATTERS: f32 = 0.12;
+const BANK_HEIGHT: f32 = 3000.0;
+
+/// How much of a fog bank a weather's fog makes (its day's and night's near and far, and their powers), 0 to 1.
+fn banked([day_near, day_far, night_near, night_far, day_power, night_power]: [f32; 6]) -> f32 {
+    let share = |near: f32, far: f32, power: f32| (far > near.max(0.0)).then(|| crate::fog::share(near.max(0.0), far, power, BANK.0));
+    let (day, night) = (share(day_near, day_far, day_power), share(night_near, night_far, night_power));
+    // A range that is not set takes the other one, as the weather does.
+    let least = match (day, night) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => 0.0,
+    };
+    smoothstep(BANK.1, BANK.2, least)
+}
+
+/// How much of the sky's fog now stands in the traced air as a bank, 0 to 1: the rest is laid over the picture. None
+/// unless path tracing acts.
+pub(crate) fn bank_share(sky: &crate::sky::SkyState) -> f32 {
+    if !super::on() || sky.interior.is_some() || sky.fog_override.is_some() || tuned("air", 1.0) <= 0.0 || tuned("fog-bank", BANK_DEPTH) <= 0.0 {
+        return 0.0;
+    }
+    let now = banked(sky.weather.fog);
+    sky.look.prev.as_ref().map_or(now, |old| {
+        let before = banked(old.fog);
+        before + (now - before) * sky.look.fade.clamp(0.0, 1.0)
+    })
+}
+
 /// The desert's dust: more with the wind (`wind` a share of the strongest, the game's usual 50 of 255) and
 /// in a storm (`clear`: 1 none, 0 all of one; [`storm`]).
 /// The stronger of the two counts: a storm's wind is what makes it one, and both would hide a wall across the
@@ -293,9 +336,27 @@ struct Place<'w, 's> {
     windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility, &'static GlobalTransform)>,
     fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, crate::fly::WorldCamera>,
     time: Res<'w, Time>,
+    submerged: Option<Res<'w, crate::underwater::CameraSubmerged>>,
 }
 
 impl Place<'_, '_> {
+    /// The bank of fog the weather sets, in the weather's own colour: not the evening's, which the far haze takes.
+    fn bank(&self, sky: &crate::sky::SkyState, part: f32) -> Bank {
+        let (Some((near, far, strength)), power) = (sky.fog(), sky.fog_power()) else { return Bank::default() };
+        let part = part * strength.clamp(0.0, 1.0);
+        if part <= 0.0 || self.submerged.as_ref().is_some_and(|s| s.0) {
+            return Bank::default();
+        }
+        let depth = tuned("fog-bank", BANK_DEPTH).max(0.0) * crate::fog::share(near.max(0.0), far, power, BANK.0);
+        Bank {
+            near: near.clamp(0.0, 0.5 * BANK.0),
+            extinction: part * depth / BANK.0,
+            light: sky.color(fnv_world::sky::ColorType::Fog).map(|v| v.max(0.0) * tuned("fog-bank-light", BANK_LIGHT)),
+            scatters: tuned("fog-bank-lamps", BANK_SCATTERS),
+            height: tuned("fog-bank-height", BANK_HEIGHT),
+        }
+    }
+
     fn seen(&self, kept: &mut Kept) -> Option<Seen> {
         let sky = self.sky.as_deref()?;
         let eye = self.camera.single().ok()?.translation();
@@ -320,15 +381,19 @@ impl Place<'_, '_> {
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
             let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
-            let (range, power) = crate::fog::weather_parts(sky);
-            let clear = range.map_or(1.0, |(near, far, strength)| 1.0 - storm(near, far, power) * strength.clamp(0.0, 1.0));
+            let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
+            let part = bank_share(sky);
+            let bank = self.bank(sky, part);
+            let (_, power) = crate::fog::weather_parts(sky);
+            // What is fog is no dust storm.
+            let clear = range.map_or(1.0, |(near, far, strength)| 1.0 - storm(near, far, power) * strength.clamp(0.0, 1.0) * (1.0 - part));
             let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
             // Far enough with a low sun for the shadows of hills and clouds to stand in the air as rays.
             let low = dusk * smoothstep(SETTLES.0, SETTLES.1, sky.sun_elevation());
             let end = tuned("air-reach", REACH);
             // Of the sky's light it scatters no more.
             let rays = 1.0 + (tuned("rays", RAYS).max(0.0) - 1.0) * low;
-            let medium = Medium { end, albedo: common.albedo * rays, dust_albedo: common.dust_albedo.map(|v| v * rays), thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, ..common };
+            let medium = Medium { end, albedo: common.albedo * rays, dust_albedo: common.dust_albedo.map(|v| v * rays), thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
@@ -355,7 +420,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0 }, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -504,6 +569,31 @@ mod tests {
         }
         assert!(storm(-250.0, 15_000.0, 0.5) > 0.5, "the Lonesome Road's");
         assert_eq!(storm(0.0, 6000.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn a_fog_bank_is_dense_by_day_and_by_night() {
+        // Day near and far, night near and far, their powers [observed].
+        for (name, fog) in [
+            ("the Mojave's clear", [-10.0, 200_000.0, -10.0, 200_000.0, 0.6, 0.5]),
+            ("Searchlight's", [-4000.0, 50_000.0, -4000.0, 50_000.0, 0.5, 0.3]),
+            ("the Narrows' rain", [1000.0, 15_000.0, 1000.0, 15_000.0, 0.35, 0.35]),
+            ("Zion's", [1000.0, 75_000.0, 0.0, 55_000.0, 0.55, 0.47]),
+            ("Big MT's", [4000.0, 50_000.0, 3000.0, 37_500.0, 0.5, 0.5]),
+            ("the Divide's", [-10.0, 75_000.0, -10.0, 100_000.0, 0.6, 0.5]),
+            ("the Lonesome Road's clear", [-10.0, 200_000.0, -1000.0, 9000.0, 0.5, 0.4]),
+        ] {
+            assert_eq!(banked(fog), 0.0, "{name}");
+        }
+        for (name, fog) in [
+            ("the Villa's", [0.0, 75_000.0, 0.0, 75_000.0, 0.35, 0.35]),
+            ("West Town's", [350.0, 15_000.0, 350.0, 15_000.0, 0.21, 0.21]),
+            ("the toxic cloud's", [256.0, 1250.0, 256.0, 1250.0, 0.2, 0.2]),
+        ] {
+            assert!(banked(fog) > 0.95, "{name}");
+        }
+        assert_eq!(banked([0.0; 6]), 0.0);
+        assert!(banked([0.0, 0.0, 0.0, 3000.0, 1.0, 1.0]) > 0.95, "the night's for both");
     }
 
     #[test]
