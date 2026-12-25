@@ -94,14 +94,21 @@ pub(crate) fn evening_clouds(sun: [f32; 3], degrees: f32) -> [f32; 3] {
     let red = sunset();
     let left = 1.0 - (1.0 - fnv_world::sky::smoothstep(CLOUDS_LOSE, 0.0, degrees)) * red;
     let bright = (1.0 + (CLOUD_SETTING_BRIGHT - 1.0) * low_share(degrees) * red) * left;
-    low_sun(sun, degrees - CLOUD_AHEAD, LOW_SUN_SHARE * red, red).map(|v| v * bright)
+    low_sun(sun, at_the_clouds(degrees), LOW_SUN_SHARE * red, red).map(|v| v * bright)
 }
 
 /// The sun's height, degrees, at which they have none of its light left, a little before the march turns to the moon
 /// (cloud_archetypes.rs `CLOUD_TURN_Y`): red clouds stood among the stars otherwise.
 const CLOUDS_LOSE: f32 = -4.8;
-/// How many degrees sooner than the land the clouds are red [design, by eye].
-const CLOUD_AHEAD: f32 = 5.0;
+/// How many degrees higher the sun stands over the clouds' horizon than over the land's: from 2.8 km up
+/// (cloud_archetypes.rs `cloud_altitude_sun_transmittance`) the horizon dips by acos(R / (R + h)) = 1.7 degrees.
+/// So they lose the red a little before the land in the morning and keep it a little longer in the evening.
+const CLOUD_DIP: f32 = 1.7;
+
+/// The sun's height as the clouds have it, with the sun at `degrees` over the land.
+fn at_the_clouds(degrees: f32) -> f32 {
+    degrees + super::settings::tuned("cloud-dip", CLOUD_DIP)
+}
 /// The colour of the sky's light on their shaded sides then, of its own luma, and how much of it is left: a dark
 /// mauve. What the march takes for the light from below is tinted blue, and a violet sky came out as a bright blue.
 const CLOUD_SHADE: [f32; 3] = [1.9, 0.75, 0.75];
@@ -109,7 +116,7 @@ const CLOUD_SHADE_LEFT: f32 = 0.6;
 
 /// The sky's light on the clouds' shaded sides, linear: as given unless path tracing acts.
 pub(crate) fn evening_cloud_shade(sky: [f32; 3], degrees: f32) -> [f32; 3] {
-    let share = evening_share(degrees);
+    let share = evening_share(at_the_clouds(degrees));
     if share <= 0.0 {
         return sky;
     }
@@ -589,7 +596,7 @@ pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
     }
     let lit = (1.0 - degrees / CLOUD_DARK).clamp(0.0, 1.0);
     let low = lit * low_share(degrees);
-    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
+    low_sun(cloud, at_the_clouds(degrees), lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
 }
 
 /// The linear colour of a room's fog: `fog` itself unless path tracing acts.
@@ -827,6 +834,27 @@ mod tests {
             assert_eq!((evening_cloud_shade(blue, 40.0), evening_cloud_shade(blue, -20.0)), (blue, blue));
             let shade = evening_cloud_shade(blue, 8.0);
             assert!(shade[0] > 1.5 * shade[2] && luma(shade) < luma(blue), "{shade:?}");
+        });
+    }
+
+    /// By the sun's height over the land: the clouds are red with it, gold a little later and white by the time the
+    /// land has daylight; they lose the red before the land does, and keep it longer when the sun goes down.
+    #[test]
+    fn the_clouds_turn_with_the_land_and_the_sky() {
+        crate::path_tracing::test_as(false, || {
+            let white = [1.0; 3];
+            let warmth = |c: [f32; 3]| c[2] / c[0];
+            let land = |height: f32| warmth(low_sun(white, height, LOW_SUN_SHARE, 1.0));
+            let cloud = |height: f32| warmth(evening_clouds(white, height));
+            assert!(cloud(4.0) < 0.1 && cloud(8.0) < 0.1, "red with a low sun");
+            assert!((0.45..0.8).contains(&cloud(19.0)), "gold once the dome is blue: {}", cloud(19.0));
+            assert!(cloud(25.0) > 0.9 && evening_cloud_shade([0.2, 0.3, 0.6], 18.0) == [0.2, 0.3, 0.6], "then white, their shade the sky's");
+            for height in 9..29 {
+                let height = height as f32;
+                assert!(cloud(height) >= land(height), "{height}: {} {}", cloud(height), land(height));
+                assert!(cloud(height) - land(height) < 0.2, "{height}: but not far from it");
+                assert!(cloud(height + 1.0) >= cloud(height), "{height}: one way only");
+            }
         });
     }
 
