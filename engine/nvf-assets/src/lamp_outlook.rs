@@ -34,14 +34,14 @@ const WRONG: (f32, f32) = (0.08, 0.2);
 const RIM: f32 = 48.0;
 /// And so much past it, for the ways hardest by the rim are not asked.
 const PAST: f32 = 3.0;
-/// No cone is narrower than all that the opening faces. The housing's inside is lit too and gives light past
-/// the way out that the glass itself sees, and from the rim nothing of the housing is in the way; by the
-/// glass alone the walls of a room under ceiling tubes were black [design].
-const NARROW: f32 = 0.0;
+/// No cone's edge is nearer its axis than this, a little behind the opening. The housing's inside is lit too,
+/// tubes and grids give to their sides, and a lamp is no point: its light fades over the plane of the
+/// opening and has no edge on a wall [design: with an edge at that plane, the walls of a low room had a
+/// third of their light and a dark wedge over it].
+const NARROW: f32 = -0.3;
 /// The cone's soft part, of the way from its edge to its axis (`pt_lamp_cone`, nvf-pathtrace light.wgsl,
-/// squares it). Tubes and bulbs give to their sides as well, not by the cosine as a flat glass [design: by
-/// that, the walls beside ceiling tubes were too dark].
-const SOFT: f32 = 0.3;
+/// squares it) [design]: whole from some 9 degrees before the plane of the opening on.
+const SOFT: f32 = 0.35;
 
 /// The triangles of a lamp's shape in its own space, for [`Outlook::of`].
 #[derive(Clone, Debug, PartialEq)]
@@ -293,10 +293,13 @@ mod tests {
         let (glass, housing) = tube_lamp();
         let Outlook::Cone { at, out, cos_outer, cos_inner } = of(glass, housing) else { panic!("a cone") };
         assert!(out.z < -0.98 && at.z <= 0.0 && at.z > -6.0 && at.truncate().length() < 6.0, "{at} {out}");
-        assert!((-0.05..=0.0).contains(&cos_outer) && cos_inner > cos_outer && cos_inner < 1.0, "{cos_outer}");
-        // The housing's own outside is dark, wherever on it.
-        for p in [Vec3::new(0.0, 14.0, 6.0), Vec3::new(50.0, -14.0, 1.0), Vec3::new(0.0, 0.0, 12.0)] {
-            assert!((p - at).normalize().dot(out) <= cos_outer + 1e-3, "{p}");
+        assert!(cos_outer == NARROW && (0.1..0.2).contains(&cos_inner), "{cos_outer} {cos_inner}");
+        // The housing's own outside is dark, but for a gleam along its rim: beside what a point as near
+        // before the lamp gets.
+        for (p, normal) in [(Vec3::new(0.0, 14.0, 6.0), Vec3::Y), (Vec3::new(50.0, -14.0, 1.0), Vec3::NEG_Y), (Vec3::new(63.0, 0.0, 4.0), Vec3::X), (Vec3::new(0.0, 0.0, 12.0), Vec3::Z)] {
+            let way = (p - at).normalize();
+            let given = ((way.dot(out) - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0).powi(2) * (-way).dot(normal).max(0.0);
+            assert!(given < 0.1, "{p}: {given}");
         }
     }
 

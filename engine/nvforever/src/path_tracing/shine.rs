@@ -108,9 +108,14 @@ const ALONE: (f32, [f32; 3]) = (8.0, [1.0, 0.93, 0.8]);
 /// strength 1, cut at the last [design: the game's own beside its lamps are 1 to 2, cut at 160 to 256].
 const KIN: (f32, f32) = (2000.0, 256.0);
 const NO_KIN: (f32, f32) = (1.5, 200.0);
-/// How much stronger a light is out of its housing's opening: the half that falls on the housing comes back
-/// out of it, less what the metal keeps, about half [design]. Tune `lamp-hood`.
-pub(super) const HOOD: f32 = 1.5;
+/// How strong a light is out of its housing's opening, beside the same light all round [design]. Tune
+/// `lamp-hood`.
+pub(super) const HOOD: f32 = 1.0;
+/// And how much further it reaches, as strong near the lamp. The game cuts a light at its range, often where a
+/// room's walls begin, and what lit these was the ceiling right over the lamp, by its bounce. Out of a housing
+/// that light goes to the walls and the floor itself [design: the walls of a low room come out some 1.3 times
+/// as bright as before, and without this at 0.4]. Tune `lamp-far`.
+pub(super) const FAR: f32 = 1.4;
 /// How far behind a lamp's opening a light may hang and still be the one that shines out of it: many are set
 /// into the housing, and some a little over it [design].
 const BEHIND: f32 = 24.0;
