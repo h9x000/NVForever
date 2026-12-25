@@ -74,8 +74,14 @@ const PT_FOG_FILL_NEAR: f32 = 0.4;
 const PT_FOG_GLOWS: u32 = 4u;
 // How far the sky's light in the air goes to grey [design]: dust is no blue haze.
 const PT_FOG_SKY_GREY: f32 = 0.7;
-// A shaft's border, as a share of its half width, over which it fades.
+// A shaft's border, as a share of its half width, over which it fades: in the opening and at its end. What
+// it gains it gains on both sides: a dirty pane and a hazy sky spread the light, and windows side by side
+// melt into each other away from their wall [design].
 const PT_SHAFT_SOFT: f32 = 0.25;
+const PT_SHAFT_SOFT_END: f32 = 0.9;
+// Where along it, as a share of its length, the light begins to go, and where none is left [design].
+const PT_SHAFT_FADE: f32 = 0.3;
+const PT_SHAFT_GONE: f32 = 1.7;
 
 // L. Henyey and J. Greenstein's phase function [documented]; `cosine` between the light's way and the
 // way to the eye. Its mean over the sphere is 1 / 4 pi.
@@ -122,17 +128,18 @@ fn pt_fog_shaft(s: PtShaft, p: vec3<f32>, view: vec3<f32>) -> PtAirLight {
     let across = vec2(dot(rel, s.u), dot(rel, s.v));
     let along = dot(rel, s.axis) - dot(across, vec2(s.lean_u, s.lean_v));
     let t = along / s.length;
-    if t <= 0.0 || t >= 1.5 {
+    if t <= 0.0 || t >= PT_SHAFT_GONE {
         return out;
     }
     let size = max(mix(s.halves.xy, s.halves.zw, t), vec2(1e-2));
     let place = across / size;
-    let edge = 1.0 - smoothstep(vec2(1.0 - PT_SHAFT_SOFT), vec2(1.0), abs(place));
-    let share = edge.x * edge.y * (1.0 - smoothstep(0.8, 1.5, t));
+    let soft = mix(PT_SHAFT_SOFT, PT_SHAFT_SOFT_END, min(t, 1.0));
+    let edge = 1.0 - smoothstep(vec2(1.0 - soft), vec2(1.0 + soft - PT_SHAFT_SOFT), abs(place));
+    let share = edge.x * edge.y * (1.0 - smoothstep(PT_SHAFT_FADE, PT_SHAFT_GONE, t));
     if share <= 0.0 {
         return out;
     }
-    let from_at = place * s.halves.xy;
+    let from_at = clamp(place, vec2(-1.0), vec2(1.0)) * s.halves.xy;
     let to = s.a + s.u * from_at.x + s.v * from_at.y + s.axis * dot(from_at, vec2(s.lean_u, s.lean_v)) - p;
     let d = max(length(to), 1e-3);
     out.dir = to / d;

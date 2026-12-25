@@ -609,9 +609,12 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3] };
     let mut run = Run::new(rig, [640, 360]);
     run.medium = Some((medium, vec![shaft], false));
-    // The way through it, its soft border (a quarter of the half width) counted half.
+    // The way through it, its soft border (a quarter of the half width in the opening, and what it gains
+    // from there on both sides alike) counted half; and what is left of its light so far in.
     let thick = 80.0 * (1.0 - 0.25 * 0.5);
-    let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * (-medium.extinction * 480.0).exp());
+    let gone = (395.0_f32 / 600.0 - 0.3) / (1.7 - 0.3);
+    let left = 1.0 - gone * gone * (3.0 - 2.0 * gone);
+    let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * left * (-medium.extinction * 480.0).exp());
     for (name, post) in [("open", false), ("a post in it", true)] {
         let mut plan = Plan { lamps: vec![], ..dark_room(false) };
         plan.objects.truncate(1);

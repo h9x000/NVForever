@@ -93,8 +93,9 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
 /// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon and
-/// Doc Mitchell's house at noon with the air at three quarters: plain against the dark, no white sheet [design].
-pub(super) const WINDOW: f32 = 50.0;
+/// Doc Mitchell's house at noon with the air at three quarters: seen against the dark, the seats behind it
+/// clear [design].
+pub(super) const WINDOW: f32 = 20.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
