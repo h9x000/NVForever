@@ -17,6 +17,7 @@ pub mod guides;
 pub mod layout;
 pub mod mirror;
 pub mod scene;
+pub mod sky;
 pub mod surface;
 pub mod trace;
 pub mod water_guides;
