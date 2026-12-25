@@ -125,10 +125,10 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 /// Pale tan: the share of the light met that it scatters on.
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
-/// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon and
-/// Doc Mitchell's house at noon with the air at three quarters: seen against the dark, the seats behind it
+/// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon at noon:
+/// each row of panes throws a beam that is seen against the dark, the seats behind it
 /// clear [design].
-pub(super) const WINDOW: f32 = 20.0;
+pub(super) const WINDOW: f32 = 45.0;
 /// The share of it at night: a window's weather can keep nearly its noon's sunlight then [observed: the
 /// saloon's, 23:00].
 const WINDOW_NIGHT: f32 = 0.1;
