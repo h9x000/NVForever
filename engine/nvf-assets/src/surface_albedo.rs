@@ -93,9 +93,7 @@ const PICTURES: &[&str] = &[
 pub(crate) fn is_picture(path: &str) -> bool {
     let path = path.to_ascii_lowercase().replace('/', "\\");
     let file = path.rsplit('\\').next().unwrap_or(&path);
-    // A road sign for falling rock is no rock; the boards the signs hang on are wood.
-    let sign = path.split('\\').rev().skip(1).any(|folder| folder.starts_with("sign")) && !file.contains("wood");
-    sign || PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood")))
+    PICTURES.iter().any(|word| file.contains(word) && !(*word == "sign" && file.contains("design")) && !(*word == "light" && file.contains("lightwood")))
 }
 
 fn range(path: &str, class: Class) -> Option<Range> {
@@ -104,6 +102,10 @@ fn range(path: &str, class: Class) -> Option<Range> {
     }
     let path = path.to_ascii_lowercase().replace('/', "\\");
     let file = path.rsplit('\\').next().unwrap_or(&path);
+    // A road sign for falling rock is no rock; the boards the signs hang on are wood.
+    if path.split('\\').rev().skip(1).any(|folder| folder.starts_with("sign")) && !file.contains("wood") {
+        return None;
+    }
     let own = |low, high, saturation| Some(Range { low, high, saturation, hue: None, cracks: 1.0 });
     match class {
         Class::Mineral => {
@@ -267,6 +269,13 @@ mod tests {
         assert!(dark < own && own < bright);
         assert!(bright / dark < 0.60 / 0.06 * 0.55, "{dark} {own} {bright}");
         assert_eq!(correction_of(path, Class::Mineral, &picture(0.27, GREY.colour, 0.08), 1.0), Vec4::ZERO);
+    }
+
+    #[test]
+    fn a_sign_named_for_rock_is_no_rock() {
+        assert_eq!(range(r"textures\clutter\signnv\fallingrock.dds", Class::Mineral), None);
+        assert!(range(r"textures\clutter\signnv\vavbbwood.dds", Class::Wood).is_some(), "the board is wood");
+        assert!(range(r"textures\landscape\rockcanyon01.dds", Class::Mineral).is_some());
     }
 
     #[test]
