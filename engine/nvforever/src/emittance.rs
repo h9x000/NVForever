@@ -379,8 +379,12 @@ pub(crate) fn update_emittance(
         state.sources.iter().filter_map(|(&k, s)| Some((k, color(s.as_ref()?, &sky)))).collect();
     state.applied = colors.iter().map(|(&k, (_, d))| (k, [d.red, d.green, d.blue])).collect();
     note_weather_sources(&mut state, &sky);
+    // Path tracing lights the room by a window's panes, in their colour.
+    let traced = crate::path_tracing::on() && sky.interior.is_some();
     for d in &state.driven {
         let Some(&(e, _)) = colors.get(&d.source) else { continue };
+        let window = traced && matches!(state.sources.get(&d.source), Some(Some(Source::Weather(..))));
+        let e = if window { crate::path_tracing::lights::window_white(e) } else { e };
         // Only a colour that changes is written: taking the material mutably marks it
         // changed, and its bindless slab is sent to the GPU again whatever was written.
         let Some(m) = materials.get(&d.copy) else { continue };

@@ -3,6 +3,7 @@
 //! ([`Frame`]) and the pieces the kernels here and in [`crate::denoise`] are made of.
 
 use crate::aim::{self, AIM, Aim, CACHE, CACHE_CELLS, Listed, SOURCE};
+use crate::fog::{WINDOW, Windows};
 use crate::layout::{FRAME_WORDS, kernel};
 use wgpu::{BindingType, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
@@ -110,13 +111,13 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, PATH, SCATTER, TRACE]);
+    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, WINDOW, PATH, SCATTER, TRACE]);
     kernel(&parts)
 }
 
 fn gather_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, PATH, GATHER]);
+    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, WINDOW, PATH, GATHER]);
     kernel(&parts)
 }
 
@@ -278,11 +279,12 @@ impl Raw {
     }
 }
 
-/// What is traced: the scene's bind groups (1 and 2), and the glowing surfaces listed of it.
+/// What is traced: the scene's bind groups (1 and 2), the glowing surfaces listed of it, and its windows, if any.
 #[derive(Clone, Copy)]
 pub struct Traced<'a> {
     pub groups: [&'a wgpu::BindGroup; 2],
     pub listed: &'a Listed,
+    pub windows: Option<&'a Windows>,
 }
 
 /// The tracing kernel, and what aims its rays.
@@ -293,23 +295,24 @@ pub struct Tracer {
     resolve: Kernel,
     /// The light cache's samples of a frame; the cache itself is [`Aim`]'s.
     samples: wgpu::Buffer,
+    no_windows: Windows,
 }
 
 impl Tracer {
     /// `scene` and `arrays`: the layouts of [`crate::SceneLayouts`], or ones made alike. Takes
     /// seconds where the driver has not seen the kernel: on a thread of its own.
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
-        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]);
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]).read().volume().sampler();
         let aimed = aim::layout(device);
         let kernel = Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?;
-        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).buffer();
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).buffer().read().volume().sampler();
         let gather = Kernel::new(device, "pt_cache_gather", "pt_cache_gather", gather_text(library), &entries, &[scene, arrays, &aimed], cache)?;
         let resolve = Kernel::new(device, "pt_cache_resolve", "pt_cache_resolve", resolve_text(), &Entries::new(ShaderStages::COMPUTE).buffer().buffer(), &[], cache)?;
         let aim = Aim::new(device, scene, arrays, library, cache)?;
         let samples = crate::scoped(device, "pt_cache_new", || {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_cache_new"), size: 4 * u64::from(CACHE_SAMPLE_WORDS * CACHE_CELLS), usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
         })?;
-        Ok(Tracer { kernel, aim, gather, resolve, samples })
+        Ok(Tracer { kernel, aim, gather, resolve, samples, no_windows: Windows::none(device) })
     }
 
     /// Group 3's maker: its tables are the frame's once [`Self::record`] has run.
@@ -330,6 +333,7 @@ impl Tracer {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth]).map(|v| wgpu::BindingResource::TextureView(v)));
         own.push(self.samples.as_entire_binding());
+        own.extend(scene.windows.unwrap_or(&self.no_windows).resources());
         let own = group(device, "pt_cache_gather", &self.gather.layout, own);
         self.gather.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size.map(|s| s.div_ceil(CACHE_BLOCK)));
         let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding()]);
@@ -342,6 +346,7 @@ impl Tracer {
     pub fn rays(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: &Traced, aimed: &wgpu::BindGroup, out: &Raw) {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
+        own.extend(scene.windows.unwrap_or(&self.no_windows).resources());
         let own = group(device, "pt_trace", &self.kernel.layout, own);
         self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], aimed], out.size);
     }

@@ -318,7 +318,8 @@ pub(super) struct Shines {
     pieces: HashMap<Entity, Piece>,
     /// The pieces of a reference that count: those that are lit, or else the pale ones and the cards.
     of: HashMap<u32, Vec<(Entity, Rule)>>,
-    models: HashMap<u32, (Named, bool)>,
+    /// By reference: what its model is, whether it is a bulb, and whether it burns.
+    models: HashMap<u32, (Named, bool, bool)>,
     /// The shapes of models named for a bulb, and their references.
     glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
@@ -359,6 +360,12 @@ impl Shines {
         self.lamps.get(&lamp).map_or(Source::Unknown, |p| if p.long { Source::Tube } else { Source::Bulb })
     }
 
+    /// Whether the lamp found for the light `lamp` is a flame's: an oil lamp's light can hang too far over it for
+    /// lamp_source.rs.
+    pub(super) fn burns(&self, lamp: Entity) -> bool {
+        self.lamps.get(&lamp).and_then(|p| self.models.get(&p.reference)).is_some_and(|m| m.2)
+    }
+
     /// The middle of the part found for `lamp`, and that lamp's reference.
     pub(super) fn part_of(&self, lamp: Entity) -> Option<(Vec3, u32)> {
         self.lamps.get(&lamp).map(|p| (p.at, p.reference))
@@ -392,6 +399,7 @@ type LampParts<'a> = (Entity, &'a GlobalTransform, &'a InheritedVisibility, Opti
 pub(super) struct Things<'w, 's> {
     new: Query<'w, 's, Shape<'static>, NewShape>,
     boxes: Query<'w, 's, (&'static GlobalTransform, &'static Aabb), With<LightFixture>>,
+    made_of: Query<'w, 's, &'static MeshMaterial3d<NifMaterial>, With<LightFixture>>,
     references: Query<'w, 's, &'static RefVisual>,
     lamps: Query<'w, 's, LampParts<'static>, With<SessionLight>>,
     tags: Query<'w, 's, &'static mut MeshTag, With<LightFixture>>,
@@ -520,12 +528,12 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         shines.bulbs.retain(|(shape, _), _| *shape != entity);
     }
     for (entity, material, reference) in &things.new {
-        let (name, bulb) = *shines.models.entry(reference.0).or_insert_with(|| {
+        let (name, bulb, _) = *shines.models.entry(reference.0).or_insert_with(|| {
             let model = things.world.as_deref().and_then(|w| {
                 let placed = w.index.placement(w.lo, w.schema, reference.0)?;
                 fnv_world::placed::base_object(w.lo, w.schema, placed.base?)?.model
             });
-            model.map_or((Named::Lamp, false), |m| (named(&m), is_bulb(&m)))
+            model.map_or((Named::Lamp, false, false), |m| (named(&m), is_bulb(&m), super::lamp_source::flame(&m)))
         });
         if bulb {
             turned |= shines.glass.insert(entity, reference.0).is_none();
@@ -559,7 +567,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
     let exposure = exposure.copied().unwrap_or_default().exposure();
     // As bright on the screen whatever the look's own exposure for this place and hour.
     let shine = shine * (-grading.map_or(0.0, |g| g.global.exposure).clamp(-2.0, 2.0)).exp2();
-    // Pale glass where the lamps are off by day, but for flames (lights.rs).
+    // Dark glass where the lamps are off by day, but for flames (lights.rs).
     let by_day = super::lights::ByDay::now(super::lights::room_day(things.sky.as_deref(), things.emittance.as_deref())).bulbs;
     let flames = shine;
     let shine = shine * by_day;
@@ -575,7 +583,7 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             (None, None) => continue,
         };
         let Some(pair) = shines.lamps.get(&lamp).copied().filter(|p| !p.far || things.sources.by_part(lamp)) else { continue };
-        let shine = if things.sources.flame(lamp) { flames } else { shine };
+        let shine = if things.sources.flame(lamp) || shines.burns(lamp) { flames } else { shine };
         // The colour the tracer gives it (lights.rs).
         let light = whites.lamp(lamp_light(color.to_linear(), intensity, exposure), if things.sources.flame(lamp) { Source::Flame } else { shines.source(lamp) });
         let bright = if shown.get() { luma(light) } else { 0.0 };
@@ -669,6 +677,19 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         shines.wanted.insert((*shape, *number), (*spot, word));
         for &(glass, _) in shines.of.get(glass).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
             now.insert(glass, (ALONE.0 * shine, word));
+        }
+    }
+
+    // And where the lamps are off, those that glow by their own paint alone: a hall's long tubes, a lamp no light
+    // stands near. Not what burns, and no pane the daylight lights.
+    if by_day < 0.5 {
+        let word = word(Rule::Lit, warm, ALONE.0 * shine);
+        for (&shape, piece) in &shines.pieces {
+            let burns = shines.models.get(&piece.reference).is_some_and(|m| m.2);
+            let pane = || things.made_of.get(shape).is_ok_and(|m| things.emittance.as_ref().is_some_and(|e| e.drives(m.0.id())));
+            if piece.rule == Rule::Lit && !burns && !now.contains_key(&shape) && !pane() {
+                now.insert(shape, (ALONE.0 * shine, word));
+            }
         }
     }
 

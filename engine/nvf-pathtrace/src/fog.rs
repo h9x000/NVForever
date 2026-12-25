@@ -1,6 +1,6 @@
 //! The light in the air (`fog.wgsl`): its grid in the view, the frame's row ([`Medium`]), the shafts
-//! daylight throws through windows ([`Shaft`]), and the passes that fill it, between the trace and the
-//! composite.
+//! daylight throws through windows ([`Shaft`], [`Windows`]), and the passes that fill it, between the trace and the
+//! composite. The windows light the surfaces too (`window.wgsl`), so they are looked at ahead of the trace.
 
 use crate::aim::{self, AIM, SOURCE};
 use crate::layout::{bytes, kernel};
@@ -10,6 +10,8 @@ use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureSampleType, Text
 /// fog_grid.wgsl: how the grid lies in the view, for its kernels and the composite.
 pub(crate) const GRID: &str = include_str!("fog_grid.wgsl");
 const FOG: &str = include_str!("fog.wgsl");
+/// window.wgsl: the windows' daylight, for the kernels here and those that trace.
+pub(crate) const WINDOW: &str = include_str!("window.wgsl");
 
 /// The grid's cells: across, down, away.
 pub const CELLS: [u32; 3] = [160, 88, 64];
@@ -23,7 +25,7 @@ const REACH_FORMAT: TextureFormat = TextureFormat::R32Float;
 const MEDIUM_WORDS: usize = 32;
 /// fog.wgsl's `PT_PANES`: an opening is looked at in so many places each way.
 const PANES: u32 = 128;
-const SHAFT_WORDS: usize = 24;
+const SHAFT_WORDS: usize = 28;
 /// `PtFog::flags`: nothing of the frame before is taken.
 const RESET: u32 = 1;
 /// `PtFog::flags`: fewer than [`NEW_FRAMES`] since then, so each cell takes several points.
@@ -32,7 +34,7 @@ const NEW_FRAMES: u32 = 6;
 
 pub fn fog_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, GRID, FOG]);
+    parts.extend([COMMON, AIM, LAMP_RAY, SOURCE, GRID, WINDOW, FOG]);
     kernel(&parts)
 }
 
@@ -127,8 +129,10 @@ pub struct Shaft {
     pub half_b: [f32; 2],
     /// How far the opening leans along `axis` a unit of `u` and of `v`.
     pub lean: [f32; 2],
-    /// The irradiance on a surface facing it in the opening.
+    /// The irradiance on a surface facing it in the opening, for the air.
     pub light: [f32; 3],
+    /// How many times that a surface gets, and how far the light spreads a unit of its way then (the tangent).
+    pub falls: [f32; 2],
 }
 
 impl Shaft {
@@ -136,7 +140,7 @@ impl Shaft {
     fn words(&self, look: bool) -> [u32; SHAFT_WORDS] {
         let ([ax, ay, az], [dx, dy, dz], [ux, uy, uz], [vx, vy, vz], [r, g, b]) = (self.a, self.axis, self.u, self.v, self.light);
         let ([a0, a1], [b0, b1], [lu, lv]) = (self.half_a, self.half_b, self.lean);
-        [ax, ay, az, self.length, dx, dy, dz, lu, ux, uy, uz, lv, vx, vy, vz, if look { 1.0 } else { 0.0 }, a0, a1, b0, b1, r, g, b, 0.0].map(f32::to_bits)
+        [ax, ay, az, self.length, dx, dy, dz, lu, ux, uy, uz, lv, vx, vy, vz, if look { 1.0 } else { 0.0 }, a0, a1, b0, b1, r, g, b, 0.0, self.falls[0], self.falls[1].max(0.0), 0.0, 0.0].map(f32::to_bits)
     }
 }
 
@@ -169,8 +173,7 @@ pub struct Air {
 
 impl Air {
     fn new(device: &wgpu::Device, cells: [u32; 3]) -> Air {
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("pt_fog"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Air { row: row(device), sum: volume(device, "pt_fog_sum", cells), sampler }
+        Air { row: row(device), sum: volume(device, "pt_fog_sum", cells), sampler: linear(device, "pt_fog") }
     }
 
     /// None at all: a row of zeros says the grid ends at the eye.
@@ -184,19 +187,27 @@ impl Air {
     }
 }
 
-/// Which openings are looked at anew: those that moved or are new, and one more each frame, in turn, for what
-/// changes in them unasked (a scene still loading, a finer texture, a shutter).
+/// Which openings are looked at anew: those that moved or are new, and one more in turn, for what changes in them
+/// unasked (a scene still loading, a finer texture, a shutter): each frame while they are new, then every
+/// [`LOOKS_EVERY`]th.
 #[derive(Default)]
 struct Looks {
     held: Vec<Shaft>,
     next: usize,
+    /// Frames since one was new.
+    calm: u32,
 }
+
+const LOOKS_EVERY: u32 = 8;
+/// So many frames an opening is new: its textures come in then.
+const LOOKS_NEW: u32 = 300;
 
 impl Looks {
     fn take(&mut self, shafts: &[Shaft]) -> Vec<bool> {
-        let same = |a: &Shaft, b: &Shaft| Shaft { light: b.light, ..*a } == *b;
+        let same = |a: &Shaft, b: &Shaft| Shaft { light: b.light, falls: b.falls, ..*a } == *b;
         let mut out: Vec<bool> = shafts.iter().enumerate().map(|(i, s)| !self.held.get(i).is_some_and(|h| same(h, s))).collect();
-        if !out.is_empty() {
+        self.calm = if out.contains(&true) { 0 } else { self.calm.saturating_add(1) };
+        if !out.is_empty() && (self.calm < LOOKS_NEW || self.calm.is_multiple_of(LOOKS_EVERY)) {
             self.next = (self.next + 1) % out.len();
             out[self.next] = true;
         }
@@ -205,7 +216,71 @@ impl Looks {
     }
 }
 
-/// The grid's textures: 69 MiB, and 16 for the windows.
+/// A room's windows: 16 MiB.
+pub struct Windows {
+    /// A row of length 0 ends them.
+    shafts: wgpu::Buffer,
+    looks: Looks,
+    /// Whether one is looked at this frame.
+    looking: bool,
+    /// What of each opening lets light in: as the rays found it, and spread.
+    seen: TextureView,
+    panes: TextureView,
+    sampler: wgpu::Sampler,
+    /// The kernels' own group has the air's row, of which the looks take nothing.
+    row: wgpu::Buffer,
+}
+
+impl Windows {
+    pub fn new(device: &wgpu::Device) -> Windows {
+        Windows::sized(device, [PANES, PANES, MOST_SHAFTS as u32])
+    }
+
+    /// None at all: the rows are zeros.
+    pub(crate) fn none(device: &wgpu::Device) -> Windows {
+        Windows::sized(device, [1; 3])
+    }
+
+    fn sized(device: &wgpu::Device, map: [u32; 3]) -> Windows {
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        Windows {
+            shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
+            looks: Looks::default(),
+            looking: false,
+            seen: volume(device, "pt_fog_panes", map),
+            panes: volume(device, "pt_fog_panes_soft", map),
+            sampler: linear(device, "pt_windows"),
+            row: row(device),
+        }
+    }
+
+    /// The frame's windows, the first [`MOST_SHAFTS`].
+    pub fn write(&mut self, queue: &wgpu::Queue, shafts: &[Shaft]) {
+        let shafts = &shafts[..shafts.len().min(MOST_SHAFTS)];
+        let looks = self.looks.take(shafts);
+        self.looking = looks.contains(&true);
+        let mut words: Vec<u32> = shafts.iter().zip(looks).flat_map(|(s, look)| s.words(look)).collect();
+        if shafts.len() < MOST_SHAFTS {
+            words.extend([0; SHAFT_WORDS]);
+        }
+        queue.write_buffer(&self.shafts, 0, &bytes(&words));
+    }
+
+    fn count(&self) -> usize {
+        self.looks.held.len()
+    }
+
+    /// `pt_shafts`, `pt_light_panes`, `pt_light_sampler`.
+    pub(crate) fn resources(&self) -> [BindingResource<'_>; 3] {
+        [self.shafts.as_entire_binding(), BindingResource::TextureView(&self.panes), BindingResource::Sampler(&self.sampler)]
+    }
+}
+
+fn linear(device: &wgpu::Device, label: &str) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor { label: Some(label), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() })
+}
+
+/// The grid's textures: 69 MiB.
 pub struct Fog {
     air: Air,
     reach: TextureView,
@@ -218,16 +293,10 @@ pub struct Fog {
     last: usize,
     /// Frames since the last reset, up to [`NEW_FRAMES`].
     age: u32,
-    shafts: wgpu::Buffer,
-    looks: Looks,
-    /// What of each opening lets light in: as the rays found it, and spread.
-    seen: TextureView,
-    panes: TextureView,
 }
 
 impl Fog {
     pub fn new(device: &wgpu::Device) -> Fog {
-        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         Fog {
             air: Air::new(device, SUM_CELLS),
             reach: texture(device, "pt_fog_reach", [CELLS[0], CELLS[1]], REACH_FORMAT),
@@ -236,24 +305,14 @@ impl Fog {
             clear: ["pt_fog_clear_a", "pt_fog_clear_b"].map(|label| volume(device, label, CELLS)),
             last: 0,
             age: 0,
-            shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
-            looks: Looks::default(),
-            seen: volume(device, "pt_fog_panes", [PANES, PANES, MOST_SHAFTS as u32]),
-            panes: volume(device, "pt_fog_panes_soft", [PANES, PANES, MOST_SHAFTS as u32]),
         }
     }
 
-    /// The frame's rows; `reset`: nothing of the frame before is taken.
-    pub fn write(&mut self, queue: &wgpu::Queue, medium: &Medium, shafts: &[Shaft], reset: bool) {
+    /// The frame's row; `reset`: nothing of the frame before is taken. `windows`: as given to [`Fogger::record`].
+    pub fn write(&mut self, queue: &wgpu::Queue, medium: &Medium, windows: Option<&Windows>, reset: bool) {
         self.age = if reset { 0 } else { (self.age + 1).min(NEW_FRAMES) };
         let flags = if reset { RESET } else { 0 } | if self.age < NEW_FRAMES { NEW } else { 0 };
-        let shafts = &shafts[..shafts.len().min(MOST_SHAFTS)];
-        queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(shafts.len(), flags)));
-        let looks = self.looks.take(shafts);
-        if !shafts.is_empty() {
-            let words: Vec<u32> = shafts.iter().zip(looks).flat_map(|(s, look)| s.words(look)).collect();
-            queue.write_buffer(&self.shafts, 0, &bytes(&words));
-        }
+        queue.write_buffer(&self.air.row, 0, &bytes(&medium.words(windows.map_or(0, Windows::count), flags)));
     }
 
     pub fn air(&self) -> &Air {
@@ -274,6 +333,7 @@ pub struct Fogger {
     reach: Kernel,
     light: Kernel,
     sum: Kernel,
+    no_windows: Windows,
 }
 
 impl Fogger {
@@ -287,34 +347,31 @@ impl Fogger {
         let soft = rows().read().volume().volume_output(FORMAT);
         let sum = rows().read().volume().sampler().volume().volume().volume_output(FORMAT);
         let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
-        Ok(Fogger { panes: make("pt_fog_panes", &panes)?, soft: make("pt_fog_panes_soft", &soft)?, reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
+        Ok(Fogger { panes: make("pt_fog_panes", &panes)?, soft: make("pt_fog_panes_soft", &soft)?, reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)?, no_windows: Windows::none(device) })
     }
 
-    /// The frame's light in the air, after [`Fog::write`] and the tracer. `depth`: the surfaces'; `groups`:
-    /// the scene's, its arrays' and [`crate::aim::Aim::group`]'s. A frame left out must be followed by one
-    /// that is written with `reset`.
-    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, depth: &TextureView, groups: [&wgpu::BindGroup; 3], fog: &mut Fog) {
-        let [scene, arrays, aimed] = groups;
+    /// Looks at the openings whose turn it is, after [`Windows::write`] and ahead of the tracer. `groups` as for
+    /// [`Fogger::record`].
+    pub fn look(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, groups: [&wgpu::BindGroup; 3], windows: &Windows) {
+        if !windows.looking {
+            return;
+        }
+        let view = BindingResource::TextureView;
+        let rows = || vec![frame.as_entire_binding(), windows.row.as_entire_binding(), windows.shafts.as_entire_binding(), view(&windows.seen)];
+        let size = [PANES.div_ceil(8), PANES.div_ceil(8), windows.count() as u32];
+        run(device, encoder, &self.panes, rows(), groups, size);
+        run(device, encoder, &self.soft, [rows(), vec![view(&windows.panes)]].concat(), groups, size);
+    }
+
+    /// The frame's light in the air, after [`Fog::write`] and the tracer, up to the surfaces' depth. `groups`: the
+    /// scene's, its arrays' and [`crate::aim::Aim::group`]'s. A frame left out must be followed by one that is
+    /// written with `reset`.
+    pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, groups: [&wgpu::BindGroup; 3], (depth, windows): (&TextureView, Option<&Windows>), fog: &mut Fog) {
         let view = BindingResource::TextureView;
         let rows = || vec![frame.as_entire_binding(), fog.air.row.as_entire_binding()];
-        let windows = || vec![fog.shafts.as_entire_binding(), view(&fog.panes), BindingResource::Sampler(&fog.air.sampler)];
+        let windows = || windows.unwrap_or(&self.no_windows).resources().to_vec();
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
-        let mut run = |kernel: &Kernel, own: Vec<BindingResource<'_>>, groups: [u32; 3]| {
-            let own = group(device, kernel.label, &kernel.layout, [rows(), own].concat());
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(kernel.label), timestamp_writes: None });
-            pass.set_pipeline(&kernel.pipeline);
-            for (i, group) in [&own, scene, arrays, aimed].into_iter().enumerate() {
-                pass.set_bind_group(i as u32, group, &[]);
-            }
-            let [x, y, z] = groups;
-            pass.dispatch_workgroups(x, y, z);
-        };
-        let openings = fog.looks.held.len() as u32;
-        if openings > 0 {
-            let groups = [PANES.div_ceil(8), PANES.div_ceil(8), openings];
-            run(&self.panes, vec![fog.shafts.as_entire_binding(), view(&fog.seen)], groups);
-            run(&self.soft, vec![fog.shafts.as_entire_binding(), view(&fog.seen), view(&fog.panes)], groups);
-        }
+        let mut run = |kernel: &Kernel, own: Vec<BindingResource<'_>>, size: [u32; 3]| run(device, encoder, kernel, [rows(), own].concat(), groups, size);
         let [x, y, z] = CELLS;
         run(&self.reach, vec![view(depth), view(&fog.reach)], [x.div_ceil(8), y.div_ceil(8), 1]);
         run(
@@ -326,6 +383,11 @@ impl Fogger {
         run(&self.sum, [windows(), vec![view(new), view(&fog.clear[1 - fog.last]), view(&fog.air.sum)]].concat(), [x.div_ceil(8), y.div_ceil(8), 1]);
         fog.last = 1 - fog.last;
     }
+}
+
+fn run(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, kernel: &Kernel, own: Vec<BindingResource<'_>>, [scene, arrays, aimed]: [&wgpu::BindGroup; 3], size: [u32; 3]) {
+    let own = group(device, kernel.label, &kernel.layout, own);
+    kernel.dispatch(encoder, &[&own, scene, arrays, aimed], size);
 }
 
 #[cfg(test)]
@@ -365,6 +427,7 @@ mod tests {
     #[test]
     fn an_opening_is_looked_at_when_it_is_new_and_then_in_turn() {
         assert!(FOG.contains(&format!("const PT_PANES: u32 = {PANES}u;")));
+        assert!(WINDOW.contains(&format!("const PT_MOST_SHAFTS: u32 = {MOST_SHAFTS}u;")));
         let at = |x: f32| Shaft { a: [x, 0.0, 0.0], ..Shaft::default() };
         let mut looks = Looks::default();
         assert_eq!(looks.take(&[at(0.0), at(1.0), at(2.0)]), [true; 3]);
@@ -375,6 +438,12 @@ mod tests {
             looks.take(&now).iter().zip(&mut seen).for_each(|(look, n)| *n += u32::from(*look));
         }
         assert_eq!(seen, [1; 3]);
+        let known = [at(0.0), at(1.0), at(2.0)];
+        for _ in 0..LOOKS_NEW {
+            looks.take(&known);
+        }
+        let later: usize = (0..3 * LOOKS_EVERY).map(|_| looks.take(&known).iter().filter(|look| **look).count()).sum();
+        assert_eq!(later, 3, "once each, one in so many frames");
         assert!(looks.take(&[at(0.0), at(9.0), at(2.0)])[1]);
         assert!(looks.take(&[]).is_empty());
     }

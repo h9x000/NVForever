@@ -10,6 +10,11 @@
 @group(0) @binding(6) var pt_out_diffuse: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var pt_out_specular: texture_storage_2d<rgba16float, write>;
 
+// The windows' daylight (window.wgsl).
+@group(0) @binding(8) var<storage, read> pt_shafts: array<PtShaft>;
+@group(0) @binding(9) var pt_light_panes: texture_3d<f32>;
+@group(0) @binding(10) var pt_light_sampler: sampler;
+
 @compute @workgroup_size(8, 8)
 fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.xy;

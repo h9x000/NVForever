@@ -31,7 +31,6 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
-use nvf_pathtrace::fog::Shaft;
 use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
 use std::f32::consts::PI;
 
@@ -203,20 +202,31 @@ pub(super) const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 /// How bright the glowing surfaces are to a ray in a room by day, a share of [`super::materials::GLOW`]'s [design]. It
 /// is the windows' panes then: they send their light every way alike, and in full they fill a room evenly and take
 /// its dark away [measured: the median of Goodsprings' General Store at noon is 59, without them 43, at night 37].
-/// What they lose falls in as [`WINDOW_LIGHT`].
-pub(super) const DAY_GLOW: f32 = 0.2;
+/// What they lose falls in as [`WINDOW_LIGHT`]; this is what their dirty glass scatters.
+pub(super) const DAY_GLOW: f32 = 0.4;
 
 /// The lamps of a room by day, a share of their light at night [design]: the eye is set for the windows.
-pub(super) const DAY_LAMPS: f32 = 0.6;
+pub(super) const DAY_LAMPS: f32 = 0.5;
 
 /// With the tune `day-lamps-off`: how many times the windows' light then is, since the eye is set for them alone
-/// [design, by eye]; and what the lamps' bulbs still shine, which is a pale glass and no light (shine.rs).
+/// [design, by eye]; and what the lamps' bulbs still shine, which is a glass in the room's light and none of its own
+/// (shine.rs).
 const OFF_WINDOWS: f32 = 2.0;
-const OFF_BULBS: f32 = 0.04;
+const OFF_BULBS: f32 = 0.01;
 
-/// The light a window throws into a room, on what stands in its shaft where that ends, for a daylight colour of 1
-/// [design, by eye]: the shafts of fog.rs light the air alone.
+/// The daylight that falls straight in at a window, as irradiance on a surface that faces it there, for a daylight
+/// colour of 1 [design, by eye]: through the panes, on what stands in the shafts of fog.rs (window.wgsl).
 pub(super) const WINDOW_LIGHT: f32 = 8.0;
+
+/// How far the daylight at a room's windows is on its way to grey [design, by eye]: the game gives it its sun's colour,
+/// (255, 227, 170) at noon, and where no lamp stands beside it all the wood in the room is gold.
+pub(super) const DAY_WHITE: f32 = 0.4;
+
+/// The colour of a window's daylight, of the panes and of what falls through them.
+pub(crate) fn window_white(day: LinearRgba) -> LinearRgba {
+    let [red, green, blue] = greyed([day.red, day.green, day.blue], super::settings::tuned("day-white", DAY_WHITE).clamp(0.0, 1.0));
+    LinearRgba { red, green, blue, ..day }
+}
 
 /// The luma of the daylight from which on a room has all of its day.
 const FULL_DAY: f32 = 0.4;
@@ -238,7 +248,7 @@ pub(super) struct ByDay {
     lamps: f32,
     flames: f32,
     pub(super) bulbs: f32,
-    windows: f32,
+    pub(super) windows: f32,
     bounce: f32,
 }
 
@@ -261,51 +271,6 @@ pub(super) fn room_day(sky: Option<&crate::sky::SkyState>, emittance: Option<&cr
     let (Some(sky), Some(emittance)) = (sky.filter(|s| s.interior.is_some()), emittance) else { return 0.0 };
     let night = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation()).2;
     emittance.windows_daylight(sky).map_or(0.0, |c| day_of(luma(c.to_f32_array_no_alpha()), night))
-}
-
-/// Shafts whose openings are this near each other and look the same way are one window's: the game paints several
-/// cards for one.
-const SAME_WINDOW: f32 = 96.0;
-/// The range of a window's lamp, in lengths of its shaft: the longer, the more even its light is along the shaft.
-const WINDOW_RANGE: f32 = 5.0;
-
-/// The daylight of the shafts on surfaces: for each window a lamp in its opening that shines the way they go.
-/// `light` is [`WINDOW_LIGHT`] over what the shafts' own light holds.
-fn window_lamps(shafts: &[Shaft], light: f32, soft: f32) -> Vec<Lamp> {
-    let mut windows: Vec<(&Shaft, Vec3, Vec3, f32)> = Vec::new();
-    for s in shafts {
-        let (a, axis) = (Vec3::from(s.a), Vec3::from(s.axis));
-        match windows.iter_mut().find(|(first, ..)| Vec3::from(first.a).distance(a) < SAME_WINDOW && Vec3::from(first.axis).dot(axis) > 0.8) {
-            Some((_, at, way, n)) => (*at, *way, *n) = (*at + a, *way + axis, *n + 1.0),
-            None => windows.push((s, a, axis, 1.0)),
-        }
-    }
-    let lamp = |(s, at, way, n): (&Shaft, Vec3, Vec3, f32)| {
-        let (at, way) = (at / n, way.normalize_or_zero());
-        let [a0, a1] = s.half_a.map(|v| v.abs().max(1.0));
-        let [b0, b1] = s.half_b.map(|v| v.abs().max(1.0));
-        let range = WINDOW_RANGE * s.length;
-        // As wide as the light gets, as thin; and what a lamp of this range gives at the shaft's end.
-        let spread = (a0 * a1 / (b0 * b1)).min(1.0);
-        let end = nvf_pathtrace::surface::lamp_natural(s.length * s.length, range);
-        let light = s.light.map(|v| v * light * spread / end);
-        let radius = (0.5 * a0.min(a1)).clamp(4.0, 24.0) * soft;
-        let outer = (b0.max(b1) / s.length).atan().clamp(0.15, 1.2);
-        // One place, one lamp, whatever the order they come in: the numbers past the entities'.
-        let id = at.to_array().iter().fold(0u32, |h, v| h.wrapping_mul(16_777_619) ^ ((v / 16.0).round() as i32 as u32));
-        Lamp {
-            position: (at + way * (0.5 * radius + 4.0)).to_array(),
-            range,
-            light,
-            radius,
-            direction: way.to_array(),
-            cos_outer: (1.25 * outer).cos(),
-            cos_inner: (0.6 * outer).cos(),
-            flags: layout::LAMP_NATURAL | layout::LAMP_FILL,
-            id: 0x8000_0000 | (id & 0x0fff_ffff),
-        }
-    };
-    windows.into_iter().map(lamp).filter(|l| luma(l.light) > 0.0 && l.range > 0.0 && l.light.iter().chain(&l.position).all(|v| v.is_finite()) && l.direction != [0.0; 3]).collect()
 }
 
 /// How far a lamp's colour goes to white [design]: the authored ones are painted for a light that no
@@ -452,8 +417,8 @@ struct Lights<'w, 's> {
 }
 
 impl Lights<'_, '_> {
-    /// `deck`: how closed the clouds are, 0 to 1; `shafts`: the daylight in the air (fog.rs).
-    fn seen(&self, deck: f32, shafts: &[Shaft]) -> Option<Seen> {
+    /// `deck`: how closed the clouds are, 0 to 1.
+    fn seen(&self, deck: f32) -> Option<Seen> {
         let (eye, exposure, layers) = self.camera.single().ok()?;
         let exposure = exposure.copied().unwrap_or_default().exposure();
         // The world's lights alone: a terminal's, a menu's or the Pip-Boy's private ones are on layers
@@ -486,7 +451,7 @@ impl Lights<'_, '_> {
             let flame = self.sources.as_ref().is_some_and(|s| s.flame(entity));
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
             // A shot's flash, a grenade and what a script lights know no hour.
-            let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame { by_day.flames } else { by_day.lamps };
+            let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame || self.parts.as_ref().is_some_and(|p| p.burns(entity)) { by_day.flames } else { by_day.lamps };
             let light = whites.lamp(light, from).map(|v| v * gain);
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
@@ -518,16 +483,9 @@ impl Lights<'_, '_> {
             }
         }
 
-        // The windows' daylight on what stands in it.
-        let own = super::settings::tuned("air-window", super::fog::WINDOW);
-        if interior && own > 0.0 {
-            // Little of it at night is in the shafts (fog.rs).
-            let light = super::settings::tuned("window-light", WINDOW_LIGHT) * by_day.windows;
-            lamps.extend(window_lamps(shafts, light / own, soft));
-        }
-
         let mut info = Info::default();
-        let mut glow_gain = 1.0 + (super::settings::tuned("day-glow", DAY_GLOW) - 1.0) * day;
+        // To the tracer 0 is "as it is".
+        let mut glow_gain = (1.0 + (super::settings::tuned("day-glow", DAY_GLOW) - 1.0) * day).max(1e-3);
         // One directional light: the brightest, where a frame has the old place's and the new's.
         let sun = self
             .suns
@@ -820,9 +778,9 @@ fn quick(before: &[Lamp], now: &mut [Lamp]) {
     }
 }
 
-fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, clouds: Res<super::sky::Overhead>, air: Res<super::fog::Seen>, lights: Extract<Lights>) {
+fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, clouds: Res<super::sky::Overhead>, lights: Extract<Lights>) {
     let started = std::time::Instant::now();
-    let mut now = lights.seen(clouds.deck(), &air.shafts).unwrap_or_default();
+    let mut now = lights.seen(clouds.deck()).unwrap_or_default();
     // A deck that closes changes the sun, its own light and the sky: the watch knows it by its level alone, or
     // the light cache would start over for each.
     let clear = now.info;
@@ -1145,25 +1103,6 @@ mod tests {
         assert!((dimmed.lamps - 0.6).abs() < 1e-6 && (dimmed.bounce - 0.85).abs() < 1e-6 && dimmed.bulbs == 1.0 && dimmed.windows == 1.0);
         let off = ByDay::of(1.0, 0.6, 0.85, true);
         assert!(off.lamps == 0.0 && (off.flames - 0.6).abs() < 1e-6 && off.bulbs < 0.1 && off.windows > 1.0);
-    }
-
-    fn shaft(at: [f32; 3], light: f32) -> Shaft {
-        Shaft { a: at, axis: [0.6, -0.8, 0.0], length: 300.0, u: [0.0, 0.0, 1.0], v: [0.8, 0.6, 0.0], half_a: [30.0, 40.0], half_b: [60.0, 80.0], lean: [0.0; 2], light: [light; 3] }
-    }
-
-    #[test]
-    fn a_windows_cards_are_one_lamp_that_shines_their_way() {
-        let lamps = window_lamps(&[shaft([0.0, 100.0, 0.0], 20.0), shaft([0.0, 100.0, 40.0], 20.0), shaft([0.0, 100.0, 900.0], 20.0)], 0.1, 1.0);
-        assert_eq!(lamps.len(), 2);
-        let l = &lamps[0];
-        assert!((Vec3::from(l.direction) - Vec3::new(0.6, -0.8, 0.0)).length() < 1e-4);
-        assert!(l.cos_inner > l.cos_outer && l.cos_outer > 0.0);
-        assert_ne!(l.id, lamps[1].id);
-        // Where the shaft ends, four times as wide: a quarter of the light in the opening.
-        let there = l.light[0] * nvf_pathtrace::surface::lamp_natural(300.0 * 300.0, l.range);
-        assert!((there - 20.0 * 0.1 / 4.0).abs() < 1e-3, "{there}");
-        // No lamp of a window without daylight.
-        assert!(window_lamps(&[shaft([0.0; 3], 0.0)], 0.1, 1.0).is_empty());
     }
 
     #[test]

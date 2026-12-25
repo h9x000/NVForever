@@ -606,7 +606,7 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let camera = Camera { eye: [0.0, 150.0, 380.0], to: [0.0, 150.0, -100.0], fov: 1.2 };
     let way = Way { bounces: 0, ..GAME };
     let medium = Medium { phase: 0.0, wisps: 0.0, dust: 0.0, height: 0.0, ..AIR };
-    let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3] };
+    let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3], falls: [0.0; 2] };
     let mut run = Run::new(rig, [640, 360]);
     run.medium = Some((medium, vec![shaft], false));
     // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening. And what
@@ -661,6 +661,43 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let ([near, far], wide) = (seen(0.02), seen(0.2));
     checks.say(near < 0.45 && near < far && far < 0.8, format!("a window's bar in the air: {near:.2} of its panes' light a metre in, {far:.2} three metres in"));
     checks.say(wide[1] > 0.9, format!("where the light spreads ten times as wide: {:.2}", wide[1]));
+}
+
+/// The same daylight on the wall across the room: the panes' shape in it, as bright as they say, and a post's
+/// shadow.
+fn sunlit(rig: &Rig, checks: &mut Checks) {
+    let camera = Camera { eye: [-150.0, 150.0, -100.0], to: [390.0, 150.0, -100.0], fov: 0.6 };
+    let way = Way { bounces: 0, ..GAME };
+    let clear = Medium { extinction: 0.0, dust: 0.0, room: 0.0, ..AIR };
+    let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3], falls: [0.2, 0.005] };
+    for post in [false, true] {
+        let mut plan = Plan { lamps: vec![], ..dark_room(false) };
+        plan.objects.truncate(1);
+        plan.objects.push(object(Shape::default().quad([399.0, 50.0, -200.0], [0.0, 0.0, 200.0], [0.0, 200.0, 0.0]), Material { reflectance: 0.0, ..paint([0.8; 3], 1.0) }));
+        // Four panes, lit too weakly to light the room themselves.
+        for (y, z) in [(154.0, -136.0), (154.0, -96.0), (114.0, -136.0), (114.0, -96.0)] {
+            plan.objects.push(object(Shape::default().quad([-399.0, y, z], [0.0, 0.0, 32.0], [0.0, 32.0, 0.0]), Material { emissive: [0.01; 3], reflectance: 0.0, ..paint([0.0; 3], 1.0) }));
+        }
+        if post {
+            plan.objects.push(object(Shape::default().cuboid([-200.0, 0.0, -140.0], [-190.0, 300.0, -100.0]), Material { reflectance: 0.0, ..paint([0.0; 3], 1.0) }));
+        }
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        let mut run = Run::new(rig, [640, 360]);
+        run.medium = Some((clear, vec![shaft], false));
+        for i in 0..64 {
+            run.frame(&mut scene, camera, halton(i), way, Light::Mean);
+        }
+        let picture = run.picture(&run.main);
+        picture.write(&format!("sunlit-{post}.ppm"));
+        // The far wall stands 550 units off: 340 high in the picture and 605 wide; z runs to the right.
+        let at = |y: f32, z: f32| picture.mean(|u, v| (u - (0.5 + (z + 100.0) / 605.0)).abs() < 0.006 && (v - (0.5 - (y - 150.0) / 340.0)).abs() < 0.01);
+        let (panes, bar, beside) = ([at(170.0, -120.0), at(170.0, -80.0), at(130.0, -120.0), at(130.0, -80.0)], at(170.0, -100.0), at(210.0, -100.0));
+        println!("pt-check: daylight on a wall, a post {post}: panes {panes:.4?}, the bar {bar:.4}, beside {beside:.4}");
+        checks.say(beside < 0.01 * panes[1].max(panes[0]) && bar < 0.4 * panes[1].max(panes[0]), "daylight on a wall: dark beside the window's shape, and its bar in it".into());
+        // One pane in two is behind the post, whichever side of the picture that is.
+        let (least, most) = (panes[0].min(panes[1]), panes[0].max(panes[1]));
+        checks.say(if post { least < 0.02 * most } else { least > 0.9 * most }, format!("daylight on a wall, a post {post}: its two sides {least:.4} and {most:.4}"));
+    }
 }
 
 const SKIN: V3 = [0.75, 0.55, 0.45];
@@ -991,6 +1028,7 @@ fn main() {
     }
     if wants("shafts") {
         shafts(&rig, &mut checks);
+        sunlit(&rig, &mut checks);
     }
     if wants("skin") {
         scattering(&rig, &mut checks);

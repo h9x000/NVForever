@@ -3,7 +3,7 @@
 use crate::gpu::Gpu;
 use crate::scene::{Scene, V3, cross, dot, normalize, scale, sub};
 use nvf_pathtrace::denoise::{Composite, Denoiser, History};
-use nvf_pathtrace::fog::{Fog, Fogger, Medium, Shaft};
+use nvf_pathtrace::fog::{Fog, Fogger, Medium, Shaft, Windows};
 use nvf_pathtrace::layout::{FRAME_REFERENCE, FRAME_RESET, bytes, kernel};
 use nvf_pathtrace::trace::{FRAME_CACHE, Accumulator, COMMON, Frame, Raw, Sums, Surfaces, Tracer};
 use nvf_pathtrace::{SceneLayouts, scoped};
@@ -186,6 +186,7 @@ pub struct Run<'a> {
     pub history: History,
     sums: Sums,
     fog: Fog,
+    windows: Windows,
     /// The air, its shafts, and whether each frame's stands alone; none: clear.
     pub medium: Option<(Medium, Vec<Shaft>, bool)>,
     brute: wgpu::Buffer,
@@ -220,6 +221,7 @@ impl Run<'_> {
             history: History::new(device, size),
             sums: Sums::new(device, size),
             fog: Fog::new(device),
+            windows: Windows::new(device),
             medium: None,
             brute: buffer(pixels * 16),
             frame: 0,
@@ -326,8 +328,11 @@ impl Run<'_> {
         scene.place(device, &self.rig.gpu.queue, &mut encoder, time);
         self.surfaces(&mut encoder, scene, &frame);
         let surfaces = Surfaces { targets: self.targets.each_ref(), depth: &self.depth, motion: &self.motion };
+        let shafts = self.medium.as_ref().map_or(&[][..], |(_, shafts, _)| shafts);
+        self.windows.write(&self.rig.gpu.queue, shafts);
+        self.rig.fogger.look(device, &mut encoder, &frame, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], &self.windows);
         encoder.write_timestamp(&self.queries, 0);
-        self.rig.tracer.record(device, &mut encoder, &frame, &surfaces, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed }, &self.raw);
+        self.rig.tracer.record(device, &mut encoder, &frame, &surfaces, nvf_pathtrace::trace::Traced { groups: [&scene.scene, &scene.arrays], listed: &scene.listed, windows: Some(&self.windows) }, &self.raw);
         encoder.write_timestamp(&self.queries, 1);
         match light {
             Light::Denoised => self.rig.denoiser.record(device, &mut encoder, &frame, &surfaces, &self.raw, &mut self.history),
@@ -335,9 +340,9 @@ impl Run<'_> {
             Light::Mean => self.rig.accumulator.record(device, &mut encoder, &frame, &self.raw, &self.sums),
         }
         encoder.write_timestamp(&self.queries, 2);
-        if let Some((medium, shafts, alone)) = &self.medium {
-            self.fog.write(&self.rig.gpu.queue, medium, shafts, first || *alone);
-            self.rig.fogger.record(device, &mut encoder, &frame, &self.depth, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], &mut self.fog);
+        if let Some((medium, _, alone)) = &self.medium {
+            self.fog.write(&self.rig.gpu.queue, medium, Some(&self.windows), first || *alone);
+            self.rig.fogger.record(device, &mut encoder, &frame, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], (&self.depth, Some(&self.windows)), &mut self.fog);
         }
         encoder.write_timestamp(&self.queries, 3);
         let shown = match light {

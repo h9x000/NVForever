@@ -2,7 +2,7 @@
 // of cells in the view (froxels), as in S. Hillaire, "Physically Based and Unified Volumetric Rendering
 // in Frostbite", and B. Wronski, "Volumetric Fog" (both SIGGRAPH 2014) [documented], with traced rays
 // in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, aim.wgsl,
-// lamp_ray.wgsl, source.wgsl and fog_grid.wgsl. Five kernels, each with a group 0 of its own:
+// lamp_ray.wgsl, source.wgsl, fog_grid.wgsl and window.wgsl. Five kernels, each with a group 0 of its own:
 //
 //   pt_fog_panes, pt_fog_panes_soft   what of a window's opening lets its daylight in (below);
 //   pt_fog_reach   how far each column of cells is seen;
@@ -47,17 +47,6 @@ fn pt_fog_reach(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // ---- the light in the cells ----
 
-// Daylight that a window lets into a room as a shaft (nvforever path_tracing/fog.rs): the opening's
-// middle, the way in, the opening's own axes, half its size there and at the shaft's end.
-struct PtShaft {
-    a: vec3<f32>, length: f32,
-    axis: vec3<f32>, lean_u: f32,
-    u: vec3<f32>, lean_v: f32,
-    v: vec3<f32>, look: f32,   // look: 1 in a frame that looks at its opening anew
-    halves: vec4<f32>,
-    light: vec3<f32>, spare_1: f32,
-}
-
 @group(0) @binding(2) var<storage, read> pt_shafts: array<PtShaft>;
 @group(0) @binding(3) var pt_light_panes: texture_3d<f32>;
 @group(0) @binding(4) var pt_light_sampler: sampler;
@@ -101,18 +90,16 @@ const PT_SHAFT_GONE: f32 = 1.7;
 @group(0) @binding(4) var pt_panes_soft_out: texture_storage_3d<rgba16float, write>;
 
 const PT_PANES: u32 = 128u;
-const PT_PANES_WIDE: f32 = 1.25;
 // How far behind the opening's plane its glass may stand.
 const PT_PANES_BEHIND: f32 = 64.0;
 // Under this share of its bright parts' light a part of the opening is dark.
 const PT_PANES_LIT: f32 = 0.1;
-// How far the light is spread in the four channels, units (a standard deviation).
-const PT_PANES_SPREAD: vec4<f32> = vec4(1.0, 4.0, 10.0, 24.0);
 // A pane lets less in toward its edge, where the dirt sits [design]: from so many units on it is whole. A bar
 // alone is a sixth of a pane, and behind one another the beams of a few windows would hide it.
 const PT_PANES_EDGE: f32 = 6.0;
-// The most the rest of it is brighter for that: the window gives as much as before.
-const PT_PANES_GAIN: f32 = 2.5;
+// The most the rest of it is brighter for that: the window gives as much as before. Where that is not enough, up
+// to the second, its gaps are narrower than such edges, as between boards, and count in full.
+const PT_PANES_GAIN: vec2<f32> = vec2(2.5, 4.0);
 // Less of the opening than this lit: its window is not to be told (painted on the wall, not lit up), and all
 // of it lets light in.
 const PT_PANES_LEAST: f32 = 0.03;
@@ -175,7 +162,8 @@ fn pt_fog_panes_soft(@builtin(global_invocation_id) id: vec3<u32>) {
         two += v.x * v.x;
         inner += v.x * v.y;
     }
-    let gain = min(one / max(inner, 1e-6), PT_PANES_GAIN);
+    let narrow = smoothstep(PT_PANES_GAIN.x, PT_PANES_GAIN.y, one / max(inner, 1e-6));
+    let gain = min(one / max(mix(inner, one, narrow), 1e-6), PT_PANES_GAIN.x);
     let bright = max(two / max(one, 1e-6), 1e-6);
     var lit = 0.0;
     for (var i = 0u; i < 1024u; i++) {
@@ -197,7 +185,7 @@ fn pt_fog_panes_soft(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let seen = textureLoad(pt_panes_seen, vec3(at, i32(id.z)), 0).rg;
-            var v = min(seen.x / bright, 1.3) * seen.y * gain;
+            var v = min(seen.x / bright, 1.3) * mix(seen.y, 1.0, narrow) * gain;
             if !told {
                 let place = abs(pt_panes_place(vec2<f32>(at) + 0.5));
                 v = select(0.0, 1.0, max(place.x, place.y) < 0.9);
@@ -207,20 +195,6 @@ fn pt_fog_panes_soft(@builtin(global_invocation_id) id: vec3<u32>) {
         out[k] = held / weight;
     }
     textureStore(pt_panes_soft_out, vec3<i32>(id), out);
-}
-
-// The share of the daylight that comes in at a place of opening `i`, spread as wide as `spread` units.
-fn pt_panes_open(i: u32, place: vec2<f32>, spread: f32) -> f32 {
-    let uv = (place / PT_PANES_WIDE) * 0.5 + 0.5;
-    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
-        return 0.0;
-    }
-    let held = textureSampleLevel(pt_light_panes, pt_light_sampler, vec3(uv, (f32(i) + 0.5) / f32(textureDimensions(pt_light_panes).z)), 0.0);
-    let by = saturate((vec3(spread) - PT_PANES_SPREAD.xyz) / (PT_PANES_SPREAD.yzw - PT_PANES_SPREAD.xyz));
-    let there = mix(mix(mix(held.x, held.y, by.x), held.z, by.y), held.w, by.z);
-    // Nothing of the layer's own border is seen.
-    let edge = 1.0 - smoothstep(vec2(0.9 * PT_PANES_WIDE), vec2(PT_PANES_WIDE), abs(place));
-    return there * edge.x * edge.y;
 }
 
 // L. Henyey and J. Greenstein's phase function [documented]; `cosine` between the light's way and the
