@@ -251,7 +251,7 @@ pub(crate) struct CloudDaylight {
 /// fitted to the original game's sun positions; fnv_world::sky::sun_direction].
 const SUN_SOUTH: f32 = 9.0 * PI / 180.0;
 /// Elevation (radians) below which the directional light fades out towards the horizon.
-const HORIZON_FADE: f32 = 0.1;
+pub(crate) const HORIZON_FADE: f32 = 0.1;
 /// Game hours per real second at the default TimeScale of 30 [documented: GECK wiki
 /// TimeScale]: a transition-time override, given in real seconds
 /// (SetWeatherTransitionTimeOverride), fades over that many game hours. A weather's own
@@ -2806,6 +2806,7 @@ impl SkyState {
         let level = 0.45 + (1.35 - 0.45) * day_vis;
         let weather = Vec3::from_array(weather) * level;
         let phys = eval_physical_sky(dir, sun_dir, clearness) + twilight_glow(dir, sun_dir, clearness, self.twilight_colours());
+        let phys = crate::path_tracing::lights::evening_dome(phys, dir, sun_dir, crate::path_tracing::lights::evening_share(self.sun_elevation()));
         weather.lerp(phys / scale, phys_weight).to_array()
     }
 
@@ -2814,7 +2815,8 @@ impl SkyState {
     /// the sky's display scale ([`Self::sky_scale`]) as the dome shows the weather's colours:
     /// the weather's own colours at its sunset key (mid-sunset) after noon, at its sunrise key
     /// (mid-sunrise) before, blended across a weather fade; `horizon` its Horizon colour,
-    /// `upper` its Fog colour [design].
+    /// `upper` its Fog colour [design]. While path tracing acts, a red gold of its own
+    /// (path_tracing/lights.rs `dusk`).
     ///
     /// Why the keys and not the colours now: the glow's gate peaks with the sun within a
     /// degree of the horizon (19:56-20:01 in the Mojave), when the weather's colours are
@@ -2843,9 +2845,10 @@ impl SkyState {
         };
         let key = if morning { (c.sunrise.0 + c.sunrise.1) * 0.5 } else { (c.sunset.0 + c.sunset.1) * 0.5 };
         let scale = self.sky_scale() * dawn_glow_share(c, self.hour);
+        let (horizon, upper) = crate::path_tracing::lights::dusk(self.color_at(ColorType::Horizon, key), self.color_at(ColorType::Fog, key));
         crate::atmo_luts::TwilightColours {
-            horizon: Vec3::from_array(self.color_at(ColorType::Horizon, key)) * scale,
-            upper: Vec3::from_array(self.color_at(ColorType::Fog, key)) * scale,
+            horizon: Vec3::from_array(horizon) * scale,
+            upper: Vec3::from_array(upper) * scale,
             gate_low: self.twilight_gate_low(),
         }
     }
@@ -2913,6 +2916,7 @@ impl SkyState {
         let perp = Vec3::new(-sun_dir.z, 0.0, sun_dir.x).normalize_or(Vec3::X);
         let horizon_ray = (perp * 0.9975 + Vec3::Y * 0.07).normalize();
         let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness) + twilight_glow(horizon_ray, sun_dir, clearness, self.twilight_colours());
+        let phys_horizon = crate::path_tracing::lights::evening_dome(phys_horizon, horizon_ray, sun_dir, crate::path_tracing::lights::evening_share(self.sun_elevation()));
         let weather_fog = Vec3::from_array(self.color(ColorType::Fog));
         let mut col = weather_fog.lerp(phys_horizon, phys_weight);
         match SkySteps::get() {
@@ -2929,7 +2933,7 @@ impl SkyState {
                 }
             }
         }
-        col.to_array()
+        crate::path_tracing::lights::dusk_haze(col.to_array(), self.sun_elevation())
     }
 
     /// How daylight changes the sky's display colours now (see [`SkyLight`]).
@@ -4325,7 +4329,8 @@ pub fn update_night_sky(
         t.look_at(cam_pos, Vec3::Y);
         let phase = sky.moon_phase();
         if refresh || disc.shown != Some(phase) {
-            let color = Color::LinearRgba(LinearRgba::new(1.0, 1.0, 1.0, moon_vis));
+            let bright = crate::path_tracing::lights::night_sights();
+            let color = Color::LinearRgba(LinearRgba::new(bright, bright, bright, moon_vis));
             // Read first, as the stars.
             if materials.get(&m.0).is_some_and(|mat| mat.base.base_color_texture != disc.phases[phase] || mat.base.base_color != color) {
                 if let Some(mut mat) = materials.get_mut(&m.0) {
@@ -4519,7 +4524,7 @@ pub(crate) fn apply_cell_fog_scaled(
         // `reach_far_alpha`), whatever `fog_density` does to `be.y` here.
         let near = if scale == 1.0 { near.max(0.0) } else { near.max(0.0) * scale };
         let far = if scale == 1.0 { far } else { (far * scale).max(near + 1.0) };
-        fog.falloff = crate::fog::falloff(near, far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
+        fog.falloff = crate::fog::falloff(near, far, crate::path_tracing::fog::weather_power(far, sky.fog_power()), true, sky.emissive_scale() * emissive_mod);
     }
 }
 
@@ -4779,7 +4784,7 @@ pub fn update_sky(
         0.0
     };
     light.twilight.w = phys_moon;
-    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
+    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, crate::path_tracing::lights::evening_share(sky.sun_elevation()), 0.0);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A

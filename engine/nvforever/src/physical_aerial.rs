@@ -91,7 +91,8 @@ pub struct PhysicalAerialUniform {
     /// A visual preset's sky terms (`tone_presets.rs`): x its lighting `sky` multiplier for the
     /// time of day outdoors, y its atmosphere `sky_saturation` (both 1 unchanged); z the twilight
     /// gate's lower edge for the half of the day (sky.rs `SkyState::twilight_gate_low`, #8403;
-    /// not a preset term, carried in a spare component); w unused. The LUT shader grades the
+    /// not a preset term, carried in a spare component); w how far the air takes the evening's colours under
+    /// path tracing ([`medium::PhysicalAir::evening`]). The LUT shader grades the
     /// air's light by x and y as sky.rs grades the fog colour it replaces
     /// (`apply_sky_color_preset`); the transmittance is left as it is.
     pub preset: Vec4,

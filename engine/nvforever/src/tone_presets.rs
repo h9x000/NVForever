@@ -1551,6 +1551,10 @@ impl TonePreset {
     /// Resolve exposure compensation in EV for the current scene (`interior`,
     /// `sun_elevation_deg`), falling back to [`Self::exposure`] when no period override applies.
     pub fn resolve_exposure(&self, interior: bool, sun_elevation_deg: f32) -> f32 {
+        self.period_exposure(interior, sun_elevation_deg) + crate::path_tracing::look::evening(interior, sun_elevation_deg).0
+    }
+
+    fn period_exposure(&self, interior: bool, sun_elevation_deg: f32) -> f32 {
         if self.exposure_periods.is_empty() {
             return self.exposure;
         }
@@ -1571,7 +1575,14 @@ impl TonePreset {
 
     /// [`Self::grading`] with exposure resolved for `interior` and `sun_elevation_deg`.
     pub fn grading_at(&self, interior: bool, sun_elevation_deg: f32) -> ColorGrading {
-        self.grading_with_exposure(self.resolve_exposure(interior, sun_elevation_deg))
+        let mut g = self.grading_with_exposure(self.resolve_exposure(interior, sun_elevation_deg));
+        g.global.post_saturation = self.saturation_at(interior, sun_elevation_deg);
+        g
+    }
+
+    /// The preset's colour, with more of it in the evenings of path tracing (path_tracing/look.rs `evening`).
+    fn saturation_at(&self, interior: bool, sun_elevation_deg: f32) -> f32 {
+        self.post_saturation + crate::path_tracing::look::evening(interior, sun_elevation_deg).1
     }
 
     fn grading_with_exposure(&self, exposure: f32) -> ColorGrading {
@@ -2525,6 +2536,7 @@ pub(crate) fn apply_preset(
         if !state_changed && !cam.is_added() {
             if exposure_changed && grading.global.exposure != want_exposure {
                 grading.global.exposure = want_exposure;
+                grading.global.post_saturation = preset.saturation_at(interior, sun_elev);
             }
             if exposure_changed {
                 updated_exposure = true;

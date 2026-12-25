@@ -30,6 +30,7 @@ use bevy::render::{
     Extract, ExtractSchedule, RenderApp,
 };
 use fnv_world::lighting::CellLighting;
+use fnv_world::sky::smoothstep;
 use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
 use nvf_assets::NifMaterial;
 use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
@@ -60,6 +61,12 @@ pub(super) const DAY: f32 = 6.0e-6;
 pub(super) const LOW_SUN: f32 = 5.2e-5;
 pub(super) const NIGHT: f32 = 6.0e-6;
 pub(super) const STRIP: f32 = 7.5e-6;
+/// How far the air's light is followed outdoors, and from where on it thins out by day.
+pub(super) const REACH: f32 = 30_000.0;
+const THINS: f32 = 6000.0;
+/// Round these heights of the sun, degrees, the low sun's air goes over to the night's [design]: it is there for
+/// the light in it, and with the sun gone it only hides the evening's sky behind a brown veil.
+const SETTLES: (f32, f32) = (-3.0, 3.0);
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -81,13 +88,32 @@ pub(super) const SMOKE: f32 = 2.0;
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
 pub(super) const ROOM_LIGHT: f32 = 0.2;
 pub(super) const SKY_LIGHT: f32 = 0.6;
+/// And of that with a low sun: the less, the darker the shadows in the air and the clearer the rays between them.
+const LOW_SKY_LIGHT: f32 = 0.33;
+
+/// How many times brighter the air is in the low sun's light than it would be, with no more of it to hide what is
+/// behind [design, by eye]: the sky's glow round the sun lies behind every shadow in the air, and at 1 the rays
+/// between them are hardly seen.
+pub(super) const RAYS: f32 = 2.0;
+/// How far onward the air throws the low sun's light, and its even share: wider than by day, or all of it lies
+/// round the sun as a white glow and none is left for the rays.
+const LOW_FORWARD: f32 = 0.6;
+const LOW_EVEN: f32 = 0.05;
+
+/// The least share a new frame has in the light of the air outdoors, where little moves in it: over more frames
+/// than in a room (0.08), since the plain sky behind it shows every unevenness.
+const OUTDOOR_SHARE: f32 = 0.04;
 
 /// Desert dust, at the ground: by day under the game's usual wind, the share of it at night, how many
 /// times more in a weather whose own fog stands near (a dust storm, haze), and in a room, as a share of
 /// what the room has: enough to show in a shaft.
 const DUST: f32 = 1.05e-5;
 const DUST_NIGHT: f32 = 0.35;
-pub(super) const DUST_STORM: f32 = 6.0;
+pub(super) const DUST_STORM: f32 = 3.0;
+/// A weather is a storm by the share its own fog has this far off: from the first share on, all of one at the
+/// second. Not by the far fog: that of the add-ons' clear weathers ends at 40,000 to 75,000 units, the
+/// Mojave's at 200,000 [observed: the Divide, Zion Canyon, Big MT], and they were as dusty as a storm.
+const STORM: (f32, f32, f32) = (8000.0, 0.5, 0.85);
 const DUST_INDOORS: f32 = 0.35;
 /// The height over which it thins by e, and how patchy it lies.
 pub(super) const DUST_HEIGHT: f32 = 700.0;
@@ -179,23 +205,47 @@ fn room(l: CellLighting) -> f32 {
     (-(1.0 - hidden).ln() / ROOM_WAY * ROOM_SHARE).clamp(CLEAN_ROOM, DUSTY_ROOM)
 }
 
-/// The outdoors' by the weights of day, dusk and night, the weather's flags (fnv_world::sky
+/// The outdoors' by the weights of day, dusk and night, the sun's height in degrees, the weather's flags (fnv_world::sky
 /// `Weather::classification`: 2 cloudy, 4 rainy) and whether it is the Strip.
-fn outdoors([day, dusk, night]: [f32; 3], classification: u8, strip: bool) -> f32 {
+fn outdoors([day, dusk, night]: [f32; 3], sun: f32, classification: u8, strip: bool) -> f32 {
+    let lit = smoothstep(SETTLES.0, SETTLES.1, sun);
+    let (dusk, night) = (dusk * lit, night + dusk * (1.0 - lit));
     let clear = tuned("air-noon", DAY) * day + tuned("air-low-sun", LOW_SUN) * dusk + tuned("air-night", NIGHT) * night;
     let weather = if classification & 4 != 0 { RAIN } else if classification & 2 != 0 { CLOUDY } else { 1.0 };
     let city = if strip { tuned("air-strip", STRIP) * (dusk * 0.5 + night) } else { 0.0 };
     clear * weather + city
 }
 
+/// How much of a storm a weather's fog makes of it, 0 to 1.
+fn storm(near: f32, far: f32, power: f32) -> f32 {
+    let t = ((crate::fog::share(near.max(0.0), far, power, STORM.0) - STORM.1) / (STORM.2 - STORM.1)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of a short weather fog's bend is taken out, by where it ends: all to the first, none from the
+/// second.
+const BENT: (f32, f32) = (80_000.0, 150_000.0);
+
+/// The power of a weather's fog under path tracing. The add-ons' short fogs bend so (0.35 to 0.6) that a third
+/// of a wall across the street is fog; the game's strong grade takes that away again, and here it rests, while
+/// the air has a haze of its own. So they rise evenly. The Mojave's long ones stay.
+pub(crate) fn weather_power(far: f32, power: f32) -> f32 {
+    if !super::on() || !(power > 0.0 && power < 1.0) {
+        return power;
+    }
+    let left = 1.0 - ((far - BENT.0) / (BENT.1 - BENT.0)).clamp(0.0, 1.0);
+    power + (1.0 - power) * left * tuned("weather-fog", 1.0).clamp(0.0, 1.0)
+}
+
 /// The desert's dust: more with the wind (`wind` a share of the strongest, the game's usual 50 of 255) and
-/// where the weather's own fog leaves no room for haze (`clear`, haze.rs `weight`: 1 clear, 0 a storm).
-/// What the row Desert haze puts in the same air (`haze`, a unit, reaching past the grid) is counted in.
+/// in a storm (`clear`: 1 none, 0 all of one; [`storm`]).
+/// The stronger of the two counts: a storm's wind is what makes it one, and both would hide a wall across the
+/// street. What the row Desert haze puts in the same air (`haze`, a unit, reaching past the grid) is counted in.
 fn dust([day, dusk, night]: [f32; 3], wind: f32, clear: f32, haze: f32) -> f32 {
     let usual = crate::haze::WIND_NORMAL / 255.0;
     let blown = 0.4 + 0.6 * (wind / usual).clamp(0.0, 4.0);
-    let storm = 1.0 + (tuned("dust-storm", DUST_STORM) - 1.0) * (1.0 - clear.clamp(0.0, 1.0));
-    (DUST * tuned("dust", 1.0) * (day + dusk + DUST_NIGHT * night) * blown * storm - haze.max(0.0)).max(0.0)
+    let storm = tuned("dust-storm", DUST_STORM) * (1.0 - clear.clamp(0.0, 1.0));
+    (DUST * tuned("dust", 1.0) * (day + dusk + DUST_NIGHT * night) * blown.max(storm) - haze.max(0.0)).max(0.0)
 }
 
 /// What the air keeps from frame to frame: how far the wind carried it, and the height it lies at.
@@ -247,12 +297,17 @@ impl Place<'_, '_> {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
-            let extinction = outdoors([day, dusk, night], sky.weather.classification, strip) * amount;
+            let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
             let (range, power) = crate::fog::weather_parts(sky);
-            let clear = range.map_or(1.0, |(near, far, _)| crate::haze::weight(near, far, power, 1.0));
+            let clear = range.map_or(1.0, |(near, far, strength)| 1.0 - storm(near, far, power) * strength.clamp(0.0, 1.0));
             let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
-            let medium = Medium { end: 12_000.0, thins: 9000.0, near: 600.0, extinction, phase: tuned("air-forward", FORWARD).min(0.95), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), ..common };
+            // Far enough with a low sun for the shadows of hills and clouds to stand in the air as rays.
+            let low = dusk * smoothstep(SETTLES.0, SETTLES.1, sky.sun_elevation());
+            let end = tuned("air-reach", REACH);
+            // Of the sky's light it scatters no more.
+            let rays = 1.0 + (tuned("rays", RAYS).max(0.0) - 1.0) * low;
+            let medium = Medium { end, albedo: common.albedo * rays, dust_albedo: common.dust_albedo.map(|v| v * rays), thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
@@ -408,6 +463,34 @@ pub(super) fn build(app: &mut App) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_low_sun_s_air_goes_with_the_sun() {
+        let dusk = |sun: f32| outdoors([0.0, 1.0, 0.0], sun, 0, false);
+        assert_eq!((dusk(10.0), dusk(-10.0)), (LOW_SUN, NIGHT));
+        assert!(dusk(1.0) > dusk(0.0) && dusk(0.0) > dusk(-1.0));
+        assert_eq!(outdoors([1.0, 0.0, 0.0], 40.0, 0, false), DAY);
+    }
+
+    #[test]
+    fn only_a_near_fog_is_a_storm() {
+        // Weathers of the game's and the add-ons' at noon [observed]: near, far, power.
+        for (near, far, power) in [(-10.0, 200_000.0, 0.55), (0.0, 75_000.0, 0.35), (1000.0, 75_000.0, 0.55), (4000.0, 50_000.0, 0.5), (-10.0, 75_000.0, 0.6)] {
+            assert_eq!(storm(near, far, power), 0.0, "{far} {power}");
+        }
+        assert!(storm(-250.0, 15_000.0, 0.5) > 0.5, "the Lonesome Road's");
+        assert_eq!(storm(0.0, 6000.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn a_short_weather_fog_rises_evenly_only_with_path_tracing() {
+        assert_eq!(weather_power(75_000.0, 0.35), 0.35);
+        crate::path_tracing::test_as(false, || {
+            assert_eq!((weather_power(75_000.0, 0.35), weather_power(15_000.0, 0.5)), (1.0, 1.0));
+            assert_eq!((weather_power(200_000.0, 0.55), weather_power(40_000.0, 2.0)), (0.55, 2.0));
+            assert!((0.5..1.0).contains(&weather_power(110_000.0, 0.5)));
+        });
+    }
+
     fn cell(near: f32, far: f32) -> CellLighting {
         CellLighting { fog_near: near, fog_far: far, fog_power: 1.0, ..default() }
     }
@@ -428,7 +511,9 @@ mod tests {
         let calm = dust(noon, 0.0, 1.0, 0.0);
         let day = dust(noon, usual, 1.0, 0.0);
         assert!(calm > 0.0 && calm < day && day < dust(noon, 3.0 * usual, 1.0, 0.0));
-        assert!(dust(noon, usual, 0.0, 0.0) > 4.0 * day, "a storm");
+        assert!(dust(noon, usual, 0.0, 0.0) > 2.5 * day, "a storm");
+        // Even its strongest wind leaves most of a wall 5000 units off to see.
+        assert!(dust(noon, 1.0, 0.0, 0.0) * 5000.0 < 0.2, "not twice for its wind");
         assert!(dust([0.0, 0.0, 1.0], usual, 1.0, 0.0) < 0.5 * day, "night");
         assert!((day - dust(noon, usual, 1.0, 0.4 * day) - 0.4 * day).abs() < 1e-9);
         assert_eq!(dust(noon, usual, 1.0, 2.0 * day), 0.0);

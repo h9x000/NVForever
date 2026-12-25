@@ -259,7 +259,14 @@ fn pt_mirror_puff(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     let cells = f32(textureDimensions(pt_mirror_air_mean).z);
     if pt_mirror_fog.curve.z > 0.0 && cells > 1.0 {
         let at = pt_mirror_cell(world, -1.0);
-        let held = textureSampleLevel(pt_mirror_air_mean, pt_mirror_air_sampler, vec3(at.xy, clamp(at.z, 0.5, cells - 0.5) / cells), 0.0);
+        // Smoothed over the cells about it, as the air's sum is.
+        let across = 1.0 / vec2<f32>(textureDimensions(pt_mirror_air_mean).xy);
+        var held = vec4(0.0);
+        for (var i = 0u; i < 4u; i++) {
+            let corner = vec3(f32(i & 1u), f32(i >> 1u), f32((i ^ (i >> 1u)) & 1u)) * 2.0 - 1.0;
+            let place = vec3(at.xy + corner.xy * across, clamp(at.z + corner.z, 0.5, cells - 0.5) / cells);
+            held += 0.25 * textureSampleLevel(pt_mirror_air_mean, pt_mirror_air_sampler, place, 0.0);
+        }
         // Cells behind everything in the picture hold none.
         if held.a > 1e-4 {
             return held.rgb * (pt_mirror_fog.dust.w / held.a);

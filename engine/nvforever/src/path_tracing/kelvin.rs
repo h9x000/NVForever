@@ -1,0 +1,187 @@
+//! The colours of hot things: a flame, a filament and the sun give the light of a black body, whose colour
+//! follows from its temperature alone (Planck's law [documented: any physics textbook]).
+//!
+//! The game's lamps carry a colour picked by hand. One that lies near the black body's line is taken as a
+//! hot lamp of the temperature nearest to it; one that lies away from it is coloured light (neon, a painted
+//! or coloured glass, a screen) and stays as it is ([`temperature`]).
+//!
+//! The eye and a camera take the light they are in for white, more or less. So a lamp's colour is given as
+//! it looks to a camera balanced for [`BALANCE`] ([`seen`]): unbalanced, a filament of 2700 K is a deep
+//! orange on every wall.
+//!
+//! The game's white is no temperature by itself: a plain white lamp is one that its author wanted white. It is
+//! read as [`WHITE`], and no lamp is given as hotter than the balance ([`COLDEST`]): it would be blue.
+
+use super::lights::luma;
+use std::sync::LazyLock;
+
+/// What a light shines from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Flame,
+    /// A lamp with a bulb. Two of a kind have to look alike, and the game's lights beside them are now white,
+    /// now orange [observed: the lamps over the saloon's bar]: all are held to [`FILAMENT`].
+    Bulb,
+    Tube,
+    /// No lamp was found for it.
+    Unknown,
+}
+
+/// The temperature the camera takes for white under lamps [design, by eye] (tune `balance`).
+pub(super) const BALANCE: f32 = 3200.0;
+/// A flame: a candle, an oil lamp, a camp fire [documented: 1800 to 2000 K, photographers' tables].
+const FLAME: f32 = 1900.0;
+/// A light bulb, dim to bright [documented: 2700 to 3000 K, the usual trade values].
+const FILAMENT: (f32, f32) = (2700.0, 2900.0);
+/// The coldest lamp, a dim filament.
+const DIM: f32 = 2200.0;
+/// The temperature that the game's white is read as [design]: with it the usual orange of its lamps
+/// (255, 200, 130) is a filament's 2700 to 3000 K.
+const WHITE: f32 = 4500.0;
+/// How many times the balance's temperature the coldest light has: grey concrete under one a little above it is
+/// violet [observed: Camp McCarran's terminal at 1.08].
+const COLDEST: f32 = 0.97;
+/// How far from the line, in CIE 1976 u'v', a colour is still a hot lamp's [design]. A tube's white lies up
+/// to 0.02 off it.
+const NEAR: f32 = 0.035;
+
+/// A colour read as less than this is a red light, not a lamp: the line itself ends in red. The deep orange
+/// of the game's fires (255, 110, 20) is read as 1400 K, a red sign as 1000 to 1200 K.
+const EMBER: f32 = 1300.0;
+
+const TABLE: (f32, f32, usize) = (1000.0, 12_000.0, 111);
+
+/// The u'v' of those colours as the game's artists saw them, its white being [`WHITE`].
+static READ: LazyLock<[[f32; 2]; TABLE.2]> = LazyLock::new(|| std::array::from_fn(|i| chroma(seen(TABLE.0 + 100.0 * i as f32, WHITE))));
+
+/// Colours by temperature in steps of 100 K, linear, with luma 1.
+static COLOURS: LazyLock<[[f32; 3]; TABLE.2]> = LazyLock::new(|| std::array::from_fn(|i| planck(TABLE.0 + 100.0 * i as f32)));
+
+/// The colour of a black body of `kelvin`, linear Rec. 709 with luma 1: Planck's law under the fits of the CIE
+/// 1931 observer by Wyman, Sloan and Shirley (JCGT 2013) [documented].
+fn planck(kelvin: f32) -> [f32; 3] {
+    let lobe = |l: f64, middle: f64, below: f64, above: f64| {
+        let t = (l - middle) * if l < middle { below } else { above };
+        (-0.5 * t * t).exp()
+    };
+    let mut xyz = [0.0f64; 3];
+    for l in (380..=780).step_by(5).map(f64::from) {
+        let power = (1e15 / l.powi(5)) / ((1.4388e7 / (l * f64::from(kelvin))).exp() - 1.0);
+        xyz[0] += power * (1.056 * lobe(l, 599.8, 0.0264, 0.0323) + 0.362 * lobe(l, 442.0, 0.0624, 0.0374) - 0.065 * lobe(l, 501.1, 0.0490, 0.0382));
+        xyz[1] += power * (0.821 * lobe(l, 568.8, 0.0213, 0.0247) + 0.286 * lobe(l, 530.9, 0.0613, 0.0322));
+        xyz[2] += power * (1.217 * lobe(l, 437.0, 0.0845, 0.0278) + 0.681 * lobe(l, 459.0, 0.0385, 0.0725));
+    }
+    let [x, y, z] = xyz.map(|v| v / xyz[1]);
+    // A colour redder than the screen can show loses its negative blue.
+    whole([3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z].map(|v| v.max(0.0) as f32))
+}
+
+/// `light` with luma 1.
+fn whole(light: [f32; 3]) -> [f32; 3] {
+    let l = luma(light).max(1e-9);
+    light.map(|v| v / l)
+}
+
+/// The colour of a black body of `kelvin`, linear, with luma 1.
+pub(super) fn black_body(kelvin: f32) -> [f32; 3] {
+    let at = ((kelvin - TABLE.0) / 100.0).clamp(0.0, (TABLE.2 - 1) as f32);
+    let (low, share) = (at as usize, at.fract());
+    let (a, b) = (COLOURS[low], COLOURS[(low + 1).min(TABLE.2 - 1)]);
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share)
+}
+
+/// The CIE 1976 u'v' of a linear colour.
+fn chroma([r, g, b]: [f32; 3]) -> [f32; 2] {
+    let (x, y, z) = (0.4124 * r + 0.3576 * g + 0.1805 * b, 0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0193 * r + 0.1192 * g + 0.9505 * b);
+    let d = (x + 15.0 * y + 3.0 * z).max(1e-9);
+    [4.0 * x / d, 9.0 * y / d]
+}
+
+/// The temperature of the hot lamp whose light is nearest to the game's `light`, for a camera balanced for
+/// `balance`; none for a coloured light.
+fn temperature(light: [f32; 3], balance: f32) -> Option<f32> {
+    let [u, v] = chroma(light);
+    let off = |i: &usize| (READ[*i][0] - u).hypot(READ[*i][1] - v);
+    let nearest = (0..TABLE.2).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+    let read = TABLE.0 + 100.0 * nearest as f32;
+    (read >= EMBER && off(&nearest) <= NEAR).then(|| read.min(COLDEST * balance).max(DIM))
+}
+
+/// The temperature of the game's `light` by what it shines from; none for a coloured light.
+pub(super) fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
+    match source {
+        Source::Flame => Some(FLAME),
+        Source::Bulb => temperature(light, balance).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
+        Source::Tube | Source::Unknown => temperature(light, balance),
+    }
+}
+
+/// The light of a black body of `kelvin` to a camera that takes one of `balance` for white, linear, luma 1.
+pub(super) fn seen(kelvin: f32, balance: f32) -> [f32; 3] {
+    let (light, white) = (black_body(kelvin), black_body(balance.max(2000.0)));
+    whole(std::array::from_fn(|i| light[i] / white[i].max(1e-3)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn by_red(kelvin: f32) -> [f32; 2] {
+        let [r, g, b] = black_body(kelvin);
+        [g / r, b / r]
+    }
+
+    #[test]
+    fn a_black_body_is_red_then_white_then_blue() {
+        // The colours of an independent sum over the same law, rounded.
+        for (kelvin, [g, b]) in [(1900.0, [0.243, 0.0]), (2700.0, [0.424, 0.1]), (4000.0, [0.661, 0.379]), (6500.0, [0.947, 0.994])] {
+            let is = by_red(kelvin);
+            assert!((is[0] - g).abs() < 0.01 && (is[1] - b).abs() < 0.01, "{kelvin}: {is:?}");
+        }
+        assert!(by_red(10_000.0)[1] > 1.2);
+        for kelvin in [500.0, 1950.0, 6540.0, 40_000.0] {
+            assert!((luma(black_body(kelvin)) - 1.0).abs() < 1e-3, "{kelvin}");
+        }
+    }
+
+    #[test]
+    fn a_hot_lamp_has_its_temperature_and_a_neon_sign_none() {
+        for kelvin in [2300.0, 2700.0, 4000.0, 6000.0] {
+            assert_eq!(temperature(seen(kelvin, WHITE).map(|v| v * 7.0), 6500.0), Some(kelvin));
+        }
+        assert_eq!(temperature(seen(1500.0, WHITE), 3200.0), Some(DIM), "a lamp is no ember");
+        // (251, 149, 36) and (255, 110, 20) of the game's.
+        for orange in [[0.965, 0.301, 0.018], [1.0, 0.156, 0.007]] {
+            assert_eq!(temperature(orange, 3200.0), Some(DIM), "{orange:?}");
+        }
+        // (255, 200, 130) of the game's.
+        let bulb = temperature([1.0, 0.578, 0.223], 3200.0).unwrap();
+        assert!((2700.0..=3000.0).contains(&bulb), "{bulb}");
+        for (neon, name) in [([1.0, 0.02, 0.05], "red"), ([0.05, 1.0, 0.1], "green"), ([0.1, 0.2, 1.0], "blue"), ([1.0, 0.1, 0.8], "pink")] {
+            assert_eq!(temperature(neon, 3200.0), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn bulbs_look_alike_whatever_light_stands_by_them() {
+        let (white, orange, neon) = ([1.0; 3], [1.0, 0.45, 0.12], [0.05, 1.0, 0.1]);
+        let [a, b] = [white, orange].map(|l| of(l, Source::Bulb, 3200.0).unwrap());
+        assert!(a - b <= 200.0 && b >= 2700.0, "{a} {b}");
+        assert!(of(white, Source::Tube, 3200.0).unwrap() > a);
+        assert_eq!(of(neon, Source::Bulb, 3200.0), None, "a green bulb is green");
+        assert_eq!(of(white, Source::Flame, 3200.0), Some(FLAME));
+    }
+
+    #[test]
+    fn the_camera_takes_its_own_balance_for_white() {
+        // A white or bluish lamp of the game's is never a blue one.
+        for lamp in [[1.0; 3], [0.7, 0.8, 1.0]] {
+            let [r, _, b] = seen(temperature(lamp, 3200.0).unwrap(), 3200.0);
+            assert!(b <= r && b > 0.85 * r, "{lamp:?}");
+        }
+        assert!(seen(3200.0, 3200.0).iter().all(|v| (v - 1.0).abs() < 1e-3));
+        let (filament, flame) = (seen(2700.0, 3200.0), seen(FLAME, 3200.0));
+        assert!(filament[0] > filament[1] && filament[1] > filament[2] && filament[2] > 0.3, "{filament:?}");
+        assert!(flame[1] / flame[0] < filament[1] / filament[0]);
+    }
+}

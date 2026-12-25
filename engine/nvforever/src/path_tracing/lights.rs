@@ -14,6 +14,7 @@
 //! share the raster's diffuse cube takes of it ([`SKY_SHARE`]) and the visual preset's scale.
 //! **Indoors** it takes the ambient the raster's indoor cube holds.
 
+use super::kelvin::Source;
 use super::lamp_source::Given;
 use super::materials::{MaterialTable, TablesReady};
 use super::scene::SceneOrigin;
@@ -43,8 +44,12 @@ const SKY_SHARE: f32 = 0.85;
 /// 20 times as much as that cube does; at this a place in the sun stands out from one that has only the sky.
 pub(super) const SKY_GAIN: f32 = 2.8;
 
-/// And at night, where the lamps and the neon are to be seen by their own light [design].
-pub(super) const NIGHT_SKY_GAIN: f32 = 1.5;
+/// And at night, where the lamps and the neon are to be seen by their own light [design]: the land is dark,
+/// but what the moon does not reach still shows.
+pub(super) const NIGHT_SKY_GAIN: f32 = 0.8;
+
+/// The part of the moon's light that falls on the land [design]: with [`NIGHT_EYES`] a desert night is dark.
+pub(super) const MOONLIGHT: f32 = 0.25;
 
 /// How many times brighter the stars are than in the game [design]: against a nearly black sky each is to
 /// be seen by itself.
@@ -52,7 +57,7 @@ pub(super) const STARS: f32 = 10.0;
 
 /// The factor on the stars: 1 unless path tracing acts.
 pub(crate) fn stars() -> f32 {
-    if super::on() { super::settings::tuned("stars", STARS) } else { 1.0 }
+    if super::on() { super::settings::tuned("stars", STARS) * night_sights() } else { 1.0 }
 }
 
 /// How many times stronger the light glow is round what shines in a room [design: by eye]: the raster holds it
@@ -77,17 +82,56 @@ fn glare_of(glare: f32, interior: bool, degrees: f32) -> f32 {
 /// brighter than the nearly black sky about them.
 pub(super) const MOONLIT_CLOUDS: f32 = 0.5;
 
+/// And of the red sun's: more and the film curve makes them beige.
+const CLOUD_SETTING_BRIGHT: f32 = 0.8;
+
+/// The low sun's light on the clouds, linear: red as on the land, and dimmer. It goes as the sun sinks
+/// under the horizon ([`CLOUDS_LOSE`]); from there down it is the moon's. As given unless path tracing acts.
+pub(crate) fn evening_clouds(sun: [f32; 3], degrees: f32) -> [f32; 3] {
+    if !super::on() || degrees <= CLOUDS_LOSE {
+        return sun;
+    }
+    let red = sunset();
+    let left = 1.0 - (1.0 - fnv_world::sky::smoothstep(CLOUDS_LOSE, 0.0, degrees)) * red;
+    let bright = (1.0 + (CLOUD_SETTING_BRIGHT - 1.0) * low_share(degrees) * red) * left;
+    low_sun(sun, degrees - CLOUD_AHEAD, LOW_SUN_SHARE * red, red).map(|v| v * bright)
+}
+
+/// The sun's height, degrees, at which they have none of its light left, a little before the march turns to the moon
+/// (cloud_archetypes.rs `CLOUD_TURN_Y`): red clouds stood among the stars otherwise.
+const CLOUDS_LOSE: f32 = -4.8;
+/// How many degrees sooner than the land the clouds are red [design, by eye].
+const CLOUD_AHEAD: f32 = 5.0;
+/// The colour of the sky's light on their shaded sides then, of its own luma, and how much of it is left: a dark
+/// mauve. What the march takes for the light from below is tinted blue, and a violet sky came out as a bright blue.
+const CLOUD_SHADE: [f32; 3] = [1.9, 0.75, 0.75];
+const CLOUD_SHADE_LEFT: f32 = 0.6;
+
+/// The sky's light on the clouds' shaded sides, linear: as given unless path tracing acts.
+pub(crate) fn evening_cloud_shade(sky: [f32; 3], degrees: f32) -> [f32; 3] {
+    let share = evening_share(degrees);
+    if share <= 0.0 {
+        return sky;
+    }
+    let l = luma(sky) * CLOUD_SHADE_LEFT;
+    std::array::from_fn(|i| sky[i] + (CLOUD_SHADE[i] * l - sky[i]) * share)
+}
+
 /// The clouds' light from the sun or moon, and the sky's above and at the horizon (sky.rs
-/// `physical_cloud_light`), as path tracing shows them: by night dimmer ([`MOONLIT_CLOUDS`]) and nearly without colour, as the land is; unchanged by
-/// day and unless path tracing acts.
+/// `physical_cloud_light`), as path tracing shows them: by night dimmer ([`MOONLIT_CLOUDS`]) and nearly without colour, as the land is; red round
+/// sunrise and sunset; unchanged by day and unless path tracing acts.
 pub(crate) fn night_clouds(moon: [f32; 3], sky: [[f32; 3]; 2], degrees: f32) -> ([f32; 3], [[f32; 3]; 2]) {
     let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
-    if !super::on() || night <= 0.0 {
+    if !super::on() {
         return (moon, sky);
     }
+    // Until it is down it is the sun's, red as on the land.
+    let red = if degrees >= 0.0 { sunset() } else { 0.0 };
+    let deep = if red > 0.0 { evening_clouds(moon, degrees) } else { moon };
     let part = super::settings::tuned("night-clouds", MOONLIT_CLOUDS).max(0.0);
     let grey = super::settings::tuned("night-grey", NIGHT_GREY).clamp(0.0, 1.0) * night;
-    (greyed(moon, grey).map(|v| v * (1.0 + (part - 1.0) * night)), sky.map(|light| greyed(light, grey)))
+    let pale = greyed(moon, grey).map(|v| v * (1.0 + (part - 1.0) * night));
+    (std::array::from_fn(|i| pale[i] + (deep[i] - pale[i]) * red), sky.map(|light| greyed(light, grey)))
 }
 
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
@@ -98,11 +142,36 @@ const NIGHT_GREY: f32 = 0.8;
 /// and would dye every shadow.
 const DAY_GREY: f32 = 0.9;
 
-/// The colour the sun goes to near the horizon [design]: about 3200 K, dust and haze in its way, where
+/// The colour the sun goes to near the horizon [design]: about 3800 K, dust and haze in its way, where
 /// the clear air of the dome (sky.rs `physical_sun_color`) leaves it nearly white until it is very low.
 const LOW_SUN: [f32; 3] = [1.0, 0.63, 0.31];
-/// How far it goes there, all of it below the first height in degrees and none above the second.
+/// How far it goes there, all of it below the first of [`LOW_SUN_HEIGHTS`] and none above the second.
 const LOW_SUN_SHARE: f32 = 0.95;
+/// The colour as it rises and sets [design, by eye]: a deep red. It goes there between these heights in degrees
+/// which is high enough that the hills round a place do not hide it first.
+const SETTING_SUN: [f32; 3] = [1.0, 0.12, 0.012];
+const SETTING_HEIGHTS: (f32, f32) = (9.0, 24.0);
+/// Where the sun starts to fade, degrees. The game's own fades from 5.7 on (sky.rs `HORIZON_FADE`), which
+/// would take the red light away before it is seen.
+const SUN_FADES: f32 = 1.5;
+/// How bright the red sun is there, of the pale one's light.
+const SETTING_BRIGHT: f32 = 0.6;
+/// How red sunrise and sunset are (tune `sunset`): the sun's light, how long it lasts, the sky's glow and
+/// the picture's darkness and colours then (look.rs `evening`). 0 is the game's own pale evening.
+pub(super) const SUNSET: f32 = 1.0;
+/// The colours of the sky's glow round sunrise and sunset, at the horizon and in the arch above it, and how
+/// much of the arch is left [design, by eye]: the game's own are a pale lilac grey, which lies over the
+/// blue of the clear air and leaves no fire in the evening.
+const DUSK_HORIZON: [f32; 3] = [1.0, 0.18, 0.05];
+const DUSK_ARCH: [f32; 3] = [1.0, 0.28, 0.1];
+const DUSK_ARCH_LEFT: f32 = 0.25;
+const DUSK_BRIGHT: f32 = 0.7;
+/// The colour of the sky's light on the land and in the air then, of luma 1 (light.wgsl `PT_DUSK`), and how
+/// far the haze goes to it.
+const DUSK_LIGHT: [f32; 3] = [2.2, 0.7, 0.33];
+const DUSK_HAZE: f32 = 0.6;
+/// Down to this height of the sun, degrees, the sky's own light on the land is still red.
+const DUSK_ENDS: f32 = -8.0;
 /// How many times brighter it is there [design, by eye]: the game's own sun fades long before it sets,
 /// and leaves the evening to a grey sky.
 pub(super) const LOW_SUN_GAIN: f32 = 2.5;
@@ -111,7 +180,7 @@ pub(super) const LOW_SUN_GAIN: f32 = 2.5;
 const CLOUD_LOW_SUN: f32 = 1.0;
 const CLOUD_LOW_BRIGHT: f32 = 0.6;
 const CLOUD_DARK: f32 = -8.0;
-const LOW_SUN_HEIGHTS: (f32, f32) = (8.0, 28.0);
+const LOW_SUN_HEIGHTS: (f32, f32) = (10.0, 30.0);
 
 /// How far a room's own light goes to grey: its ambient, its directional light and its fog [design].
 /// They are painted blue or violet to set off the lamps, which a photograph of the room would not show.
@@ -146,9 +215,32 @@ pub(super) const AMBIENT_FLOOR: f32 = 0.003;
 /// `PHYSICAL_MAX_LIFT`), whose fill is brighter.
 pub(super) const DARK_EYES: f32 = 4.0;
 
-/// The most the eye opens while path tracing acts in a room; none where its own limit holds.
-pub(crate) fn dark_eyes(interior: bool) -> Option<f32> {
-    (interior && super::on()).then(|| super::settings::tuned("dark-eyes", DARK_EYES).clamp(0.0, 6.0))
+/// And outdoors at night, in EV [design]: a desert without lamps stays dark. Less light on the land alone does
+/// nothing, since the eye opens until it is as bright again [observed: Novac, 22:00].
+pub(super) const NIGHT_EYES: f32 = 0.4;
+
+/// The most the eye opens while path tracing acts, with the sun at `degrees`; none where its own limit holds.
+pub(crate) fn dark_eyes(interior: bool, degrees: f32) -> Option<f32> {
+    if !super::on() {
+        return None;
+    }
+    if interior {
+        return Some(super::settings::tuned("dark-eyes", DARK_EYES).clamp(0.0, 6.0));
+    }
+    let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+    let own = crate::eye_adapt::PHYSICAL_MAX_LIFT;
+    // In steps: each is a new curve.
+    (night > 0.0).then(|| ((own + (night_eyes() - own) * night) * 20.0).round() / 20.0)
+}
+
+fn night_eyes() -> f32 {
+    super::settings::tuned("night-eyes", NIGHT_EYES).clamp(0.0, 6.0)
+}
+
+/// How many times brighter the moon's disc and the stars are for that: they are as bright to the eye as before.
+/// 1 unless path tracing acts.
+pub(crate) fn night_sights() -> f32 {
+    if super::on() { (crate::eye_adapt::PHYSICAL_MAX_LIFT - night_eyes()).exp2().max(1.0) } else { 1.0 }
 }
 
 /// `ambient`, raised to `floor` by grey light where it is darker.
@@ -260,7 +352,7 @@ impl Lights<'_, '_> {
 
         let interior = self.sky.as_ref().is_some_and(|s| s.interior.is_some());
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
-        let lamp_white = super::settings::tuned("lamp-white", LAMP_WHITE);
+        let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
         // How much larger the sources are: how soft the shadows.
         let soft = super::settings::tuned("softness", 1.0);
@@ -278,8 +370,9 @@ impl Lights<'_, '_> {
             let given = self.sources.as_ref().map_or(Given::WHOLE, |s| s.given(entity)).by(fake);
             let gain = if flashlight { 1.0 } else { lamp_gain * given.share };
             let light = lamp_light(color.to_linear(), intensity, exposure);
-            // As bright, less coloured.
-            let light = greyed(light, lamp_white).map(|v| v * gain);
+            let flame = self.sources.as_ref().is_some_and(|s| s.flame(entity));
+            let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
+            let light = whites.lamp(light, from).map(|v| v * gain);
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
             let position = part.map_or(at.translation(), |p| p.0);
@@ -298,6 +391,16 @@ impl Lights<'_, '_> {
             };
             let flags = layout::LAMP_NATURAL | if given.stage { layout::LAMP_FILL } else { 0 };
             lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
+        }
+
+        // Lit bulbs the game placed no light beside (shine.rs).
+        let lone = super::settings::tuned("lone-bulbs", 1.0) * lamp_gain;
+        for l in self.parts.iter().flat_map(|p| p.lone()).filter(|_| lone > 0.0) {
+            let light = l.light.map(|v| v * lone);
+            if luma(light) > 0.0 && l.at.is_finite() && light.iter().all(|v| v.is_finite()) {
+                let (position, direction) = (l.at.to_array(), Vec3::NEG_Y.to_array());
+                lamps.push(Lamp { position, range: l.range, light, radius: l.radius * soft, direction, cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id: l.shape.index_u32() });
+            }
         }
 
         let mut info = Info::default();
@@ -337,14 +440,22 @@ impl Lights<'_, '_> {
                 let grey = super::settings::tuned("night-grey", NIGHT_GREY);
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
-                info.sun_light = greyed(info.sun_light, grey * night);
-                if night <= 0.0 {
-                    let height = sky.sun_elevation();
+                let height = sky.sun_elevation();
+                let red = sunset();
+                let dusk = dusk_share(height) * (1.0 - deck);
+                info.ambient[2] = if height >= 0.0 { dusk } else { -dusk };
+                let own = greyed(info.sun_light, grey * night);
+                // Below the horizon it is the moon's.
+                info.sun_light = own;
+                if height >= 0.0 && (night <= 0.0 || red > 0.0) {
                     // Not under a closed deck, which would send the whole of it down as its own light.
                     let gain = 1.0 + (super::settings::tuned("low-sun-gain", LOW_SUN_GAIN) - 1.0) * low_share(height) * (1.0 - deck);
-                    info.sun_light = low_sun(info.sun_light, height, super::settings::tuned("low-sun", LOW_SUN_SHARE)).map(|v| v * gain);
+                    let low = |light, red: f32| low_sun(light, height, super::settings::tuned("low-sun", LOW_SUN_SHARE), red).map(|v| v * gain);
+                    // Without the red the light of the last degrees is the pale one.
+                    let (pale, deep) = (if night > 0.0 { own } else { low(own, 0.0) }, low(info.sun_light, red).map(|v| v * unfaded(height) * (1.0 + (SETTING_BRIGHT - 1.0) * low_share(height))));
+                    info.sun_light = std::array::from_fn(|i| pale[i] + (deep[i] - pale[i]) * red);
                 }
-                let gain = super::settings::tuned("sun", 1.0);
+                let gain = super::settings::tuned("sun", 1.0) * (1.0 + (super::settings::tuned("moonlight", MOONLIGHT).max(0.0) - 1.0) * night);
                 info.sun_light = info.sun_light.map(|v| v * gain);
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
@@ -352,6 +463,29 @@ impl Lights<'_, '_> {
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
         Some(Seen { lamps, shining, info, glow_gain })
+    }
+}
+
+/// How the lamps' colours are made, by the tunes of this frame.
+pub(super) struct Whites {
+    /// The camera's balance; none where the lamps keep the game's colours.
+    balance: Option<f32>,
+    grey: f32,
+}
+
+impl Whites {
+    pub(super) fn now() -> Self {
+        use super::{kelvin::BALANCE, settings::tuned};
+        Self { balance: (tuned("black-body", 1.0) > 0.0).then(|| tuned("balance", BALANCE)), grey: tuned("lamp-white", LAMP_WHITE) }
+    }
+
+    /// The light of a lamp, as bright: that of a hot body where it is one (kelvin.rs), else less coloured.
+    pub(super) fn lamp(&self, light: [f32; 3], from: Source) -> [f32; 3] {
+        let hot = self.balance.and_then(|b| Some((super::kelvin::of(light, from, b)?, b)));
+        match hot {
+            Some((kelvin, balance)) => super::kelvin::seen(kelvin, balance).map(|v| v * luma(light)),
+            None => greyed(light, self.grey),
+        }
     }
 }
 
@@ -368,10 +502,83 @@ pub(super) fn low_share(degrees: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The sun's light at a height of `degrees`: as bright, warmer near the horizon.
-fn low_sun(light: [f32; 3], degrees: f32, share: f32) -> [f32; 3] {
-    let (share, scale) = (low_share(degrees) * share, luma(light) / luma(LOW_SUN));
-    std::array::from_fn(|i| light[i] + (LOW_SUN[i] * scale - light[i]) * share)
+/// How many times brighter the sun at `degrees` is than the game's fading one, so that it fades from
+/// [`SUN_FADES`] on.
+fn unfaded(degrees: f32) -> f32 {
+    let fade = |from: f32| (degrees.max(0.01).to_radians().sin() / from.sin()).min(1.0);
+    fade(SUN_FADES.to_radians()) / fade(crate::sky::HORIZON_FADE)
+}
+
+/// How red sunrise and sunset are now, 0 to 1.
+pub(super) fn sunset() -> f32 {
+    super::settings::tuned("sunset", SUNSET).clamp(0.0, 1.0)
+}
+
+/// The sun's light at a height of `degrees`: as bright, warmer near the horizon and, by `sunset`, deep red
+/// at it.
+fn low_sun(light: [f32; 3], degrees: f32, share: f32, sunset: f32) -> [f32; 3] {
+    let (red, gold) = SETTING_HEIGHTS;
+    let sets = ((gold - degrees) / (gold - red)).clamp(0.0, 1.0) * sunset;
+    let to: [f32; 3] = std::array::from_fn(|i| LOW_SUN[i] + (SETTING_SUN[i] - LOW_SUN[i]) * sets);
+    let (share, scale) = (low_share(degrees) * share, luma(light) / luma(to));
+    std::array::from_fn(|i| light[i] + (to[i] * scale - light[i]) * share)
+}
+
+/// How red the evening's own light is with the sun at `degrees`, 0 to 1.
+pub(super) fn dusk_share(degrees: f32) -> f32 {
+    sunset() * low_share(degrees) * (1.0 - degrees / DUSK_ENDS).clamp(0.0, 1.0)
+}
+
+/// How far the dome has the colours of [`evening_dome`] with the sun at `degrees`: not at all unless path
+/// tracing acts. All of them from the first of these heights in degrees down, none from the second up: over a blue sky
+/// they make a lilac one.
+pub(crate) fn evening_share(degrees: f32) -> f32 {
+    const HEIGHTS: (f32, f32) = (10.0, 19.0);
+    if super::on() { dusk_share(degrees) * (1.0 - fnv_world::sky::smoothstep(HEIGHTS.0, HEIGHTS.1, degrees)) } else { 0.0 }
+}
+
+/// The dome's colours round sunrise and sunset, by how far from the sun: about it, then on to opposite it,
+/// where the sky is dark [design, by eye, after The Witcher 3's]. Linear, times the clear sky's own luma.
+const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.62, 0.22, 0.36]];
+/// The first goes to the second as the sun, at this height (the sine), sinks to the horizon: a dark yellow is olive.
+const EVENING_YELLOW_FROM: f32 = 0.08;
+/// Where each of them goes to the next, in half turns from the sun.
+const EVENING_TURNS: [(f32, f32); 3] = [(0.03, 0.12), (0.1, 0.3), (0.25, 0.55)];
+
+/// The clear sky's light `own` toward `dir` with `share` of those colours (sky.wesl `evening_dome`, number
+/// for number).
+pub(crate) fn evening_dome(own: bevy::math::Vec3, dir: bevy::math::Vec3, sun: bevy::math::Vec3, share: f32) -> bevy::math::Vec3 {
+    if share <= 0.0 {
+        return own;
+    }
+    let sun = sun.normalize();
+    let away = dir.normalize().dot(sun).clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+    let [first, rest @ ..] = EVENING_DOME.map(bevy::math::Vec3::from_array);
+    let first = rest[0].lerp(first, fnv_world::sky::smoothstep(0.0, EVENING_YELLOW_FROM, sun.y));
+    let colour = rest.into_iter().zip(EVENING_TURNS).fold(first, |c, (next, (from, to))| c.lerp(next, fnv_world::sky::smoothstep(from, to, away)));
+    own.lerp(colour * luma(own.to_array()), share)
+}
+
+/// The far haze round sunrise and sunset, linear, as bright: as given unless path tracing acts.
+pub(crate) fn dusk_haze(haze: [f32; 3], degrees: f32) -> [f32; 3] {
+    if !super::on() {
+        return haze;
+    }
+    let (share, l) = (DUSK_HAZE * dusk_share(degrees), luma(haze));
+    std::array::from_fn(|i| haze[i] + (DUSK_LIGHT[i] * l - haze[i]) * share)
+}
+
+/// The sky's glow round sunrise and sunset, (horizon, arch), linear: as given unless path tracing acts.
+pub(crate) fn dusk(horizon: [f32; 3], arch: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    if !super::on() {
+        return (horizon, arch);
+    }
+    let share = sunset();
+    let toward = |light: [f32; 3], to: [f32; 3], left: f32| {
+        let scale = luma(light) / luma(to) * left;
+        std::array::from_fn(|i| light[i] + (to[i] * scale - light[i]) * share)
+    };
+    (toward(horizon, DUSK_HORIZON, DUSK_BRIGHT), toward(arch, DUSK_ARCH, DUSK_ARCH_LEFT))
 }
 
 /// The linear colour of a cloud layer with the sun at a height of `degrees`: `cloud` itself unless
@@ -382,7 +589,7 @@ pub(crate) fn cloud_light(cloud: [f32; 3], degrees: f32) -> [f32; 3] {
     }
     let lit = (1.0 - degrees / CLOUD_DARK).clamp(0.0, 1.0);
     let low = lit * low_share(degrees);
-    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN)).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
+    low_sun(cloud, degrees, lit * super::settings::tuned("cloud-sun", CLOUD_LOW_SUN), sunset()).map(|v| v * (1.0 + (CLOUD_LOW_BRIGHT - 1.0) * low))
 }
 
 /// The linear colour of a room's fog: `fog` itself unless path tracing acts.
@@ -584,9 +791,13 @@ mod tests {
 
     #[test]
     fn the_eye_opens_further_only_in_a_traced_room() {
-        assert_eq!(dark_eyes(true), None, "off");
-        crate::path_tracing::test_as(false, || assert_eq!((dark_eyes(true), dark_eyes(false)), (Some(DARK_EYES), None)));
-        crate::path_tracing::test_as(true, || assert_eq!(dark_eyes(true), None, "refused"));
+        assert_eq!((dark_eyes(true, 40.0), dark_eyes(false, -30.0), night_sights()), (None, None, 1.0), "off");
+        crate::path_tracing::test_as(false, || {
+            assert_eq!((dark_eyes(true, 40.0), dark_eyes(false, 40.0)), (Some(DARK_EYES), None));
+            assert_eq!(dark_eyes(false, -30.0), Some(NIGHT_EYES), "a dark desert");
+            assert!(night_sights() > 2.0, "under a sky as bright as before");
+        });
+        crate::path_tracing::test_as(true, || assert_eq!(dark_eyes(true, 40.0), None, "refused"));
     }
 
     #[test]
@@ -602,6 +813,60 @@ mod tests {
     }
 
     #[test]
+    fn the_low_sun_reddens_the_clouds_only_with_path_tracing() {
+        let sun = [3.0, 2.0, 1.4];
+        assert_eq!(evening_clouds(sun, 3.0), sun);
+        crate::path_tracing::test_as(false, || {
+            assert_eq!((evening_clouds(sun, 40.0), evening_clouds(sun, -20.0)), (sun, sun));
+            for height in [4.0, 0.0, -3.0] {
+                let red = evening_clouds(sun, height);
+                assert!(red[1] < 0.25 * red[0] && red[2] < 0.1 * red[0] && luma(red) < 0.85 * luma(sun), "{height}: {red:?}");
+            }
+            assert!(luma(evening_clouds(sun, -4.0)) < 0.15 * luma(evening_clouds(sun, 1.0)), "gone with the sun");
+            let blue = [0.2, 0.3, 0.6];
+            assert_eq!((evening_cloud_shade(blue, 40.0), evening_cloud_shade(blue, -20.0)), (blue, blue));
+            let shade = evening_cloud_shade(blue, 8.0);
+            assert!(shade[0] > 1.5 * shade[2] && luma(shade) < luma(blue), "{shade:?}");
+        });
+    }
+
+    #[test]
+    fn the_evening_dome_is_the_shader_s() {
+        let shader: String = include_str!("../sky.wesl").split_whitespace().collect();
+        for (name, c) in ["YELLOW", "ORANGE", "RED", "VIOLET"].into_iter().zip(EVENING_DOME) {
+            let line = format!("constEVENING_{name}:vec3<f32>=vec3<f32>({},{},{});", c[0], c[1], c[2]);
+            assert!(shader.contains(&line), "{line}");
+        }
+        let air: String = include_str!("../physical_aerial_lut.wesl").split_whitespace().collect();
+        let sinks = format!("smoothstep(0.0,{EVENING_YELLOW_FROM:?},");
+        assert!(shader.contains(&sinks) && air.contains(&sinks), "{sinks}");
+        for (from, to) in EVENING_TURNS {
+            assert!(shader.contains(&format!("smoothstep({from:?},{to:?},away)")), "{from} {to}");
+            assert!(air.contains(&format!("smoothstep({from:?},{to:?},away)")), "the air's: {from} {to}");
+        }
+        for c in EVENING_DOME {
+            assert!(air.contains(&format!("vec3<f32>({},{},{})", c[0], c[1], c[2])), "the air's: {c:?}");
+        }
+    }
+
+    #[test]
+    fn the_evening_sky_goes_from_yellow_to_a_dark_violet_only_with_path_tracing() {
+        use bevy::math::Vec3;
+        assert_eq!(evening_share(3.0), 0.0);
+        crate::path_tracing::test_as(false, || {
+            assert!(evening_share(3.0) > 0.9 && evening_share(40.0) == 0.0 && evening_share(-20.0) == 0.0);
+            let (own, sun) = (Vec3::new(0.3, 0.3, 0.4), Vec3::new(1.0, 0.1, 0.0));
+            assert_eq!(evening_dome(own, Vec3::X, sun, 0.0), own);
+            let [near, side, far] = [Vec3::X, Vec3::new(0.5, 0.2, 0.8), Vec3::NEG_X].map(|dir| evening_dome(own, dir, sun, 1.0));
+            let set = evening_dome(own, Vec3::X, Vec3::X, 1.0);
+            assert!(set.y < 0.3 * set.x, "red where it went down {set}");
+            assert!(near.y > 0.4 * near.x && near.z < 0.1 * near.x, "yellow {near}");
+            assert!(side.y < 0.3 * side.x && side.z < 0.3 * side.x, "red {side}");
+            assert!(far.z > far.y && far.x > far.z && luma(far.to_array()) < 0.4 * luma(near.to_array()), "dark violet {far}");
+        });
+    }
+
+    #[test]
     fn clouds_take_the_low_suns_colour_by_day_only_with_path_tracing() {
         let cloud = [0.6, 0.62, 0.7];
         assert_eq!(cloud_light(cloud, 5.0), cloud, "off: the weather's own");
@@ -609,17 +874,70 @@ mod tests {
             let low = cloud_light(cloud, 5.0);
             assert!(luma(low) < luma(cloud) && low[0] > 1.3 * low[2], "{low:?}");
             assert_eq!(cloud_light(cloud, 40.0), cloud, "high sun");
+            let (sun, _) = night_clouds([0.5, 0.45, 0.4], [cloud; 2], 4.0);
+            assert!(sun[0] > 4.0 * sun[2], "{sun:?}");
+            assert_eq!(night_clouds(cloud, [cloud; 2], 40.0), (cloud, [cloud; 2]), "high sun");
             assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
         });
+    }
+
+    #[test]
+    fn the_haze_is_red_at_dusk_only_with_path_tracing() {
+        let haze = [0.4, 0.42, 0.5];
+        assert_eq!(dusk_haze(haze, 3.0), haze);
+        assert!((luma(DUSK_LIGHT) - 1.0).abs() < 0.02);
+        let [r, g, b] = DUSK_LIGHT;
+        assert!(include_str!("../../../nvf-pathtrace/src/light.wgsl").contains(&format!("PT_DUSK: vec3<f32> = vec3<f32>({r}, {g}, {b})")));
+        crate::path_tracing::test_as(false, || {
+            let red = dusk_haze(haze, 3.0);
+            assert!(red[0] > 1.5 * red[2] && (luma(red) - luma(haze)).abs() < 0.02, "{red:?}");
+            for height in [40.0, -20.0] {
+                assert_eq!(dusk_haze(haze, height), haze, "{height}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_dusk_glow_is_red_gold_only_with_path_tracing() {
+        let (horizon, arch) = ([0.71, 0.53, 0.42], [0.43, 0.37, 0.48]);
+        assert_eq!(dusk(horizon, arch), (horizon, arch), "off: the weather's own");
+        crate::path_tracing::test_as(false, || {
+            let (low, high) = dusk(horizon, arch);
+            assert!((luma(low) - luma(horizon) * DUSK_BRIGHT).abs() < 1e-3 && low[0] > 5.0 * low[2], "{low:?}");
+            assert!((luma(high) - luma(arch) * DUSK_ARCH_LEFT).abs() < 1e-3 && high[0] > high[2], "{high:?}");
+        });
+    }
+
+    #[test]
+    fn a_lamp_is_a_hot_body_and_a_sign_keeps_its_colour() {
+        let (by_heat, by_hand) = (Whites { balance: Some(3200.0), grey: 0.5 }, Whites { balance: None, grey: 0.5 });
+        let (warm, neon) = ([4.0, 2.4, 0.9], [4.0, 0.1, 0.2]);
+        let lamp = by_heat.lamp(warm, Source::Bulb);
+        assert!((luma(lamp) - luma(warm)).abs() < 1e-3 && lamp != by_hand.lamp(warm, Source::Bulb));
+        assert_eq!(by_hand.lamp(warm, Source::Flame), greyed(warm, 0.5));
+        assert_eq!(by_heat.lamp(neon, Source::Bulb), greyed(neon, 0.5));
+        let flame = by_heat.lamp(warm, Source::Flame);
+        assert!(flame[2] / flame[0] < lamp[2] / lamp[0], "a flame is redder: {flame:?} {lamp:?}");
+        assert_eq!(by_heat.lamp([0.0; 3], Source::Unknown), [0.0; 3]);
     }
 
     #[test]
     fn a_low_sun_is_as_bright_and_warmer() {
         let violet = [0.02, 0.015, 0.06];
         let sun = [14.8, 12.5, 9.7];
-        assert_eq!(low_sun(sun, 40.0, 1.0), sun, "high: its own");
-        let low = low_sun(sun, 5.0, 1.0);
-        assert!((luma(low) - luma(sun)).abs() < 1e-3 && (low[2] / low[0] - LOW_SUN[2]).abs() < 1e-3);
+        assert_eq!(low_sun(sun, 40.0, 1.0, 1.0), sun, "high: its own");
+        let mut before = sun[1] / sun[0];
+        for height in [25.0, 19.0, 12.0, 6.0] {
+            let low = low_sun(sun, height, 1.0, 1.0);
+            assert!((luma(low) - luma(sun)).abs() < 1e-3 && low[1] / low[0] < before, "{height}");
+            before = low[1] / low[0];
+        }
+        for height in [6.0, 0.0, -3.0] {
+            assert_eq!(low_sun(sun, height, 1.0, 0.0), low_sun(sun, 10.0, 1.0, 0.0), "no red at all");
+            let low = low_sun(sun, height, 1.0, 1.0);
+            assert!((low[1] / low[0] - SETTING_SUN[1]).abs() < 1e-3 && (low[2] / low[0] - SETTING_SUN[2]).abs() < 1e-3, "{height}");
+        }
+        assert!((unfaded(20.0) - 1.0).abs() < 1e-6 && unfaded(SUN_FADES) > 3.0 && unfaded(0.0).is_finite());
         assert!(greyed(violet, 1.0).iter().all(|v| (v - luma(violet)).abs() < 1e-6));
     }
 

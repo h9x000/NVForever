@@ -41,6 +41,21 @@ pub(super) const PREFIX: &str = "look-";
 /// look's own of the hour.
 pub(super) const KEYS: [&str; 9] = ["exposure", "contrast", "grade.shadows.gamma", "highlights", "post_saturation", "temperature", "bloom.intensity", "bloom.halation", "post.vignette"];
 
+/// Round sunrise and sunset, at the whole of the red (lights.rs `sunset`): stops darker, since the film curve
+/// pales a bright red, and more colour in the picture [design, by eye].
+const EVENING_DARKER: f32 = 1.0;
+const EVENING_COLOUR: f32 = 0.12;
+
+/// How the evening changes the picture's exposure, in stops, and its colour: not at all by day or night, in a
+/// room, or unless path tracing acts.
+pub(crate) fn evening(interior: bool, degrees: f32) -> (f32, f32) {
+    if interior || !super::on() {
+        return (0.0, 0.0);
+    }
+    let share = super::lights::dusk_share(degrees);
+    (-EVENING_DARKER * share, EVENING_COLOUR * share)
+}
+
 /// The look with the numbers given (settings.rs `tuned`).
 pub(super) fn given() -> TonePreset {
     let mut look = look();
@@ -91,6 +106,22 @@ mod tests {
         assert_eq!(presets.effective_preset(), TonePreset::default_preset());
         test_as(false, || assert_eq!(presets.effective_preset(), own()));
         test_as(true, || assert_eq!(presets.effective_preset(), TonePreset::default_preset(), "refused: the raster picture's"));
+    }
+
+    #[test]
+    fn the_evening_is_darker_and_redder_only_outdoors_with_path_tracing() {
+        assert_eq!(evening(false, 3.0), (0.0, 0.0));
+        test_as(false, || {
+            for (interior, height) in [(true, 3.0), (false, 40.0), (false, -20.0)] {
+                let (stops, colour) = evening(interior, height);
+                assert!(stops.abs() + colour.abs() < 1e-6, "{interior} {height}");
+            }
+            let (stops, colour) = evening(false, 3.0);
+            assert!(stops < -0.5 && colour > 0.05);
+            let look = TonePreset::default_preset();
+            assert!(look.grading_at(false, 3.0).global.exposure < look.grading_at(false, 40.0).global.exposure);
+            assert!(look.grading_at(false, 3.0).global.post_saturation > look.grading_at(false, 40.0).global.post_saturation);
+        });
     }
 
     #[test]

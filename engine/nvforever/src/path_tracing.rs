@@ -29,6 +29,7 @@ pub(crate) mod denoise;
 pub(crate) mod fog;
 pub(crate) mod frame;
 mod lamp_source;
+mod kelvin;
 pub(crate) mod lights;
 pub(crate) mod look;
 mod looks;

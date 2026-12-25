@@ -122,33 +122,46 @@ Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the su
 
 Dust and mist between the eye and the surfaces, lit by the traced scene (`nvf-pathtrace/src/fog.wgsl`,
 `path_tracing/fog.rs`) [design]. A grid of 160 x 88 x 64 cells lies in the view, finer near the eye, 4,000
-units deep in a room and 12,000 outdoors. Each frame a cell takes one point of its air and asks there for
+units deep in a room and 30,000 outdoors (`air-reach`). Each frame a cell takes one point of its air and asks there for
 
 - one of its lamps or window shafts, kept by the light it would bring, with a shadow ray by the rule the
   surfaces use (`lamp_ray.wgsl`);
 - the sun or moon, with a shadow ray, through the clouds' map;
-- every second frame, whatever one ray in any direction meets: sky, a glowing surface, the room's fill.
+- every second frame, whatever one ray meets: sky, a glowing surface, the room's fill. Half of these rays go
+  where the air throws most of its light, half anywhere, weighed by both chances: sent anywhere alike, a dusk
+  sky stood in the air as coloured blotches.
 
-The frames before are averaged in, faster near a lamp that changes. The light is then summed from the eye
+The frames before are averaged in, over more of them outdoors (`air-share`), faster near a lamp that changes. The light is then summed from the eye
 outward, and the composite lays it over the whole picture, sky and glowing surfaces included, ahead of Ray
 Reconstruction or the upscaler.
 
+- **Smoke** drawn in it takes the light of the cells about it, kept over four times as many frames as the air's: one cell
+  alone boils in thick smoke.
 - **Its colour is the light's.** A cell's own fog says how dusty the room is, never what colour. The sky's
   light in the air is mostly grey.
 - **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
   densest at the ground; it scatters mostly onward, so it is bright toward the sun and nearly clear away
   from it.
+- **The low sun's rays** [design, by eye]: by day the air thins out from 6,000 units on; with a low sun it reaches to
+  the grid's end, so hills and far houses throw shadows in it. The sky's light in it is cut to a third then and the
+  sun's is `rays` times brighter ("Sun rays at sunset" in the window), with no more of it to hide the land; it goes wider round the sun than by day, or it would all stand there as a white glow. As the
+  sun sets, from 3 degrees above to 3 below, the air goes over to the night's.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
-- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to six times more in a
-  weather whose own fog stands near, a third of it at night; thickest at the ground, gone some 20 m up. It
+- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to three times more in a
+  weather whose own fog stands near (the stronger of wind and storm, not both), a third of it at night; thickest at the ground, gone some 20 m up. It
   lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
   made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
   its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
   has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
   that row puts in the same air is taken off the dust, so neither is counted twice.
+  A storm is told by the share of the weather's own fog 8,000 units off (`fog.rs` `storm`), not far away, where the
+  add-ons' clear weathers are as thick.
+- **The weather's own fog** where it ends within 80,000 units (none of this from 150,000; the add-ons' weathers) rises
+  evenly under path tracing, not by the weather's power of 0.35 to 0.6, which has a third of it across the street
+  (`fog.rs` `weather_power`, tune `weather-fog`, 0: as in the game).
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes, whatever that row
   says ("The clouds").
 
@@ -190,12 +203,34 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
-- **Sky and sun**: the sky lights 2.8 times as much as its cube, 1.5 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
+- **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
+  black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
+  1900 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
+  lamps of the same model; long tubes may be whiter. One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
+  grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  is deep orange on every wall. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
+  body: the air reddens it.
+- **Lit bulbs without a light** (`shine.rs` `Lone`, "Light for lit bulbs without one", `lone-bulbs`): some lamps have a
+  lit bulb but no light beside them [observed: the middle one of three alike behind the bar of the Prospector
+  Saloon]. The bulb gives the light of the nearest lamp with a bulb, or a plain one where there is none; a shade
+  without a bulb of the game's own stays dark.
+- **Sky and sun**: the sky lights 2.8 times as much as its cube, 0.8 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
   that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
   pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
   dyed blue. At night the dome, the clouds and the far haze are shown at 0.08 of their light (`look.rs`
   `NIGHT_DOME`) and the stars at ten times theirs (`lights.rs` `STARS`): nearly black, as over a desert far
-  from any town. What the sky sheds on the ground does not follow, so the land stays readable. Below 28 degrees the sun goes to a warm 3200 K.
+  from any town. What the sky sheds on the ground does not follow, so the land stays readable. The eye opens
+  by 0.4 EV at most outdoors at night (`NIGHT_EYES`, by day 2.6), and a quarter of the moon's light falls on
+  the land (`MOONLIGHT`): either alone changes little, since the eye makes up for less light. The stars and the moon's disc are brighter by the difference
+  (`night_sights`), so that they look as bright as before over a darker land.
+- **Sunrise and sunset** (`lights.rs`): below 30 degrees the sun goes to a warm white of about 3800 K, from 24 to
+  9 degrees to a deep red, the clouds with it from 5 degrees higher, and the sky's light on the land to red gold, most of all on the
+  sun's side. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
+  place but takes colours by the distance from the sun (`evening_dome`, in sky.wesl too): yellow about it (orange once it is
+  down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. The far air has the same colours (`physical_aerial_lut.wesl` `evening_air`), and the High
+  clouds, which light themselves, the red sun and a dark mauve shade (`evening_clouds`, `evening_cloud_shade`), until the
+  sun is nearly 5 degrees down. `sunset` ("Sunset intensity" in the window) takes all of it from 0, the pale evening
+  of the weather's own colours, to 1.
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
   or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
@@ -420,7 +455,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `indoor-air`, `lamp`, `outdoor-lamp`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as
@@ -428,7 +463,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   rooms, times the raster's, and part of it at night).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
-  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
+  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
   `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by
@@ -439,7 +474,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray

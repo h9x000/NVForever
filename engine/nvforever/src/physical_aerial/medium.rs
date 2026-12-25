@@ -110,6 +110,9 @@ pub(crate) struct PhysicalAir {
     /// toward the horizon colour is 0. Not a preset term; the uniform carries it in `preset.z`.
     pub(crate) twilight_gate_low: f32,
     pub(crate) clouds: CloudAir,
+    /// How far its light takes the evening sky's colours (path_tracing/lights.rs `evening_share`; 0 unless path
+    /// tracing acts). The uniform carries it in `preset.w`.
+    pub(crate) evening: f32,
     /// The table's far air floor gathers the low air along a rising ray (true, the look) or
     /// takes the end's height alone (false, the floor before it: [`low_air_along_ray`], a
     /// developer aid's comparison) [design].
@@ -255,6 +258,7 @@ impl PhysicalAir {
             preset,
             twilight_gate_low: gate_low,
             clouds: CloudAir::today(crate::cloud_archetypes::archetype_sky_horizon(sky)),
+            evening: crate::path_tracing::lights::evening_share(sky.sun_elevation()),
             low_air_along_ray: low_air_along_ray(),
         }
     }
@@ -311,7 +315,7 @@ impl PhysicalAir {
             weather_fog: self.haze_rgb.extend(self.law.near),
             weather_range: Vec4::new(self.law.far, self.law.power, ATMO_H0, 1.0),
             mist: self.mist,
-            preset: Vec4::new(self.preset.x, self.preset.y, self.twilight_gate_low, 0.0),
+            preset: Vec4::new(self.preset.x, self.preset.y, self.twilight_gate_low, self.evening),
             air_haze: self.clouds.haze_rgb.extend(self.clouds.beam_g),
             air_mie: Vec4::new(self.mie_scattering_km, self.mie_extinction_km, self.g, self.direct_sun),
             air_beam: Vec4::new(

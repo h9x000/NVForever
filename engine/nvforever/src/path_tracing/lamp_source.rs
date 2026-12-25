@@ -255,6 +255,11 @@ fn named(path: &str, words: &[&str]) -> bool {
     words.iter().any(|w| file.contains(w))
 }
 
+/// Whether a lamp of this model burns with a flame: a fire, or an oil lamp.
+fn flame(path: &str) -> bool {
+    burns(path) || named(path, &["lantern"])
+}
+
 /// How a light is given to the tracer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Given {
@@ -285,6 +290,8 @@ struct Base {
 #[derive(Resource, Default)]
 pub(super) struct LampSources {
     shapes: HashMap<Entity, Stand>,
+    /// The shapes that are flames or oil lamps.
+    flames: HashSet<Entity>,
     judged: HashMap<Entity, Given>,
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
@@ -325,6 +332,11 @@ impl LampSources {
     /// Whether `lamp` may shine from the part that shine.rs found for it, and has it in sight.
     pub(super) fn by_part(&self, lamp: Entity) -> bool {
         self.by_part.contains(&lamp)
+    }
+
+    /// Whether `lamp` is the light of a flame.
+    pub(super) fn flame(&self, lamp: Entity) -> bool {
+        self.fixtures.get(&lamp).is_some_and(|(shape, _)| self.flames.contains(shape))
     }
 
     /// Whether `lamp` is named as a filler.
@@ -492,6 +504,7 @@ pub(super) fn judge(
     let world = things.world.as_deref();
     for entity in gone.read().chain(gone_emitters.read()) {
         sources.dirty |= sources.shapes.remove(&entity).is_some();
+        sources.flames.remove(&entity);
     }
     sources.dirty |= gone_lamps.read().count() > 0;
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
@@ -508,6 +521,9 @@ pub(super) fn judge(
         // The lamp shadows' tag also takes in what is only called a light. A light's own model has its
         // light by its base.
         let lamp = fixture && model.is_none_or(|m| is_fixture_model(m) && !named(m, &NO_LAMP));
+        if model.is_some_and(flame) {
+            sources.flames.insert(entity);
+        }
         let material = things.materials.get(&material.0);
         let painted = material.and_then(|m| m.extension.painted).map(|p| p.kind);
         let kind = match painted {
@@ -537,6 +553,7 @@ pub(super) fn judge(
     }
     for (entity, at, emitter, reference) in &things.emitters {
         if named(&emitter.path, &FLAMES) {
+            sources.flames.insert(entity);
             let point = Aabb { center: Vec3::ZERO.into(), half_extents: Vec3::ZERO.into() };
             if let Some(s) = Stand::of(at, &point, Kind::Flame, reference.map(|r| r.0)) {
                 sources.shapes.insert(entity, s);

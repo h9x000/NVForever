@@ -94,6 +94,34 @@ fn pt_fog_phase(cosine: f32) -> f32 {
     return mix((1.0 - g * g) / (k * sqrt(k)), 1.0, pt_fog.even) / (4.0 * PT_PI);
 }
 
+// A way for one ray that asks what comes from every side, and one over how much likelier than any way alike it
+// was: half of them are sent by the phase function (its own inversion [documented: Henyey and Greenstein,
+// 1941]) and half to every side, weighed by both chances together. A ray sent anywhere alike counts up to 30
+// times where the air throws most of its light, and an evening's sky, bright on one side, then stands in the
+// air as blotches [observed: Novac, 20:00].
+struct PtAirWay { dir: vec3<f32>, weight: f32 }
+
+fn pt_fog_any_way(view: vec3<f32>) -> PtAirWay {
+    let u = pt_random2();
+    let g = pt_fog.air.z;
+    let phi = 2.0 * PT_PI * u.y;
+    var out: PtAirWay;
+    if g > 0.01 && pt_random2().x < 0.5 * (1.0 - pt_fog.even) {
+        let k = (1.0 - g * g) / (1.0 - g + 2.0 * g * u.x);
+        let z = clamp((1.0 + g * g - k * k) / (2.0 * g), -1.0, 1.0);
+        out.dir = pt_frame_of(view) * vec3(sqrt(max(1.0 - z * z, 0.0)) * vec2(cos(phi), sin(phi)), z);
+    } else {
+        let z = 1.0 - 2.0 * u.x;
+        let r = sqrt(max(1.0 - z * z, 0.0));
+        out.dir = vec3(r * cos(phi), z, r * sin(phi));
+    }
+    out.weight = 1.0;
+    if g > 0.01 {
+        out.weight = 1.0 / (0.5 + 2.0 * PT_PI * pt_fog_phase(dot(out.dir, view)));
+    }
+    return out;
+}
+
 struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, shaft: bool, quick: bool, glow: bool }
 
 // `half_width`: half the cell's width. Nearer than that the light is no brighter: a cell beside a bulb would
@@ -239,10 +267,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
 
     // The sky, the room's fill and glowing surfaces, by one ray any way.
     if room_ray {
-        let u = pt_random2();
-        let z = 1.0 - 2.0 * u.x;
-        let r = sqrt(max(1.0 - z * z, 0.0));
-        let dir = vec3(r * cos(2.0 * PT_PI * u.y), z, r * sin(2.0 * PT_PI * u.y));
+        let any_way = pt_fog_any_way(view);
+        let dir = any_way.dir;
         var found = vec3(0.0);
         // By day the sky outshines what glows and is not listed [design]: whether the ray gets there is all to
         // ask, and what it meets on the way is not shaded.
@@ -259,7 +285,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         }
         if open {
             let sky = pt_miss(dir);
-            found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY);
+            // The red of the evening stays (light.wgsl `pt_miss`).
+            found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY * (1.0 - saturate(abs(pt_info.ambient.z))));
         } else if !day {
             let s = pt_surface(hit, dir, 0.25 * hit.t);
             // What is listed is asked directly, above.
@@ -270,7 +297,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
                 found += pt_info.ambient;
             }
         }
-        let met = min(found * through, vec3(PT_FOG_MOST)) * PT_FOG_ROOM_EVERY;
+        let met = min(found * through, vec3(PT_FOG_MOST)) * (PT_FOG_ROOM_EVERY * any_way.weight);
         out.light += met * (4.0 * PT_PI * pt_fog_phase(dot(dir, view)) * pt_fog.room);
         out.mean += met;
     }
@@ -285,6 +312,9 @@ const PT_FOG_ROOM_EVERY: f32 = 2.0;
 // The sun's light from which on it is day enough for that ray to ask for the sky alone: the moon gives 0.8,
 // a low sun 14 [observed].
 const PT_FOG_DAY: f32 = 2.0;
+// A new frame's share in the light of the smoke, of its share in the air's [design]: a card shows one cell's, where the air
+// adds up a column of them, and what is uneven there boils in thick smoke [observed: McCarran].
+const PT_FOG_MEAN_SLOWER: f32 = 0.25;
 // The least light of lamps that counts then, as a share of the sun's: under a hundredth of the sky's in the
 // air [design].
 const PT_FOG_DIM: f32 = 0.0005;
@@ -360,9 +390,11 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         share = max(share, pt_fog.rates.y);
     }
     let now = mix(before, light, share);
+    // The smoke's light once as much is known as is kept: over more frames still.
+    let mean_share = select(share, share * PT_FOG_MEAN_SLOWER, known + 1.0 >= 1.0 / pt_fog.rates.x);
     known = min(known + 1.0, 1.0 / pt_fog.rates.x);
     textureStore(pt_light_out, at, vec4(pt_scrub(now), 1.0) * (known / 16.0));
-    textureStore(pt_mean_out, at, vec4(pt_scrub(mix(mean_before, mean, share)), 1.0) * (known / 16.0));
+    textureStore(pt_mean_out, at, vec4(pt_scrub(mix(mean_before, mean, mean_share)), 1.0) * (known / 16.0));
 }
 
 // ---- from the eye outward ----

@@ -372,7 +372,7 @@ fn follow_target_lum(
         crate::tone_presets::AdaptationSlot::default(),
         |t| t.effective_adaptation(in_studio, interior, sun_elev),
     );
-    let most = crate::path_tracing::lights::dark_eyes(interior).unwrap_or(PHYSICAL_MAX_LIFT);
+    let most = crate::path_tracing::lights::dark_eyes(interior, sun_elev).unwrap_or(PHYSICAL_MAX_LIFT);
     let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
     if physical && interior && target > 0.0 {
         target = target.min(BASE_TARGET_LUM);

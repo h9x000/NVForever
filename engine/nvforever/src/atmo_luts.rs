@@ -1106,7 +1106,7 @@ mod tests {
         // packs it into `preset.z`.
         let air_rs = squash(include_str!("physical_aerial/medium.rs"));
         assert!(air_rs.contains("letgate_low=sky.twilight_gate_low();"), "physical_aerial/medium.rs reads the edge");
-        assert!(air_rs.contains("preset:Vec4::new(self.preset.x,self.preset.y,self.twilight_gate_low,0.0),"), "physical_aerial/medium.rs writes the edge");
+        assert!(air_rs.contains("preset:Vec4::new(self.preset.x,self.preset.y,self.twilight_gate_low,self.evening),"), "physical_aerial/medium.rs writes the edge");
         let rust_gate = fn_body(&rust, "twilight_gate");
         assert!(rust_gate.contains("smoothstep(low,b,sun_y)"), "the CPU gate: {rust_gate}");
         assert!(rust_glow.contains("twilight_gate(colours.gate_low,s.y,clearness)"), "the CPU glow takes the colours' edge");

@@ -270,7 +270,7 @@ impl FogCurve {
 /// copies until slice D2 (#6469).
 pub fn weather_curve(sky: &SkyState) -> Option<FogCurve> {
     let (near, far, strength) = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog())?;
-    Some(FogCurve { near, far, power: sky.fog_power(), strength })
+    Some(FogCurve { near, far, power: crate::path_tracing::fog::weather_power(far, sky.fog_power()), strength })
 }
 
 /// [`weather_curve`] for the readers that take the power with or without fog (aerial.rs,

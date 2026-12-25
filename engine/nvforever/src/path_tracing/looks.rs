@@ -37,6 +37,8 @@ pub(super) static LOOKS: [Look; 6] = [
         label: "Vanilla-like",
         numbers: &[
             ("grade", 1.0),
+            ("black-body", 0.0),
+            ("lone-bulbs", 0.0),
             ("fake-lights", 2.0),
             ("lamp-white", 0.1),
             ("indoor-grey", 0.2),
@@ -44,8 +46,11 @@ pub(super) static LOOKS: [Look; 6] = [
             ("night-grey", 0.2),
             ("low-sun", 0.3),
             ("low-sun-gain", 1.6),
+            ("sunset", 0.0),
             ("sky", 5.0),
             ("night-sky", 4.0),
+            ("moonlight", 1.0),
+            ("night-eyes", 2.6),
             ("glow", 8.0),
             ("night-glow", 1.5),
             // Much light from nowhere, and no corner darker for it.
@@ -94,7 +99,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("sun", 1.15),
             ("low-sun-gain", 3.4),
             ("day-grey", 0.75),
-            ("night-sky", 1.8),
+            ("night-sky", 0.95),
             ("air-indoors", 1.3),
             ("air-noon", 1.6e-5),
             ("air-sky", 0.8),
@@ -145,7 +150,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("low-sun-gain", 3.4),
             ("lamp-white", 0.6),
             ("night-glow", 3.2),
-            ("night-sky", 1.6),
+            ("night-sky", 0.85),
             ("air-low-sun", 6e-5),
         ],
         picture: |p| {

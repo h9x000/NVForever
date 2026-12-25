@@ -4111,11 +4111,12 @@ fn update_cloud_archetype_uniform(
     let sky_upper_raw = Vec3::from_array(daylight.upper) * sky_scale;
     let lunar_sky = archetype_lunar_sky(sun_dir, daylight.sun, moon_phase_w);
     // The clouds take the sun's and the sky's own colours at every hour (no fixed tints): the
-    // weather and the sky model set them, a visual preset may change them.
-    let sun_rgb = cloud_sun_rgb;
-    let sky_upper = sky_upper_raw + lunar_sky * 0.85;
+    // weather and the sky model set them, a visual preset may change them, and path tracing the low sun's.
+    let sun_rgb = Vec3::from_array(crate::path_tracing::lights::evening_clouds(cloud_sun_rgb.to_array(), sky.sun_elevation()));
+    let shaded = |sky_light: Vec3| Vec3::from_array(crate::path_tracing::lights::evening_cloud_shade(sky_light.to_array(), sky.sun_elevation()));
+    let sky_upper = shaded(sky_upper_raw + lunar_sky * 0.85);
     // The physical air's description reads the same colour (physical_aerial/medium.rs `CloudAir`).
-    let sky_horizon = archetype_sky_horizon_from(&sky, sun_dir, &daylight, sky_scale, moon_phase_w);
+    let sky_horizon = shaded(archetype_sky_horizon_from(&sky, sun_dir, &daylight, sky_scale, moon_phase_w));
     // Warm Mojave sand/red-rock desert ground bounce under clouds (never cold blue-grey!).
     let mojave_albedo = Vec3::new(0.36, 0.27, 0.19);
     let ground_bounce = mojave_albedo * (sun_rgb * sun_dir.y.max(0.08) * 0.95 + sky_horizon * 0.58);

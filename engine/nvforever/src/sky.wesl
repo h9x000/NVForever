@@ -47,7 +47,8 @@ struct SkyLight {
     twilight: vec4<f32>,
     twilight_upper: vec4<f32>,
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
-    // y sky saturation multiplier (1 unchanged).
+    // y sky saturation multiplier (1 unchanged). z how far the dome has path tracing's colours of
+    // sunrise and sunset (`evening_dome`; 0 none).
     preset: vec4<f32>,
 }
 
@@ -265,6 +266,22 @@ fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: ve
     return glow;
 }
 
+// The dome round sunrise and sunset while path tracing acts, the same as path_tracing/lights.rs
+// `evening_dome` (test `the_evening_dome_is_the_shader_s`): its light in colours that go from
+// yellow about the sun through orange and red to a dark violet opposite [design, by eye].
+const EVENING_YELLOW: vec3<f32> = vec3<f32>(1.75, 0.74, 0.1);
+const EVENING_ORANGE: vec3<f32> = vec3<f32>(1.9, 0.46, 0.06);
+const EVENING_RED: vec3<f32> = vec3<f32>(1.55, 0.2, 0.1);
+const EVENING_VIOLET: vec3<f32> = vec3<f32>(0.62, 0.22, 0.36);
+fn evening_dome(own: vec3<f32>, dir: vec3<f32>, sun_dir: vec3<f32>, share: f32) -> vec3<f32> {
+    let away = acos(clamp(dot(normalize(dir), normalize(sun_dir)), -1.0, 1.0)) / 3.14159265;
+    let first = mix(EVENING_ORANGE, EVENING_YELLOW, smoothstep(0.0, 0.08, normalize(sun_dir).y));
+    var colour = mix(first, EVENING_ORANGE, smoothstep(0.03, 0.12, away));
+    colour = mix(colour, EVENING_RED, smoothstep(0.1, 0.3, away));
+    colour = mix(colour, EVENING_VIOLET, smoothstep(0.25, 0.55, away));
+    return mix(own, colour * dot(own, vec3<f32>(0.2126, 0.7152, 0.0722)), share);
+}
+
 // ---- Night sky detail (night_sky.rs, docs/design/graphics-enhanced.md §3.19) ----
 // An engineering choice for the enhanced look, not the original's behaviour. Every value
 // comes from `sky.moon` / `sky.night`, zero with the switch off (the branches are skipped).
@@ -422,6 +439,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
             var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb, sky.twilight_upper.w);
+            // Path tracing's sunrise and sunset (0 otherwise).
+            if sky.preset.z > 0.0 {
+                phys_sky = evening_dome(phys_sky, dir, sd, sky.preset.z);
+            }
             // Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and
             // on moonless climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
             if sky.twilight.w > 0.0 {
