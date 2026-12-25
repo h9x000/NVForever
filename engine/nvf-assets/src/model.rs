@@ -2707,6 +2707,23 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         if crate::surface_class::active() && !first_person && crate::lamp_hollow::is_fixture_model(path) && crate::lamp_hollow::may_lack_a_bulb(&material) {
             material.extension.bulbs = crate::lamp_hollow::spots(&mesh, t).into();
         }
+        if crate::surface_class::active() && !first_person && crate::lamp_hollow::is_fixture_model(path) {
+            let lens = material.extension.class.as_ref().is_some_and(|c| c.lens) || path.to_ascii_lowercase().contains("floodlight");
+            // Its glow map tells it better than its picture.
+            let glow = props.textures.get(2).filter(|t| !t.is_empty() && material.base.emissive_texture.is_some());
+            let picture = props.textures.first().filter(|_| lens);
+            let (glows, lens_texels) = (crate::texture::Texels::Glowing, crate::texture::Texels::Pale);
+            let pale = glow.or(picture).and_then(|t| crate::texture::PaleTexels::read(sink.data(), t, if glow.is_some() { glows } else { lens_texels }));
+            // Many a metal housing is drawn cut out too, by a picture that has holes only for its cage.
+            let (solid, cut) = match material.base.alpha_mode {
+                AlphaMode::Opaque => (true, false),
+                AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => (true, true),
+                _ => (false, false),
+            };
+            let holes = props.textures.first().filter(|_| cut).and_then(|t| crate::texture::PaleTexels::read(sink.data(), t, crate::texture::Texels::Holes));
+            let body = crate::lamp_outlook::Body::of(&mesh, solid, material.base.cull_mode.is_none(), [holes.as_ref(), pale.as_ref()]);
+            material.extension.lamp_body = body.map(Arc::new);
+        }
         // A billboard glow card's scale in its model (from below the root, which a placed
         // reference replaces): its fade then follows the reference's scale (#8385,
         // `nif_material::placed_soft_distance`). Only where a side is stored, so every other

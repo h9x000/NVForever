@@ -1134,6 +1134,9 @@ pub struct NifSurface {
     /// Where a bulb would be in a lamp that has none (`crate::lamp_hollow`). CPU only.
     #[reflect(ignore)]
     pub bulbs: std::sync::Arc<[crate::lamp_hollow::Spot]>,
+    /// The triangles of a lamp's shape, by which its light finds the way out (`crate::lamp_outlook`). CPU only.
+    #[reflect(ignore)]
+    pub lamp_body: Option<std::sync::Arc<crate::lamp_outlook::Body>>,
     /// What [`look`](Self::look) was made from, for a change of texture. CPU only.
     #[reflect(ignore)]
     pub class: Option<crate::surface_class::Shape>,
@@ -1365,6 +1368,7 @@ impl Default for NifSurface {
             shade: 0.0,
             shade_card: None,
             bulbs: Default::default(),
+            lamp_body: None,
             class: None,
         }
     }

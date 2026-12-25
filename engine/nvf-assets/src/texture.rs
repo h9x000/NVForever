@@ -2716,6 +2716,60 @@ fn stats_level(header: &DdsHeader) -> u32 {
 
 /// [`texel_stats`] of a file: of an archive's compressed one whole, of any other only the level.
 pub fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
+    read_small_level(data, path, texel_stats)
+}
+
+/// Which texels of a lamp's picture [`PaleTexels`] finds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Texels {
+    /// Those a lens is made of ([`is_pale`]).
+    Pale,
+    /// Those of a glow map that glow.
+    Glowing,
+    /// Those that are cut out.
+    Holes,
+}
+
+/// Where on a lamp's picture such texels are, of the same level.
+pub(crate) struct PaleTexels {
+    wide: usize,
+    pale: Vec<bool>,
+}
+
+impl PaleTexels {
+    pub(crate) fn read(data: &GameData, raw_path: &str, which: Texels) -> Option<PaleTexels> {
+        let path = resolved_path(raw_path, |p| data.vfs.exists(p));
+        read_small_level(data, &path, |format, w, h, level| {
+            let rgba = fnv_dds::decode_blocks(format, w, h, level).or_else(|| to_rgba8(format, level))?;
+            let linear = |v: u8| f64::from(Color::srgb_u8(v, 0, 0).to_linear().red);
+            let is = |t: &[u8; 4]| match which {
+                Texels::Holes => t[3] < 128,
+                Texels::Glowing => linear(t[0].max(t[1]).max(t[2])) > GLOWS,
+                Texels::Pale => is_pale([t[0], t[1], t[2]].map(linear)),
+            };
+            let pale: Vec<bool> = rgba.as_chunks::<4>().0.iter().map(is).collect();
+            (pale.len() == w as usize * h as usize && !pale.is_empty()).then_some(PaleTexels { wide: w as usize, pale })
+        })
+    }
+
+    /// Whether the picture has such a texel at `uv`, over and over.
+    pub(crate) fn at(&self, uv: [f32; 2]) -> bool {
+        let (w, h) = (self.wide, self.pale.len() / self.wide);
+        let [x, y] = [(uv[0], w), (uv[1], h)].map(|(v, n)| ((v - v.floor()) * n as f32) as usize % n);
+        self.pale[y * w + x]
+    }
+}
+
+/// A glow map's texel gives light from here on, linear [design: under it is the soft edge painted round a tube].
+const GLOWS: f64 = 0.15;
+
+/// Bright, and hardly coloured.
+fn is_pale([r, g, b]: [f64; 3]) -> bool {
+    0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 && r.min(g).min(b) > 0.42 * r.max(g).max(b)
+}
+
+/// What `of` makes of a file's level of [`stats_level`].
+fn read_small_level<T>(data: &GameData, path: &str, of: impl Fn(Format, u32, u32, &[u8]) -> Option<T>) -> Option<T> {
     let ranged = || {
         let (head, _) = data.read_range(path, 0, fnv_dds::HEADER_FETCH_LEN)?.ok()?;
         let layout = fnv_dds::DdsLayout::from_header(&head, None).ok()?;
@@ -2723,11 +2777,11 @@ pub fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
         let level = layout.levels.first()?.get(m as usize)?;
         let (texels, _) = data.read_range(path, level.start, usize::try_from(level.end - level.start).ok()?)?.ok()?;
         let (w, h) = layout.header.level_dims(m);
-        texel_stats(layout.format, w, h, &texels)
+        of(layout.format, w, h, &texels)
     };
     if data.vfs.source_kind(path)? != fnv_vfs::SourceKind::Compressed {
-        if let Some(stats) = ranged() {
-            return Some(stats);
+        if let Some(found) = ranged() {
+            return Some(found);
         }
     }
     let bytes = data.read(path)?;
@@ -2735,7 +2789,7 @@ pub fn read_texel_stats(data: &GameData, path: &str) -> Option<TexelStats> {
     let dds = Dds::parse(&bytes).ok()?;
     let m = stats_level(&dds.header);
     let (w, h) = dds.header.level_dims(m);
-    texel_stats(dds.format, w, h, dds.levels.first()?.get(m as usize)?)
+    of(dds.format, w, h, dds.levels.first()?.get(m as usize)?)
 }
 
 /// [`TexelStats`] of one level. A format without alpha has a flat one.
@@ -2751,7 +2805,7 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
     for t in texels {
         let [r, g, b] = [t[0], t[1], t[2]].map(|v| linear[v as usize]);
         let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        pale.push(l > 0.4 && r.min(g).min(b) > 0.42 * r.max(g).max(b));
+        pale.push(is_pale([r, g, b]));
         if l > 0.0015 {
             for (sum, weight) in shown.iter_mut().zip([f64::from(t[3]) / 255.0, 1.0]) {
                 for (sum, v) in sum.iter_mut().zip([1.0, r, g, b, l, l * l]) {

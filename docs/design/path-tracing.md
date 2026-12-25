@@ -71,6 +71,14 @@ instance, in the picture and to rays alike (`path_tracing/shine.rs`) [design]:
   one that is on without a light shines by itself, but lights nothing.
 - **Which light**: the nearest lamp in reach, else one that the light hangs right under with nothing between.
   A light with a shining part of its own is no stage light and keeps its full strength.
+- **Where the light stands**: in the glass, if that sees nearly all round, as a globe or a lantern does. Where the
+  lamp's own housing closes a side, the light goes before the opening and shines only on what that faces, in a
+  cone, so that no light falls through the metal on the housing's outside or the ceiling
+  (`nvf-assets/src/lamp_outlook.rs` asks the mesh). The cone fades over the plane of the opening. The light is
+  `lamp-hood` times as strong there and, as strong near by, reaches `lamp-far` times as far: the game's range
+  often ends where the walls begin, and the ceiling over the lamp, which lit them by its bounce, is dark now.
+  It stays where the game has it if the mesh does not tell, or if it hangs
+  behind the opening. Only a run with path tracing asks.
 - Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-off` is how far a light stands off its glass, `lamp-snap` 0 leaves the lights where
   the game has them.
 
