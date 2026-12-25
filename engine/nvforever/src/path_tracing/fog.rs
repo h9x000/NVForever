@@ -86,8 +86,9 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 /// Pale tan: the share of the light met that it scatters on.
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
-/// The irradiance of a window's daylight in its opening, for a daylight colour of 1.
-pub(super) const WINDOW: f32 = 3.0;
+/// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon and
+/// Doc Mitchell's house at noon with the air at three quarters: plain against the dark, no white sheet [design].
+pub(super) const WINDOW: f32 = 50.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
@@ -95,20 +96,28 @@ pub(crate) struct Window {
     xemi: u32,
     path: String,
     block: u32,
-    placed: Affine3A,
 }
 
 impl Window {
-    pub(crate) fn new(xemi: u32, path: &str, block: u32, placed: Affine3A) -> Window {
-        Window { xemi, path: path.to_owned(), block, placed }
+    pub(crate) fn new(xemi: u32, path: &str, block: u32) -> Window {
+        Window { xemi, path: path.to_owned(), block }
     }
 }
 
-/// The shafts of a [`Window`], world space, lit by a daylight of 1.
+/// The shafts of a [`Window`], in the shape's own space.
 #[derive(Component, Debug)]
 struct Shafts {
     xemi: u32,
-    shafts: Vec<Shaft>,
+    beams: Vec<RayBeam>,
+}
+
+impl Shafts {
+    /// Where they stand, lit by a daylight of 1. Asked each frame: a cell's shapes are placed in their cell,
+    /// and it in the world.
+    fn stand(&self, at: &GlobalTransform) -> impl Iterator<Item = Shaft> + use<'_> {
+        let at = at.affine();
+        self.beams.iter().filter_map(move |b| placed(b, &at))
+    }
 }
 
 /// A fitted beam as it stands in the world; none where its placement flattens it.
@@ -144,9 +153,8 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
             continue;
         }
         let beams = if shape.shafts.is_empty() { std::slice::from_ref(&beam) } else { &shape.shafts };
-        let shafts: Vec<Shaft> = beams.iter().filter_map(|b| placed(b, &window.placed)).collect();
-        debug!("path tracing: {} block {}: {} shafts of daylight", window.path, window.block, shafts.len());
-        commands.entity(entity).insert(Shafts { xemi: window.xemi, shafts });
+        debug!("path tracing: {} block {}: {} shafts of daylight", window.path, window.block, beams.len());
+        commands.entity(entity).insert(Shafts { xemi: window.xemi, beams: beams.to_vec() });
     }
 }
 
@@ -202,7 +210,7 @@ struct Place<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     world: Option<Res<'w, crate::world::WorldData>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
-    windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility)>,
+    windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility, &'static GlobalTransform)>,
     fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, crate::fly::WorldCamera>,
     time: Res<'w, Time>,
 }
@@ -242,11 +250,11 @@ impl Place<'_, '_> {
         let mut shafts: Vec<Shaft> = Vec::new();
         if let (true, Some(emittance)) = (sky.interior.is_some(), self.emittance.as_deref()) {
             let gain = tuned("air-window", WINDOW);
-            for (window, _) in self.windows.iter().filter(|(_, shown)| shown.get()) {
+            for (window, _, at) in self.windows.iter().filter(|(_, shown, _)| shown.get()) {
                 let Some(day) = emittance.daylight(sky, window.xemi) else { continue };
                 let light = [day.red, day.green, day.blue].map(|v| v * gain);
                 if light.iter().any(|v| *v > 1e-3) {
-                    shafts.extend(window.shafts.iter().map(|s| Shaft { light, ..*s }));
+                    shafts.extend(window.stand(at).map(|s| Shaft { light, ..s }));
                 }
             }
             if shafts.len() > MOST_SHAFTS {
@@ -380,5 +388,10 @@ mod tests {
         assert!((Vec3::from(s.axis) - Vec3::X).length() < 1e-5 && (Vec3::from(s.a) - Vec3::new(0.0, 5.0, -2.0)).length() < 1e-4, "{s:?}");
         assert!((s.length - 200.0).abs() < 1e-3 && (s.half_b[1] - 48.0).abs() < 1e-3 && (s.lean[0] - 0.5).abs() < 1e-5, "{s:?}");
         assert!(placed(&beam, &Affine3A::from_scale(Vec3::ZERO)).is_none());
+        // In the world, not in its cell.
+        let cell = GlobalTransform::from(Transform::from_xyz(4096.0, 0.0, -8192.0));
+        let window = Shafts { xemi: 0, beams: vec![beam] };
+        let there = window.stand(&cell.mul_transform(Transform::from_matrix(Mat4::from(at)))).next().expect("a shaft");
+        assert!((Vec3::from(there.a) - Vec3::from(s.a)).distance(Vec3::new(4096.0, 0.0, -8192.0)) < 0.01);
     }
 }
