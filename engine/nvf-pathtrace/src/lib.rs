@@ -16,6 +16,7 @@ pub mod fog;
 pub mod guides;
 pub mod layout;
 pub mod mirror;
+pub mod night_sky;
 pub mod scene;
 pub mod sky;
 pub mod surface;

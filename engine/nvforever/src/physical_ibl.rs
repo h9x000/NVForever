@@ -1229,7 +1229,7 @@ fn write_physical_ibl(
         gpu.compose_uniform.set(CloudIblUniform {
             sun_color: upload.sun_color,
             sun_dir: upload.sun_dir,
-            cam_mip: upload.cam_pos.extend(0.0),
+            cam_mip: upload.cam_pos.extend(crate::path_tracing::lights::clouds_shed(upload.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees())),
         });
         gpu.compose_uniform.write_buffer(&device, &queue);
         for (i, buf) in gpu.spec_mip_uniforms.iter_mut().enumerate() {

@@ -736,7 +736,8 @@ impl LightingPreset {
         let (w_day, w_sunset, w_night) = day_sunset_night_weights(sun_elevation_deg);
         LightingSlot {
             sun: mix3(self.day.sun, self.sunset.sun, self.night.sun, w_day, w_sunset, w_night),
-            sky: mix3(self.day.sky, self.sunset.sky, self.night.sky, w_day, w_sunset, w_night),
+            sky: crate::path_tracing::look::dome(self.day.sky, self.sunset.sky, self.night.sky, sun_elevation_deg)
+                .unwrap_or_else(|| mix3(self.day.sky, self.sunset.sky, self.night.sky, w_day, w_sunset, w_night)),
             ambient: mix3(self.day.ambient, self.sunset.ambient, self.night.ambient, w_day, w_sunset, w_night),
             ao: mix3(self.day.ao, self.sunset.ao, self.night.ao, w_day, w_sunset, w_night),
             point_lights: mix3(self.day.point_lights, self.sunset.point_lights, self.night.point_lights, w_day, w_sunset, w_night),

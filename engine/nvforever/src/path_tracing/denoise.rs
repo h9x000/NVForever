@@ -68,7 +68,7 @@ fn light(number: u32, raw_view: bool, [raw, denoised, mean]: [Option<u32>; 3]) -
 
 /// The light onto the picture, times each surface's colour and the share the fog lets through.
 #[allow(clippy::too_many_arguments)]
-fn composite(
+pub(super) fn composite(
     view: ViewQuery<(Entity, &NvfSurfaceBuffer, &ViewPrepassTextures, &ViewTarget)>,
     frame: Option<Res<Frame>>,
     kernels: Res<Kernels>,

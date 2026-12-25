@@ -167,6 +167,24 @@ Reconstruction or the upscaler.
   water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
   Flat clouds whose high-noon colour a weather left unset (black; 48 of FalloutNV.esm's 63 weathers have such a
   layer) keep the day's (`lights.rs` `unset_noon`), not a black deck in a bright sky (gWastelandCloudy).
+- **The night sky is generated** (`path_tracing/stars.rs`, nvf-pathtrace `night_sky.wgsl`; row "Night sky", on). In
+  `SkyStars.dds` a star is one texel, and a texel is 0.09° of the sky, 4.7 pixels at 4K: they cannot be small. In
+  their place: point stars, galaxies, nebulae and dust, ported from the star sky of M87-RT (GPL-3.0-or-later) with
+  its hashes, a function of the direction and the pixel's footprint. Its stars and galaxies are drawn half as wide
+  (Star size and Galaxy size 1), most stars faint and one in twenty bright, in crowds and gaps and more along the band;
+  large galaxies are rare (`night_sky.rs` `crowd`, `shown`); the air dims all of it toward the horizon. They turn
+  about the pole with the hour. They are drawn on the output's pixels, after Ray Reconstruction, the upscaler and the
+  bloom, without the jitter. A star is narrower than a pixel; each pixel gets the part that lies on it
+  (`covered`), so its light stays the same as it crosses them, and a smaller one is dimmer. Each star and galaxy is a
+  small square of its own from a list, of which only the tiles in view are drawn. What stands before them is counted
+  by the picture's alpha: set on the open sky, after the composite, to what the air hides (`nv_mark`), covered by
+  whatever is blended over it, kept in a texture of its own before the upscaler and set back to 1 (`nv_keep`,
+  `nv_done`). Nebulae and dust are baked into a cube of
+  1024 a side (50 MB), a face a frame, when their shape changes. No ray sees any of it: the land's light is the same.
+- **The sky between the stars is black** at night: the game's own colour under them goes evenly in stops from dusk to
+  1/200 with the sun 18° down (`look.rs` `dome`, row "Night sky you see"), and the clouds take a tenth of the moon's
+  light (`MOONLIT_CLOUDS`). Both are for the eye alone: the land gets the sky's light and the clouds' as before
+  (`lights.rs` `sky_scale`, `clouds_shed`).
 - **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes, whatever that row
   says ("The clouds").
 
@@ -465,7 +483,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as
-  drawn: they go grey with `night-grey` too, and a closed deck hides the stars); `glare` (the light glow in
+  drawn: they go grey with `night-grey` too, and a closed deck hides the stars); `generated-sky` (0: the
+  climate's star dome), `star-size`, `star-density`, `galaxies`, `galaxy-size`, `nebulae`, `star-dust`, `nebula-filaments`, `nebula-billows`, `nebula-scale` (degrees), `sky-seed`; `glare` (the light glow in
   rooms, times the raster's, and part of it at night).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,

@@ -41,6 +41,7 @@ pub(crate) mod settings;
 pub(crate) mod shade;
 mod shine;
 pub(crate) mod sky;
+pub(crate) mod stars;
 pub(crate) mod steps;
 pub(crate) mod trace;
 pub(crate) mod water_guides;
@@ -177,6 +178,7 @@ impl Plugin for PathTracingPlugin {
         trace::build(app);
         fog::build(app);
         denoise::build(app);
+        stars::build(app);
         mirror::build(app);
         rr::build(app);
         window::build(app);

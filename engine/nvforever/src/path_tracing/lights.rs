@@ -78,9 +78,11 @@ fn glare_of(glare: f32, interior: bool, degrees: f32) -> f32 {
     1.0 + (glare - 1.0) * share
 }
 
-/// The part of the moon's light that the clouds of the night sky are lit by [design]: in full they are far
-/// brighter than the nearly black sky about them.
-pub(super) const MOONLIT_CLOUDS: f32 = 0.5;
+/// The part of the moon's light that the clouds of the night sky are seen lit by [design]: in full they are far
+/// brighter than the black sky about them; so only their edges toward the moon are.
+pub(super) const MOONLIT_CLOUDS: f32 = 0.1;
+/// And the part by which they light the land ([`clouds_shed`]).
+const MOONLIT_CLOUDS_SHED: f32 = 0.5;
 
 /// And of the red sun's: more and the film curve makes them beige.
 const CLOUD_SETTING_BRIGHT: f32 = 0.8;
@@ -122,6 +124,17 @@ pub(crate) fn evening_cloud_shade(sky: [f32; 3], degrees: f32) -> [f32; 3] {
     }
     let l = luma(sky) * CLOUD_SHADE_LEFT;
     std::array::from_fn(|i| sky[i] + (CLOUD_SHADE[i] * l - sky[i]) * share)
+}
+
+/// How much more light the clouds of the night sky shed on the land than they are seen to, as a share of what is
+/// seen: how dark the sky looks is not how dark the land is. 0 by day and unless path tracing acts.
+pub(crate) fn clouds_shed(degrees: f32) -> f32 {
+    let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+    if !super::on() || night <= 0.0 {
+        return 0.0;
+    }
+    let of = |part: f32| 1.0 + (part - 1.0) * night;
+    of(MOONLIT_CLOUDS_SHED) / of(super::settings::tuned("night-clouds", MOONLIT_CLOUDS)).max(0.02) - 1.0
 }
 
 /// The clouds' light from the sun or moon, and the sky's above and at the horizon (sky.rs
@@ -927,6 +940,19 @@ mod tests {
             assert!(sun[0] > 4.0 * sun[2], "{sun:?}");
             assert_eq!(night_clouds(cloud, [cloud; 2], 40.0), (cloud, [cloud; 2]), "high sun");
             assert_eq!(cloud_light(cloud, -20.0), cloud, "night");
+        });
+    }
+
+    #[test]
+    fn darker_night_clouds_shed_what_they_did() {
+        assert_eq!(clouds_shed(-30.0), 0.0, "off");
+        crate::path_tracing::test_as(false, || {
+            assert_eq!(clouds_shed(20.0), 0.0, "by day");
+            for degrees in [-1.0, -4.0, -30.0] {
+                let night = crate::tone_presets::day_sunset_night_weights(degrees).2;
+                let shed = night_clouds([0.3; 3], [[0.3; 3]; 2], degrees).0[0] * (1.0 + clouds_shed(degrees));
+                assert!((shed / (0.3 * (1.0 + (MOONLIT_CLOUDS_SHED - 1.0) * night)) - 1.0).abs() < 1e-3, "{degrees}: {shed}");
+            }
         });
     }
 
