@@ -30,7 +30,7 @@ const STRIDE: u32 = 18;
 
 /// A look as nvf-assets surface_class.rs packs one: roughness 153 to 51, reflectance 128; metal 0 to
 /// 230 from 64 up; the mask's mean 64, inverse spread 20, full weight; class 1, a gain of about 4.
-const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 204 << 16) as f32];
+const FIX: [f32; 4] = [1.5, 1.2, 1.1, (128 | 204 << 8 | 102 << 16) as f32];
 const METAL: [f32; 4] = [(153 | 51 << 8 | 128 << 16) as f32, (230 << 8 | 64 << 16) as f32, (64 | 20 << 8 | 255 << 16) as f32, (1 | 70 << 16) as f32];
 
 struct Case {
@@ -210,9 +210,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         // 7: a two-channel normal map with y flipped; the mesh's tangent is left-handed.
         Material { normal_tex: 5, flags: FLAG_FLIP_NORMAL_Y, ..plain },
         // 8: a class of metal, its mask the normal map's alpha.
-        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.1, 0.05, 1.0], ..plain },
-        // 9: the same class with the environment map's mask, slot 1's red.
-        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.2, 0.1, 1.0], ..plain },
+        // 9: the same class with the environment map's mask, slot 1's red, and a strong colour.
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], base: [0.4, 0.1, 0.05, 1.0], ..plain },
         // 10: a class's texture corrected: factors 1.5, 1.2 and 1.1, a mean of 0.25, saturation 0.8, contrast 0.8.
         Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: FIX, base: [0.2, 0.1, 0.05, 1.0], ..plain },
         // 11: relief of strength 1.07 from an even colour and a tilted normal map.
@@ -228,6 +228,8 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
         Material { base: [0.5, 0.5, 0.25, 1.9], cutoff: 2.0, ..plain },
         Material { base_tex: 0, cutoff: 2.0, ..plain },
+        // 19: rock, darker than its mean of 0.25: a contrast of 1.6 deepens its cracks.
+        Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: [1.0, 1.0, 1.0, (128 | 255 << 8 | 204 << 16) as f32], base: [0.2, 0.1, 0.05, 1.0], ..plain },
     ];
     let mut extra = vec![0; EXTRA_HEADER];
     extra[0] = 2f32.to_bits();
@@ -272,13 +274,16 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         let look = read_look(METAL, mask);
         near([c.out[1][3], c.out[2][3], c.out[0][3]], [look[0], look[1], look[2]], "a class's roughness, reflectance and metal");
     }
-    let (dark, look) = (times([0.2, 0.1, 0.05], tint), read_look(METAL, mask));
+    let (dark, look) = (times([0.2, 0.2, 0.1], tint), read_look(METAL, mask));
     near(rgb(cases[8].out[0]), dark.map(|v| v + (v * look[3].min(10.0) - v) * look[2]), "and its colour's gain");
+    near(rgb(cases[9].out[0]), times([0.4, 0.1, 0.05], tint), "a coloured texel is not bare metal");
     let before = times([0.2, 0.1, 0.05], tint);
     let l = 0.2126 * before[0] + 0.7152 * before[1] + 0.0722 * before[2];
     let part = 204.0 / 255.0;
     let lift = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(part - 1.0).clamp(0.6, 1.6);
     near(rgb(cases[10].out[0]), std::array::from_fn(|i| (l + (before[i] - l) * part) * lift * FIX[i]), "a texture's correction");
+    let crack = (l / 0.25f32 / (128.0f32 / 127.5).powi(2)).powf(0.6);
+    near(rgb(cases[19].out[0]), before.map(|v| v * crack), "a crack deepened");
     near([cases[12].out[1][3], cases[12].out[2][3], 0.0], [0.4 * 128.0 / 255.0, 0.5, 0.0], "an authored set's own numbers");
     near([cases[6].out[1][3], cases[6].out[2][3], 0.0], [0.4, 0.5, 0.0], "the landscape as its material says");
 

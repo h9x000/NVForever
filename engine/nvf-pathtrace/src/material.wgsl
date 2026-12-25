@@ -245,7 +245,9 @@ fn pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
     let t = smoothstep(-1.5, 1.5, (mask - read.x) * read.y * 100.0);
     let h = 0.5 + (t - 0.5) * read.z;
     let metallic = mix(metal.x, metal.y, smoothstep(metal.z, 1.0, h));
-    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * pt_look_bytes(look.w).z);
+    // 64 more where only grey texels are bare (`metal_base`): iron and steel, not brass or chrome.
+    let gain = pt_look_bytes(look.w).z;
+    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * gain + select(0.0, 64.0, gain > 0.0 && metal.x < 1.0));
 }
 
 // As surface_pt.wesl's, word for word: the relief a class adds: x its strength, 0 to 2; y how much of it the colour gives, as the normal
@@ -286,15 +288,17 @@ fn pt_look_env_mask(look: vec4<f32>) -> bool {
 
 // A texture's colour corrected toward what the surface is made of (nvf-assets surface_albedo.rs
 // `correction`, all zero for none): x to z each channel's factor; w the root of the texture's mean
-// luminance, a saturation and a contrast about that mean, in three bytes. Nothing gets brighter than
-// 0.9 that was not.
+// luminance, a saturation and half a contrast about that mean, in three bytes; a contrast over 1 deepens
+// what is darker than the mean, cracks, and nothing else. Nothing gets brighter than 0.9 that was not.
 fn pt_albedo(colour: vec3<f32>, fix: vec4<f32>) -> vec3<f32> {
     if fix.w <= 0.0 {
         return colour;
     }
     let read = pt_look_bytes(fix.w);
     let l = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let lift = clamp(pow(max(l, 1e-4) / max(read.x * read.x, 1e-4), read.z - 1.0), 0.6, 1.6);
+    let contrast = 2.0 * read.z;
+    let from_mean = max(l, 1e-4) / max(read.x * read.x, 1e-4);
+    let lift = clamp(pow(select(from_mean, min(from_mean, 1.0), contrast > 1.004), contrast - 1.0), 0.4, 1.6);
     return min(mix(vec3<f32>(l), colour, read.y) * lift * fix.xyz, max(colour, vec3<f32>(0.9)));
 }
 
@@ -317,10 +321,14 @@ fn pt_lifted(colour: vec3<f32>, shade: f32, lift: f32) -> vec3<f32> {
     return colour + tint * (max(own.x - l, 0.0) * lift * grey);
 }
 
-// nif_material.wesl `nvf_metal_base`.
+// As surface_pt.wesl `nvf_pt_metal_base`, by the same rule: a class's gain of 64 and up is 64 more than
+// itself, and a coloured texel (wood, paint, rust) is not lifted by it.
 fn pt_m_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     let most = max(base.r, max(base.g, max(base.b, 1e-4)));
-    return mix(base, base * max(min(gain, 1.0 / most), 1.0), metallic);
+    let least = min(base.r, min(base.g, base.b));
+    let bare = select(1.0, 1.0 - smoothstep(0.35, 0.65, (most - least) / max(most, 0.01)), gain >= 64.0);
+    let own = select(gain, gain - 64.0, gain >= 64.0);
+    return mix(base, base * max(min(own, 1.0 / most), 1.0), metallic * bare);
 }
 
 // A glowing surface as a ray sees it: `gain` times as bright, and of a purer colour, as a neon tube

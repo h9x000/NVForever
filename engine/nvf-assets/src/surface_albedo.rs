@@ -23,8 +23,6 @@ use crate::texture::TexelStats;
 const FACTOR: (f32, f32) = (0.6, 1.6);
 const LEAST_SATURATION: f32 = 0.7;
 const LEAST_CONTRAST: f32 = 0.8;
-/// The most a channel moves against the others.
-const WHITE: f32 = 0.06;
 /// The most a picture's factor may be: 1.6, and up to 2.5 for one so dark that it only shows as a hole
 /// where no lamp reaches: from a mean of 0.06 down to 0.03 [design: the owner's crushed shadows].
 fn most_factor(mean: f32) -> f32 {
@@ -38,17 +36,31 @@ const PULL: f32 = 0.5;
 const PAINTED_SHADE: f32 = 0.45;
 
 /// How a real material reflects: the mean luminance's ends (linear), the most saturation ((largest -
-/// smallest) / largest channel, linear) and whether it is grey enough to have a known white.
+/// smallest) / largest channel, linear), a known colour and how much its cracks are deepened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Range {
     low: f32,
     high: f32,
     saturation: f32,
-    grey: bool,
+    hue: Option<Hue>,
+    /// The contrast below the picture's mean, 1 as painted. A normal map shades a crack only by its slopes:
+    /// no light is lost in its depth, and in full sun it is gone.
+    cracks: f32,
+}
+
+/// The colour a material has, of a mean of 1, and how far and at most how much a channel goes to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hue {
+    colour: Vec3,
+    pull: f32,
+    most: f32,
 }
 
 /// The daylight colour of dusty concrete and plaster, a little warm [design].
-const GREY: Vec3 = Vec3::new(1.04, 1.0, 0.90);
+const GREY: Hue = Hue { colour: Vec3::new(1.04, 1.0, 0.90), pull: 0.25, most: 0.06 };
+/// The brown of weathered desert rock [design]. The game's pictures of it are nearly grey, as its yellow
+/// light did the rest; under a white sun they are pale.
+const BROWN: Hue = Hue { colour: Vec3::new(1.17, 0.98, 0.70), pull: 0.60, most: 0.15 };
 
 /// Words of a mineral's path and their range, the first that fits. [documented] figures: "Materials -
 /// Light Reflecting Factors", engineeringtoolbox.com (rough concrete 20 to 30 %, light plaster 40 to
@@ -57,16 +69,19 @@ const GREY: Vec3 = Vec3::new(1.04, 1.0, 0.90);
 /// Collaborative gives it (dry asphalt 9 to 15 %, concrete 25 to 35) and Wikipedia, "Albedo" (fresh
 /// asphalt 4 %, worn 12, desert sand 40). The ends are widened for dirt and mixed pictures [design].
 const MINERALS: &[(&[&str], Range)] = &[
-    (&["asphalt", "road", "tarmac", "rooftop"], Range { low: 0.06, high: 0.15, saturation: 0.20, grey: true }),
-    (&["concrete", "cement", "sidewalk", "pavement", "cinder"], Range { low: 0.20, high: 0.35, saturation: 0.25, grey: true }),
-    (&["brick", "adobe"], Range { low: 0.10, high: 0.30, saturation: 0.80, grey: false }),
-    (&["plaster", "stucco", "drywall", "wall", "ceiling"], Range { low: 0.20, high: 0.60, saturation: 0.45, grey: false }),
-    (&["sand"], Range { low: 0.30, high: 0.45, saturation: 0.60, grey: false }),
-    (&["mud", "muck", "cave"], Range { low: 0.08, high: 0.30, saturation: 0.60, grey: false }),
-    (&["dirt", "ground"], Range { low: 0.17, high: 0.34, saturation: 0.60, grey: false }),
+    (&["asphalt", "road", "tarmac", "rooftop"], Range { low: 0.06, high: 0.15, saturation: 0.20, hue: Some(GREY), cracks: 1.0 }),
+    (&["concrete", "cement", "sidewalk", "pavement", "cinder"], Range { low: 0.20, high: 0.35, saturation: 0.25, hue: Some(GREY), cracks: 1.0 }),
+    (&["brick", "adobe"], Range { low: 0.10, high: 0.30, saturation: 0.80, hue: None, cracks: 1.0 }),
+    (&["plaster", "stucco", "drywall", "wall", "ceiling"], Range { low: 0.20, high: 0.60, saturation: 0.45, hue: None, cracks: 1.0 }),
+    (&["sand"], Range { low: 0.30, high: 0.45, saturation: 0.60, hue: None, cracks: 1.0 }),
+    (&["mud", "muck", "cave"], Range { low: 0.08, high: 0.30, saturation: 0.60, hue: None, cracks: 1.0 }),
+    (&["dirt", "ground"], Range { low: 0.17, high: 0.34, saturation: 0.60, hue: None, cracks: 1.0 }),
+    (&["snow", "frost"], Range { low: 0.0, high: 1.0, saturation: 1.0, hue: None, cracks: 1.0 }),
+    // Rock under the dark skin that deserts give it, lighter where it is broken, red in Zion [design].
+    (&["rock", "cliff", "boulder", "canyon"], Range { low: 0.07, high: 0.40, saturation: 0.90, hue: Some(BROWN), cracks: 1.6 }),
 ];
 /// Stone and what is not told apart.
-const STONE: Range = Range { low: 0.15, high: 0.40, saturation: 0.65, grey: false };
+const STONE: Range = Range { low: 0.15, high: 0.40, saturation: 0.65, hue: None, cracks: 1.0 };
 
 /// Pictures of something, not surfaces: their colours are what they say.
 const PICTURES: &[&str] = &[
@@ -87,7 +102,7 @@ fn range(path: &str, class: Class) -> Option<Range> {
     }
     let path = path.to_ascii_lowercase().replace('/', "\\");
     let file = path.rsplit('\\').next().unwrap_or(&path);
-    let own = |low, high, saturation| Some(Range { low, high, saturation, grey: false });
+    let own = |low, high, saturation| Some(Range { low, high, saturation, hue: None, cracks: 1.0 });
     match class {
         Class::Mineral => {
             let file = words(file);
@@ -103,6 +118,8 @@ fn range(path: &str, class: Class) -> Option<Range> {
         Class::Cloth => own(0.04, 0.60, 1.0),
         Class::Leather => own(0.03, 0.40, 1.0),
         Class::Rubber => own(0.025, 0.12, 1.0),
+        // Dirty paint, or a sheet with wood and plaster on it.
+        Class::Coated => own(0.08, 0.60, 1.0),
         // Metals have their own gain; glass, plastic, paint, paper, people and the unknown keep theirs.
         _ => None,
     }
@@ -156,13 +173,13 @@ fn factor(mean: f32, range: Range, share: f32) -> f32 {
 }
 
 /// The run's correction of the texture at `path` for a surface of `class`, as the shaders read it
-/// (`pt_albedo`): the factor of each channel, then the mean's square root, the saturation and the
-/// contrast in three bytes. All zero for none.
+/// (`pt_albedo`): the factor of each channel, then the mean's square root, the saturation and half the
+/// contrast in three bytes; a contrast over 1 is for what is darker than the mean. All zero for none.
 pub fn correction(path: &str, class: Class, texels: &TexelStats) -> Vec4 {
     // The game's own pictures of the distant ground.
     if path.to_ascii_lowercase().replace('/', "\\").contains("landscape\\lod\\") {
         let factor = ground();
-        return if factor == 1.0 { Vec4::ZERO } else { Vec3::splat(factor).extend(pack([0.5, 1.0, 1.0])) };
+        return if factor == 1.0 { Vec4::ZERO } else { Vec3::splat(factor).extend(pack([0.5, 1.0, 0.5])) };
     }
     correction_of(path, class, texels, share())
 }
@@ -180,17 +197,19 @@ fn correction_of(path: &str, class: Class, texels: &TexelStats, share: f32) -> V
     let strength = (most - colour.min_element()) / most;
     let saturation = if strength > range.saturation { (1.0 - pull * (1.0 - range.saturation / strength)).clamp(LEAST_SATURATION, 1.0) } else { 1.0 };
     let shade = texels.spread / mean;
-    let contrast = if shade > PAINTED_SHADE { (PAINTED_SHADE / shade).powf(pull).clamp(LEAST_CONTRAST, 1.0) } else { 1.0 };
-    let white = if range.grey {
-        let shift = (GREY / (colour / mean).max(Vec3::splat(1e-3))).powf(0.5 * pull).clamp(Vec3::splat(1.0 - WHITE), Vec3::splat(1.0 + WHITE));
-        shift * (mean / luminance(colour * shift).max(1e-4))
-    } else {
-        Vec3::ONE
+    let contrast = if range.cracks > 1.0 { 1.0 + (range.cracks - 1.0) * share } else if shade > PAINTED_SHADE { (PAINTED_SHADE / shade).powf(pull).clamp(LEAST_CONTRAST, 1.0) } else { 1.0 };
+    // A picture warmer than brown rock (Zion's) keeps its red.
+    let white = match range.hue.filter(|hue| *hue == GREY || colour.x * hue.colour.z < colour.z * hue.colour.x) {
+        Some(Hue { colour: known, pull, most }) => {
+            let shift = (known / (colour / mean).max(Vec3::splat(1e-3))).powf(pull * share).clamp(Vec3::splat(1.0 - most), Vec3::splat(1.0 + most));
+            shift * (mean / luminance(colour * shift).max(1e-4))
+        }
+        None => Vec3::ONE,
     };
     if factor == 1.0 && saturation == 1.0 && contrast == 1.0 && white.abs_diff_eq(Vec3::ONE, 0.004) {
         return Vec4::ZERO;
     }
-    (white * factor).extend(pack([mean.sqrt(), saturation, contrast]))
+    (white * factor).extend(pack([mean.sqrt(), saturation, contrast / 2.0]))
 }
 
 pub(crate) fn luminance(c: Vec3) -> f32 {
@@ -204,7 +223,9 @@ pub fn corrected(colour: Vec3, fix: Vec4) -> Vec3 {
     }
     let [root, saturation, contrast] = crate::surface_class::unpack(fix.w);
     let l = luminance(colour);
-    let lift = (l.max(1e-4) / (root * root).max(1e-4)).powf(contrast - 1.0).clamp(0.6, 1.6);
+    let contrast = contrast * 2.0;
+    let from_mean = l.max(1e-4) / (root * root).max(1e-4);
+    let lift = if contrast > 1.004 { from_mean.min(1.0) } else { from_mean }.powf(contrast - 1.0).clamp(0.4, 1.6);
     (Vec3::splat(l).lerp(colour, saturation) * lift * fix.truncate()).min(colour.max(Vec3::splat(0.9)))
 }
 
@@ -215,7 +236,7 @@ mod tests {
 
     /// A picture of the brightness `mean`, grey but for `tint`, its luminance spread by `spread`.
     fn picture(mean: f32, tint: Vec3, spread: f32) -> TexelStats {
-        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default(), lens: false }
+        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default(), slopes: 0.0, lens: false }
     }
 
     fn mean_after(path: &str, class: Class, mean: f32) -> f32 {
@@ -243,7 +264,7 @@ mod tests {
         let (dark, own, bright) = (mean_after(path, Class::Mineral, 0.06), mean_after(path, Class::Mineral, 0.135), mean_after(path, Class::Mineral, 0.60));
         assert!(dark < own && own < bright);
         assert!(bright / dark < 0.60 / 0.06 * 0.55, "{dark} {own} {bright}");
-        assert_eq!(correction_of(path, Class::Mineral, &picture(0.27, GREY, 0.08), 1.0), Vec4::ZERO);
+        assert_eq!(correction_of(path, Class::Mineral, &picture(0.27, GREY.colour, 0.08), 1.0), Vec4::ZERO);
     }
 
     #[test]
@@ -258,6 +279,23 @@ mod tests {
         assert_ne!(correction_of(r"textures\x\concrete01.dds", Class::Mineral, &odd, 1.0), Vec4::ZERO);
         assert_eq!(correction_of(r"textures\x\concrete01.dds", Class::Mineral, &odd, 0.0), Vec4::ZERO, "switched off");
         assert_eq!(corrected(Vec3::new(0.3, 0.2, 0.1), Vec4::ZERO), Vec3::new(0.3, 0.2, 0.1));
+    }
+
+    /// Goodsprings' boulder was pale and its cracks gone.
+    #[test]
+    fn desert_rock_is_brown_with_dark_cracks() {
+        let boulder = TexelStats { colour: Vec3::new(0.068, 0.057, 0.049), ..picture(0.059, Vec3::ONE, 0.021) };
+        let fix = correction_of(r"textures\landscape\nv_rocks\nv_rockformations_01_d.dds", Class::Mineral, &boulder, 1.0);
+        let after = corrected(boulder.colour, fix);
+        assert!((0.060..0.070).contains(&luminance(after)), "{after}");
+        assert!(after.x / after.z > 1.1 * 0.068 / 0.049, "browner than the picture: {after}");
+        let at = |l: f32| luminance(corrected(Vec3::splat(l), fix)) / l;
+        assert!(at(0.02) < 0.6 * at(0.059) && (at(0.12) / at(0.06) - 1.0).abs() < 0.01, "only what is darker");
+        // Zion's red is its own, and snow is not brown.
+        let red = TexelStats { colour: Vec3::new(0.256, 0.076, 0.049), ..picture(0.112, Vec3::ONE, 0.026) };
+        let zion = correction_of(r"textures\nvdlc02\landscape\cliffs\nvdlc02canyoncliffrock.dds", Class::Mineral, &red, 1.0);
+        assert!((corrected(red.colour, zion) / red.colour - 1.0).abs().max_element() < 0.01, "{zion}");
+        assert_eq!(correction_of(r"textures\landscape\snow_rock01.dds", Class::Mineral, &picture(0.3, Vec3::ONE, 0.02), 1.0), Vec4::ZERO);
     }
 
     #[test]
@@ -287,7 +325,7 @@ mod tests {
                     let factor = fix.truncate();
                     assert!(factor.min_element() >= 0.6 * 0.85 && factor.max_element() <= 2.5 * 1.15, "{fix}");
                     let [_, saturation, contrast] = crate::surface_class::unpack(fix.w);
-                    assert!((0.695..=1.0).contains(&saturation) && (0.795..=1.0).contains(&contrast), "{fix}");
+                    assert!((0.695..=1.0).contains(&saturation) && (0.795..=1.61).contains(&(contrast * 2.0)), "{fix}");
                     assert!(corrected(Vec3::ONE, fix).max_element() <= 1.0 && corrected(Vec3::ZERO, fix) == Vec3::ZERO);
                 }
             }
