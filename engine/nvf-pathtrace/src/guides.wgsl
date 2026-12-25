@@ -46,6 +46,37 @@ fn decode_normal(e: vec2<f32>) -> vec3<f32> {
     return normalize(vec3(f - t * s, z));
 }
 
+// How far the reflection's ray of `at` went. A pixel whose first ray was a diffuse one and that has no
+// highlight says 0: then its neighbours' of the same kind of surface (`kind`), the harmonic mean, as
+// temporal.wgsl has it; the next ring where none of the nearest eight sent one. A ray that met nothing
+// says so itself, with a far distance.
+fn reach(at: vec2<u32>, kind: u32) -> f32 {
+    let own = textureLoad(specular, at, 0).a;
+    if own > 0.0 { return own; }
+    for (var ring = 1; ring <= 2; ring++) {
+        var sum = 0.0;
+        var count = 0.0;
+        for (var y = -ring; y <= ring; y++) {
+            for (var x = -ring; x <= ring; x++) {
+                let q = vec2<i32>(at) + vec2(x, y);
+                if max(abs(x), abs(y)) != ring || any(q < vec2(0)) || any(q >= vec2<i32>(guide.size)) { continue; }
+                let d = textureLoad(specular, q, 0).a;
+                if d > 0.0 && surface_kind(textureLoad(surface_1, q, 0)) == kind {
+                    sum += 1.0 / d;
+                    count += 1.0;
+                }
+            }
+        }
+        if count > 0.0 { return count / sum; }
+    }
+    return FAR_HIT;
+}
+
+// common.wgsl `pt_kind`.
+fn surface_kind(s1: vec4<f32>) -> u32 {
+    return u32(round(s1.a * 3.0));
+}
+
 // The specular albedo: the split sum's weight of `f0`, by the fit NVIDIA's guide names
 // [documented: DLSS-RR Integration Guide, "Specular Albedo Calculation", which cites Ray Tracing
 // Gems, chapter 32]. The matrices are
@@ -89,11 +120,9 @@ fn from_surfaces(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_diffuse, at, vec4(s2.rgb * (1.0 - metallic), 1.0));
     textureStore(out_specular, at, vec4(specular_albedo(f0, roughness, dot(n, -normalize(ray(at)))), 1.0));
     textureStore(out_normal, at, vec4(n, roughness));
-    var hit = 0.0;
-    if guide.hits == 1u { hit = textureLoad(specular, at, 0).a; }
-    // 0 in the signal: the ray met nothing. A NaN fails the comparison too.
-    if !(hit > 0.0) { hit = FAR_HIT; }
-    textureStore(out_hit, at, vec4(min(hit, FAR_HIT)));
+    var hit = FAR_HIT;
+    if guide.hits == 1u { hit = min(reach(at, surface_kind(s1)), FAR_HIT); }
+    textureStore(out_hit, at, vec4(hit));
 }
 
 fn depth_position(at: vec2<i32>) -> vec4<f32> {
