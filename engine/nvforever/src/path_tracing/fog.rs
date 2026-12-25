@@ -339,6 +339,11 @@ fn record(
     *of = Some((frame.number, seen.place));
 }
 
+/// The share of the sun's painted glare that stays on the sky and the clouds.
+pub(crate) fn sun_glare() -> f32 {
+    if tuned("air", 1.0) > 0.0 { tuned("sun-glare", 0.0) } else { 1.0 }
+}
+
 /// The share each kind of painted light is drawn with now.
 fn painted_shares() -> [f32; PaintedLight::ALL.len()] {
     let acts = super::on() && tuned("air", 1.0) > 0.0;
