@@ -31,7 +31,8 @@ const PT_MIRROR_GROUND: f32 = 0.25;
 
 // Whether this view has the traced scene: not a menu's or a scope's, nor before the scene is there.
 fn pt_mirror_on() -> bool {
-    return pt_frame.bounces != 0u;
+    // A frame of the tracer's tries one lamp at least; its bounces may be none.
+    return pt_frame.candidates != 0u;
 }
 
 // `diffuse` before the surface's colour; `specular` with its Fresnel weight.
