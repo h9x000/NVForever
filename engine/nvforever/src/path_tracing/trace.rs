@@ -76,11 +76,15 @@ fn start(kernels: Res<Kernels>, device: Res<RenderDevice>, pipelines: Res<Pipeli
                 info!("path tracing: the kernels: {:.1} ms on a thread of their own", start.elapsed().as_secs_f64() * 1e3);
                 crate::pipeline_disk_cache::outside_pipelines_made();
             }
-            Err(why) => error!("path tracing: a kernel was not made: {why}"),
+            Err(why) => {
+                error!("path tracing: a kernel was not made: {why}");
+                super::settings::refused("a shader could not be made".into());
+            }
         }
     });
     if let Err(e) = spawned {
         error!("path tracing: no thread for the kernels: {e}");
+        super::settings::refused("a shader could not be made".into());
     }
 }
 

@@ -20,9 +20,6 @@
 //! The kernels, and the layouts the parts share (`contract.wgsl`, `layout`), are in the crate
 //! nvf-pathtrace.
 
-// Until the parts are merged: each is written against the others' items.
-#![allow(dead_code)]
-
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -40,6 +37,8 @@ pub(crate) mod rr;
 pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod shade;
+mod shine;
+pub(crate) mod steps;
 pub(crate) mod trace;
 pub(crate) mod water_guides;
 pub(crate) mod window;
@@ -119,7 +118,6 @@ pub(crate) fn refuse() {
     for from in [ASKED, RESTS] {
         let _ = STATE.compare_exchange(from, REFUSED, Ordering::Relaxed, Ordering::Relaxed);
     }
-    fog::dim_painted(false);
 }
 
 /// Whether DLSS Ray Reconstruction takes the traced light as it is this frame (rr.rs): the denoiser

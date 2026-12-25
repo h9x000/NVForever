@@ -112,13 +112,15 @@ fn rays_meet_what_the_picture_draws() {
 
     let mesh = Geometry { vertex_slab: 0, index_slab: 0, first_vertex: 1, first_index: 3, stride: STRIDE, normal_at: 3, uv0_at: 6, uv1_at: NONE, tangent_at: NONE, color_at: NONE, deformed_slab: NONE, deformed_first: 0 };
     let geometries = make(storage, &[mesh.words(), Geometry { deformed_slab: 1, deformed_first: DEFORMED_WORDS, ..mesh }.words()].concat());
-    let row = |geometry, flags| Instance { geometry, material: 0, flags, tag: 0 }.words();
+    let row = |geometry, flags| Instance { geometry, material: 0, flags, shine: 0 }.words();
     let instances = make(storage, &[row(0, layout::FLAG_CULL_BACK), row(0, 0), row(0, layout::FLAG_CULL_BACK), row(0, layout::FLAG_ALPHA_TEST), row(1, 0), row(0, layout::FLAG_ALPHA_TEST | layout::FLAG_GLASS)].concat());
 
     // Down (-z) and up (+z) through each, beside its diagonal; the cut-out's two halves.
     let down = |x: f32| ([x, 0.3, 5.0], [0.0f32, 0.0, -1.0], 0x3fu32);
     let up = |x: f32| ([x, 0.3, -5.0], [0.0, 0.0, 1.0], 0x3fu32);
     let rays = [down(0.5), up(0.5), down(10.5), up(10.5), down(20.5), up(20.5), down(30.6), down(29.4), down(40.5), up(40.5), ([10.5, 0.3, 5.0], [0.0, 0.0, -1.0], 0x37), down(49.4), down(59.4), down(50.6), down(69.4), up(79.4)];
+    // The solid part of glass again, by a ray for water alone.
+    let rays = [&rays[..], &[([50.6, 0.3, 5.0], [0.0, 0.0, -1.0], u32::from(layout::MASK_WATER))]].concat();
     let words: Vec<u32> = rays.iter().flat_map(|(o, d, mask)| [o[0].to_bits(), o[1].to_bits(), o[2].to_bits(), *mask, d[0].to_bits(), d[1].to_bits(), d[2].to_bits(), 100.0f32.to_bits()]).collect();
     let asked = make(storage, &words);
     let answers = 48 * rays.len() as u64;
@@ -213,6 +215,7 @@ fn rays_meet_what_the_picture_draws() {
         (3.0, 5, true, true, 1.0), // but where its texture is solid (`pt_visible` knows no glass)
         miss(true),
         miss(false),
+        miss(true),
     ];
     for (i, (got, want)) in got.iter().zip(&want).enumerate() {
         assert!((got.0 - want.0).abs() < 1e-3 && (got.1, got.2, got.3) == (want.1, want.2, want.3) && (got.4 - want.4).abs() < 1e-4, "ray {i}: {got:?}, not {want:?}");

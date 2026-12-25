@@ -13,8 +13,11 @@
 //! of its light ([`SHARE`]), is as large as a wide soft lamp, and has `PT_LAMP_FILL`: no highlight on a
 //! surface, no ball in the air.
 //!
-//! **Where nothing else lights the place** the share goes back up to the whole ([`share`]): it goes by
-//! how much of the light there comes from what is real and in sight.
+//! **Where little else lights the place** it keeps more, all of it with nothing else there ([`share`]): it
+//! gives up no more than what is real and in sight brings.
+//!
+//! **A painted halo** (`nvf_assets::room_rays::PaintedLight::Halo`) at a lamp is no source, but tells where
+//! its author saw the bulb: [`LampSources::fixture_of`] gives that place.
 //!
 //! Judged when lights or shapes come and go, and again a little later, as the collision that decides
 //! what is in sight comes after them. A light already judged goes over to a new share slowly.
@@ -31,6 +34,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use fnv_phys::Key;
+use nvf_assets::room_rays::PaintedLight;
 use nvf_assets::NifMaterial;
 use nvf_play::phys::PhysState;
 use nvf_play::RefVisual;
@@ -38,10 +42,8 @@ use nvf_play::RefVisual;
 /// `NVF_PLAY_DEBUG_PATH_TRACING_LAMPS=1` (a test aid): a log line for each placed light.
 const AID: &str = "NVF_PLAY_DEBUG_PATH_TRACING_LAMPS";
 
-/// The share of a stage light's light that is kept where real light is about.
+/// The least share of a stage light's light that is kept, where real light is about.
 const SHARE: f32 = 0.3;
-/// The part real light has to have in a place for that; with less the share goes up, to 1 with none.
-const ENOUGH: f32 = 0.2;
 /// The size of a stage light's source, game units: it stands for light from all about.
 pub(super) const STAGE_RADIUS: f32 = 24.0;
 
@@ -52,9 +54,13 @@ const FIXTURE_REACH: f32 = 160.0;
 const GLOW_REACH: f32 = 96.0;
 /// Emission below this is a tint, no light.
 const GLOWS_FROM: f32 = 0.05;
-/// How many times brighter a glowing surface is to a ray (materials.rs `GLOW`), and the part of it that
-/// its texture leaves, about.
-const GLOW_GAIN: f32 = 16.0 * 0.25;
+/// What a glowing surface gives for each unit of its material's emission and of its box's face: it is
+/// brighter to a ray (materials.rs `GLOW`, 16), but its texture is dark for the most part, it faces one way
+/// and fills little of its box [hypothesis, fitted: in CampMCTermInt01 the ceiling's strips gave a fifth
+/// of the light by the picture, and 0.93 of it at 4].
+const GLOW_GAIN: f32 = 0.1;
+/// How near a halo's middle is to its lamp's fixture.
+const HALO_REACH: f32 = 32.0;
 
 /// A ray for what is in sight starts and ends this far from its ends, which may lie in a housing.
 const SIGHT_GAP: f32 = 8.0;
@@ -68,7 +74,7 @@ const EASE: f32 = 0.8;
 /// Words of a lamp's name that are no lamp: beams, the dust in them, switches.
 const NO_LAMP: [&str; 5] = ["beam", "dust", "switch", "lightray", "lighthouse"];
 /// Words of models whose unlit see-through surfaces are painted air, no light.
-const NO_GLOW: [&str; 9] = ["beam", "ray", "dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
+const NO_GLOW: [&str; 7] = ["dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
 /// Words of an emitter's model that burns.
 const FLAMES: [&str; 5] = ["fire", "flame", "torch", "candle", "ember"];
 
@@ -130,11 +136,17 @@ enum Kind {
     Flame,
     /// How much light it gives: radiance x surface.
     Glow(f32),
+    /// A painted halo: no source, a hint.
+    Halo,
 }
 
 impl Kind {
     fn reach(self) -> f32 {
-        if let Kind::Glow(_) = self { GLOW_REACH } else { FIXTURE_REACH }
+        match self {
+            Kind::Fixture | Kind::Flame => FIXTURE_REACH,
+            Kind::Glow(_) => GLOW_REACH,
+            Kind::Halo => -1.0,
+        }
     }
 
     fn source(self) -> Source {
@@ -142,6 +154,7 @@ impl Kind {
             Kind::Fixture => Source::Fixture,
             Kind::Flame => Source::Flame,
             Kind::Glow(_) => Source::Glow,
+            Kind::Halo => Source::None,
         }
     }
 }
@@ -210,10 +223,10 @@ fn gives(power: f32, d: f32, range: f32, about: f32) -> f32 {
     power / d.max(about).max(1.0).powi(2) * window * window
 }
 
-/// The share of a stage light where `real_part` of the light is real.
-fn share(real_part: f32, kept: f32, enough: f32) -> f32 {
-    let t = (real_part / enough.max(1e-3)).clamp(0.0, 1.0);
-    1.0 - (1.0 - kept) * t * t * (3.0 - 2.0 * t)
+/// The share of a stage light where `real_part` of the light is real: so much less as that brings, and
+/// not under `kept`. Down to that the place keeps three quarters of its light or more: r + (1 - r)².
+fn share(real_part: f32, kept: f32) -> f32 {
+    (1.0 - real_part.clamp(0.0, 1.0)).max(kept.min(1.0))
 }
 
 /// Whether the file name of `path` has one of `words`.
@@ -261,8 +274,8 @@ pub(super) struct LampSources {
     bases: HashMap<u32, Base>,
     models: HashMap<u32, Option<String>>,
     dirty: bool,
-    /// `stage-lamp` and `stage-enough` as last judged by.
-    tunes: [f32; 2],
+    /// `stage-lamp` as last judged by.
+    kept: f32,
     since: f32,
     /// How many of [`AGAIN`] are done since the last change.
     again: usize,
@@ -274,8 +287,9 @@ impl LampSources {
         self.judged.get(&lamp).copied().unwrap_or(Given::WHOLE)
     }
 
-    /// What the real light `lamp` shines from, and the middle of its box as it stood when judged: the
-    /// nearest fixture, flame or glowing shape in sight, or that of the light's own model. None for a
+    /// What the real light `lamp` shines from, and the middle of the halo painted there, or else of its
+    /// box, as it stood when judged: the nearest fixture, flame or glowing shape in sight, or that of the
+    /// light's own model. None for a
     /// stage light, and for an own model without any such shape.
     pub(super) fn fixture_of(&self, lamp: Entity) -> Option<(Entity, Vec3)> {
         self.fixtures.get(&lamp).copied()
@@ -297,7 +311,7 @@ impl LampSources {
 
     /// Judge `lamps` by the shapes that are `shown`. `open(from, to, reference not in the way)`: whether
     /// the way is free.
-    fn judge(&mut self, lamps: &mut [Placed], [kept, enough]: [f32; 2], shown: impl Fn(Entity) -> bool, mut open: impl FnMut(Vec3, Vec3, Option<u32>) -> bool) {
+    fn judge(&mut self, lamps: &mut [Placed], kept: f32, shown: impl Fn(Entity) -> bool, mut open: impl FnMut(Vec3, Vec3, Option<u32>) -> bool) {
         let mut shapes: Vec<(Entity, &Stand)> = self.shapes.iter().filter(|(e, _)| shown(**e)).map(|(e, s)| (*e, s)).collect();
         shapes.sort_by(|a, b| a.1.centre.x.total_cmp(&b.1.centre.x));
         let widest = shapes.iter().map(|s| s.1.half.length()).fold(0.0, f32::max);
@@ -309,7 +323,7 @@ impl LampSources {
         let mut sees = |a: Entity, b: Entity, from: Vec3, to: Vec3, own: Option<u32>| *seen.entry((a, b)).or_insert_with(|| open(from, to, own));
 
         for lamp in lamps.iter_mut().filter(|l| l.source == Source::Model && l.reference.is_some()) {
-            let own = shapes.iter().filter(|(_, s)| s.reference == lamp.reference);
+            let own = shapes.iter().filter(|(_, s)| s.reference == lamp.reference && s.kind != Kind::Halo);
             let d = |s: &Stand| s.nearest(lamp.at).distance_squared(lamp.at);
             lamp.fixture = own.min_by(|a, b| d(a.1).total_cmp(&d(b.1))).map(|(e, s)| (*e, s.centre));
         }
@@ -328,8 +342,19 @@ impl LampSources {
             lamp.stage |= lamp.source == Source::None;
         }
 
+        for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
+            let Some(stand) = self.shapes.get(fixture) else { continue };
+            let off = |h: &Stand| stand.nearest(h.centre).distance(h.centre);
+            let halos = near(stand.centre, stand.half.length() + HALO_REACH).filter(|(_, h)| h.kind == Kind::Halo).map(|(_, h)| (off(h), h.centre));
+            if let Some((_, at)) = halos.filter(|(d, _)| *d <= HALO_REACH).min_by(|a, b| a.0.total_cmp(&b.0)) {
+                *place = at;
+            }
+        }
+
         self.wanted.clear();
         self.fixtures = lamps.iter().filter(|l| !l.stage).filter_map(|l| Some((l.entity, l.fixture?))).collect();
+        // What a real lamp shines from gives no light besides the lamp's.
+        let counted: HashSet<Entity> = self.fixtures.values().map(|f| f.0).collect();
         for i in 0..lamps.len() {
             let lamp = lamps[i];
             let mut given = Given { share: 1.0, stage: lamp.stage };
@@ -347,6 +372,9 @@ impl LampSources {
                 }
                 for &(e, s) in near(lamp.at, lamp.range + about) {
                     let Kind::Glow(power) = s.kind else { continue };
+                    if counted.contains(&e) {
+                        continue;
+                    }
                     let to = s.nearest(lamp.at);
                     let gets = gives(power, to.distance(lamp.at), lamp.range, about);
                     if gets > 0.0 && sees(lamp.entity, e, lamp.at, to, s.reference) {
@@ -355,7 +383,7 @@ impl LampSources {
                     }
                 }
                 lamps[i].real_part = if all > 0.0 { real / all } else { 0.0 };
-                given.share = share(lamps[i].real_part, kept, enough);
+                given.share = share(lamps[i].real_part, kept);
             }
             self.wanted.insert(lamp.entity, given.share);
             let held = self.judged.entry(lamp.entity).or_insert(given);
@@ -418,8 +446,9 @@ pub(super) fn judge(
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
         let reference = reference.map(|r| r.0);
         let model = reference.and_then(|r| {
+            // Asked again while the world's data is not there: only its own word is kept.
+            let w = world?;
             let model = sources.models.entry(r).or_insert_with(|| {
-                let w = world?;
                 let p = w.index.placement(w.lo, w.schema, r)?;
                 fnv_world::placed::base_object(w.lo, w.schema, p.base?)?.model
             });
@@ -428,8 +457,14 @@ pub(super) fn judge(
         // The lamp shadows' tag also takes in what is only called a light. A light's own model has its
         // light by its base.
         let lamp = fixture && model.is_none_or(|m| is_fixture_model(m) && !named(m, &NO_LAMP));
-        let shines = things.materials.get(&material.0).and_then(|m| glow(m, model));
-        let kind = if lamp { Some(Kind::Fixture) } else { shines.map(Kind::Glow) };
+        let material = things.materials.get(&material.0);
+        let painted = material.and_then(|m| m.extension.painted).map(|p| p.kind);
+        let kind = match painted {
+            Some(PaintedLight::Halo) => Some(Kind::Halo),
+            Some(_) => None,
+            None if lamp => Some(Kind::Fixture),
+            None => material.and_then(|m| glow(m, model)).map(Kind::Glow),
+        };
         let stand = kind.and_then(|k| Stand::of(at, aabb, k, reference)).and_then(|mut s| {
             let [_, b, c] = s.sides();
             if let Kind::Glow(light) = &mut s.kind {
@@ -459,8 +494,8 @@ pub(super) fn judge(
         }
     }
 
-    let tunes = [tuned("stage-lamp", SHARE).min(1.0), tuned("stage-enough", ENOUGH)];
-    sources.dirty |= sources.tunes != tunes;
+    let kept = tuned("stage-lamp", SHARE);
+    sources.dirty |= sources.kept != kept;
     let dt = things.time.delta_secs();
     sources.since += dt;
     let new = !things.new_lamps.is_empty();
@@ -473,14 +508,14 @@ pub(super) fn judge(
         } else {
             (sources.since, sources.again) = (0.0, 0);
         }
-        (sources.dirty, sources.tunes) = (false, tunes);
-        look(sources, &mut things, tunes, late && sources.again == AGAIN.len());
+        (sources.dirty, sources.kept) = (false, kept);
+        look(sources, &mut things, kept, late && sources.again == AGAIN.len());
     }
     sources.ease(dt);
 }
 
 /// Collect the lights and judge them.
-fn look(sources: &mut LampSources, things: &mut Things, tunes: [f32; 2], tell: bool) {
+fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     let exposure = things.camera.single().ok().flatten().copied().unwrap_or_default().exposure();
     let mut lamps = Vec::new();
     for (entity, at, shown, session, point, spot, reference) in &things.lamps {
@@ -509,6 +544,10 @@ fn look(sources: &mut LampSources, things: &mut Things, tunes: [f32; 2], tell: b
             real_part: 1.0,
         });
     }
+    if things.world.is_none() {
+        // Nothing was looked up: asked again.
+        sources.bases.clear();
+    }
     // The same order whatever the tables': which way round a pair is asked goes by it.
     lamps.sort_by_key(|l| l.entity);
     let filter = nvf_play::occlusion::sound_filter();
@@ -526,7 +565,7 @@ fn look(sources: &mut LampSources, things: &mut Things, tunes: [f32; 2], tell: b
         filter.exclude.extend(own.map(Key::Ref));
         phys.ray(nvf_play::space::to_game(from + dir * SIGHT_GAP), nvf_play::space::to_game(dir), length - 2.0 * SIGHT_GAP, filter).is_none()
     };
-    sources.judge(&mut lamps, tunes, |e| shown.get(e).is_ok_and(|v| v.get()), open);
+    sources.judge(&mut lamps, kept, |e| shown.get(e).is_ok_and(|v| v.get()), open);
     if tell && crate::dev_aids::var(AID).is_some() {
         for l in &lamps {
             let Ok((_, _, _, session, .., reference)) = things.lamps.get(l.entity) else { continue };
@@ -576,6 +615,19 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_known_of_a_base_before_the_worlds_data_is_there() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<LampSources>();
+        world.init_resource::<Assets<NifMaterial>>();
+        world.init_resource::<Time<Real>>();
+        world.spawn((MeshMaterial3d::<NifMaterial>::default(), GlobalTransform::IDENTITY, Aabb::default(), RefVisual(0x1234)));
+        world.run_system_once(judge).unwrap();
+        let sources = world.resource::<LampSources>();
+        assert!(sources.models.is_empty() && sources.bases.is_empty(), "no answer is kept that nobody gave");
+    }
+
+    #[test]
     fn a_beam_or_a_switch_is_no_lamp_and_painted_air_no_glow() {
         for m in [r"effects\fxlightbeambrt04.nif", r"effects\ambient\fxlightdustparticles01.nif", r"clutter\lightswitch01.nif", r"effects\indfxlightrays01.nif"] {
             assert!(is_fixture_model(m) && named(m, &NO_LAMP), "{m}");
@@ -609,7 +661,7 @@ mod tests {
         /// The lights as given, with a wall at x = `wall`.
         fn judge(&mut self, wall: f32) -> Vec<Given> {
             let mut lamps = self.lamps.clone();
-            self.sources.judge(&mut lamps, [0.3, ENOUGH], |_| true, |a, b, _| (a.x < wall) == (b.x < wall));
+            self.sources.judge(&mut lamps, 0.3, |_| true, |a, b, _| (a.x < wall) == (b.x < wall));
             lamps.iter().map(|l| self.sources.given(l.entity)).collect()
         }
     }
@@ -648,13 +700,25 @@ mod tests {
         assert_eq!(r.judge(FAR)[0], Given { share: 1.0, stage: true }, "nothing real: whole, but no lamp");
         // Another room's lamp changes nothing, this one's does.
         r.shape(Vec3::new(210.0, 0.0, 0.0), 10.0, Kind::Fixture);
-        r.lamp(Vec3::new(200.0, 0.0, 0.0), 1.0, false);
+        r.lamp(Vec3::new(200.0, 0.0, 0.0), 10.0, false);
         r.judge(100.0);
         assert_eq!(r.sources.wanted[&r.lamps[0].entity], 1.0);
         r.sources.seen.clear();
         r.judge(FAR);
         assert_eq!(r.sources.wanted[&r.lamps[0].entity], 0.3);
         assert_eq!(r.sources.wanted[&r.lamps[1].entity], 1.0);
+    }
+
+    #[test]
+    fn a_painted_halo_is_no_source_and_tells_where_the_bulb_is() {
+        let mut r = Room::new();
+        r.shape(Vec3::ZERO, 10.0, Kind::Fixture);
+        r.shape(Vec3::new(0.0, -30.0, 0.0), 0.0, Kind::Halo);
+        r.shape(Vec3::new(2000.0, 0.0, 0.0), 0.0, Kind::Halo);
+        r.lamp(Vec3::new(0.0, -60.0, 0.0), 1.0, false);
+        r.lamp(Vec3::new(2000.0, 0.0, 0.0), 1.0, false);
+        assert_eq!(r.judge(FAR).iter().map(|g| g.stage).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(r.sources.fixture_of(r.lamps[0].entity).map(|f| f.1), Some(Vec3::new(0.0, -30.0, 0.0)));
     }
 
     #[test]
@@ -675,9 +739,11 @@ mod tests {
 
     #[test]
     fn the_share_is_whole_with_no_real_light_and_goes_over_without_a_step() {
-        assert_eq!((share(0.0, 0.3, ENOUGH), share(ENOUGH, 0.3, ENOUGH), share(1.0, 0.3, ENOUGH)), (1.0, 0.3, 0.3));
-        let steps: Vec<f32> = (0..=100).map(|i| share(i as f32 / 100.0, 0.3, ENOUGH)).collect();
-        assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.06));
+        assert_eq!((share(0.0, 0.3), share(0.5, 0.3), share(1.0, 0.3), share(0.0, 2.0)), (1.0, 0.5, 0.3, 1.0));
+        for i in 0..=100 {
+            let real = i as f32 / 100.0;
+            assert!(real + (1.0 - real) * share(real, 0.3) >= 0.75 - 1e-6, "{real}: no place loses more than a quarter");
+        }
 
         let mut r = Room::new();
         r.lamp(Vec3::ZERO, 1.0, true);

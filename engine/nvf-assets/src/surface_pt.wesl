@@ -72,6 +72,29 @@ fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
     return lit * min(1.0, 16.0 / max(max(lit.r, max(lit.g, lit.b)), 1e-4));
 }
 
+// The shining part of a lamp that is on [design]: its light, and in a how much of the surface it takes
+// over. `word` (nvforever path_tracing/shine.rs `word`; 0: no such part) goes with the instance: 7 bits a
+// channel of its colour, 9 of its strength, and the rule by which the part is found on the shape: 1
+// where it is `emitted` light, 2 where its `colour` is bright and pale, a lens in a painted housing.
+// Hot at the middle, where it faces the eye (`facing`), in the lamp's own colour at the rim; the
+// texture's dirt still shows.
+fn nvf_lamp_shine(word: u32, emitted: vec3<f32>, colour: vec3<f32>, facing: f32) -> vec4<f32> {
+    if word == 0u {
+        return vec4<f32>(0.0);
+    }
+    let l = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(colour.r, max(colour.g, colour.b));
+    let pale = smoothstep(0.3, 0.5, l) * smoothstep(0.3, 0.55, min(colour.r, min(colour.g, colour.b)) / max(most, 1e-4));
+    let lit = smoothstep(0.02, 0.3, max(emitted.r, max(emitted.g, emitted.b)));
+    let tint = vec3<f32>(vec3<u32>(word, word >> 7u, word >> 14u) & vec3<u32>(127u)) / 127.0;
+    let strength = exp2(f32((word >> 21u) & 511u) / 32.0 - 8.0);
+    let core = saturate(facing) * saturate(facing);
+    // The glass colours its light, and its shades stay to be seen.
+    let glass = mix(vec3<f32>(1.0), colour / max(most, 1e-4), 0.6) * mix(0.25, 1.0, smoothstep(0.05, 0.9, l));
+    let light = glass * mix(tint * tint, mix(tint, vec3<f32>(1.0), 0.5), core) * mix(0.3, 1.0, core);
+    return vec4<f32>(light * strength, select(pale, lit, (word >> 30u) == 1u));
+}
+
 // The look of a surface's class (nvf-assets surface_class.rs packs it, three bytes a float) where its
 // mask reads `mask`: x roughness, y reflectance, z metallic, w the gain of a metal's colour. The mask
 // is taken against the mean and the spread of its own texture; a flat one weighs nothing and gives

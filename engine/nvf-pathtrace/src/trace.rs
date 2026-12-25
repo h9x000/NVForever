@@ -23,6 +23,7 @@ pub const FRAME_NO_MOTION: u32 = 8;
 pub const FRAME_UNTRACED: u32 = 16;
 pub const FRAME_CACHE: u32 = 32;
 pub const FRAME_FRESH: u32 = 64;
+pub const FRAME_HURRY: u32 = 128;
 
 /// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
 pub const VIEWS: [&str; 11] =
@@ -483,16 +484,52 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         let module = validated("the cache's means", &resolve_text());
         let cell = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("PtCached")).expect("PtCached").1;
         let naga::TypeInner::Struct { span, .. } = cell.inner else { panic!("PtCached is no struct") };
-        assert_eq!(span, 16, "aim.rs makes 4 words a cell");
+        assert_eq!(span, 4 * aim::CACHE_CELL_WORDS);
         assert!(CACHE_CELLS.is_power_of_two());
         for (text, name, value) in [(CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
             assert!(text.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
     }
 
+    /// A cell's three sums are of 32 bits: as many samples as it takes in a frame, each the brightest it can
+    /// be and rounded up, do not pass them; and the mean is over those alone.
+    #[test]
+    fn a_cells_sums_hold_all_the_samples_it_takes() {
+        let number = |name: &str| -> f64 {
+            let text = CACHE.split(&format!("const {name}: ")).nth(1).unwrap_or_else(|| panic!("{name}"));
+            text.split(['=', ';']).nth(1).unwrap_or_default().trim().trim_end_matches('u').parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        assert!(number("PT_CACHE_FULL") * (number("PT_CACHE_MOST") * number("PT_CACHE_UNIT") + 1.0) <= f64::from(u32::MAX));
+        assert!(GATHER.contains(">= PT_CACHE_FULL") && RESOLVE.contains("min(pt_cache_new[row + 4u], PT_CACHE_FULL)"));
+    }
+
+    /// The clouds shade the sun wherever its light falls: only light.wgsl's `pt_sun_light` reads it bare.
+    #[test]
+    fn a_path_takes_the_suns_light_with_the_clouds_shade() {
+        assert!(!PATH.contains("pt_info.sun_light") && PATH.matches("pt_sun_light(v.position)").count() == 2);
+    }
+
+    /// SPIR-V leaves smoothstep undefined where its first edge is not below its second.
+    #[test]
+    fn every_smoothstep_rises() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for path in std::fs::read_dir(folder).expect("the sources").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wgsl")) {
+            let text = std::fs::read_to_string(&path).expect("a shader");
+            for call in text.split("smoothstep(").skip(1) {
+                let mut edges = call.split(',').map(|e| e.trim().trim_start_matches("vec2(").trim_end_matches(')').parse::<f32>());
+                if let (Some(Ok(from)), Some(Ok(to))) = (edges.next(), edges.next()) {
+                    seen += 1;
+                    assert!(from < to, "{}: smoothstep({from}, {to}, ..)", path.display());
+                }
+            }
+        }
+        assert!(seen >= 10, "{seen}: they are found");
+    }
+
     #[test]
     fn the_flags_and_views_are_the_shaders() {
-        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH)] {
+        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY)] {
             assert!(COMMON.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
         for (i, view) in VIEWS.iter().enumerate() {

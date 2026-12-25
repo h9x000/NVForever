@@ -34,16 +34,11 @@ pub(super) struct Slots {
     waiting: Vec<u32>,
     sweep: usize,
     stand_ins: Option<[TextureView; 4]>,
-    generation: u64,
 }
 
 impl Slots {
     pub(super) fn views(&self) -> &[Option<TextureView>] {
         &self.views
-    }
-
-    pub(super) fn generation(&self) -> u64 {
-        self.generation
     }
 
     /// Slots that show their image, and those that wait for it.
@@ -111,7 +106,6 @@ impl Slots {
 
     /// `slots` once each.
     fn look<'a>(&mut self, slots: &[u32], view_of: impl Fn(AssetId<Image>) -> Option<&'a TextureView>) {
-        let mut changed = false;
         for &at in slots {
             let slot = &mut self.slots[at as usize];
             let found = slot.key.and_then(|(image, _)| view_of(image));
@@ -125,9 +119,7 @@ impl Slots {
             slot.shown = id;
             let stand_in = slot.key.map_or(StandIn::White, |k| k.1);
             self.views[at as usize] = found.cloned().or_else(|| Some(self.stand_ins.as_ref()?[stand_in as usize].clone()));
-            changed = true;
         }
-        self.generation += u64::from(changed);
     }
 }
 

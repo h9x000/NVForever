@@ -40,11 +40,20 @@ pub(crate) const MOST_LAMPS: usize = 512;
 const SKY_SHARE: f32 = 0.85;
 
 /// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
-/// 20 times as much as that cube does, where a clear day's sun gives about 5 times the sky's light.
-pub(super) const SKY_GAIN: f32 = 4.5;
+/// 20 times as much as that cube does; at this a place in the sun stands out from one that has only the sky.
+pub(super) const SKY_GAIN: f32 = 2.8;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design].
 pub(super) const NIGHT_SKY_GAIN: f32 = 1.5;
+
+/// How many times brighter the stars are than in the game [design]: against a nearly black sky each is to
+/// be seen by itself.
+pub(super) const STARS: f32 = 10.0;
+
+/// The factor on the stars: 1 unless path tracing acts.
+pub(crate) fn stars() -> f32 {
+    if super::on() { super::settings::tuned("stars", STARS) } else { 1.0 }
+}
 
 /// How far the night's light, the sky's and the moon's, goes to grey [design]: the eye sees no colour
 /// in the dark, and the game's night is violet.
@@ -93,6 +102,25 @@ pub(super) const LAMP_WHITE: f32 = 0.65;
 /// The part of the interiors' ambient that is kept [design]: it stands in for bounced light, which the
 /// paths bring themselves; what is left is for the sources a room lacks.
 pub(super) const AMBIENT_SHARE: f32 = 0.4;
+
+/// The least a room has of it, as light and without a colour [design, by eye in Techatticup mine, whose
+/// own is a quarter of it; Doc Mitchell's house has just this]: a place without a lamp is dark, never black.
+pub(super) const AMBIENT_FLOOR: f32 = 0.003;
+
+/// The most the eye opens in a dark room, in EV [design]; 2.6 without path tracing (eye_adapt.rs
+/// `PHYSICAL_MAX_LIFT`), whose fill is brighter.
+pub(super) const DARK_EYES: f32 = 4.0;
+
+/// The most the eye opens while path tracing acts in a room; none where its own limit holds.
+pub(crate) fn dark_eyes(interior: bool) -> Option<f32> {
+    (interior && super::on()).then(|| super::settings::tuned("dark-eyes", DARK_EYES).clamp(0.0, 6.0))
+}
+
+/// `ambient`, raised to `floor` by grey light where it is darker.
+fn floored(ambient: Vec3, floor: f32) -> Vec3 {
+    let ambient = ambient.max(Vec3::ZERO);
+    ambient + (floor - luma(ambient.to_array())).max(0.0)
+}
 
 /// The mean over the sphere of the indoor cube's 0.68 + 0.38 t (light.wgsl `pt_ambient`).
 const AMBIENT_MEAN: f32 = 0.87;
@@ -180,7 +208,9 @@ struct Lights<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     preset: Option<Res<'w, crate::environment_light::SkyLight>>,
+    looks: Option<Res<'w, crate::tone_presets::TonePresets>>,
     sources: Option<Res<'w, super::lamp_source::LampSources>>,
+    parts: Option<Res<'w, super::shine::Shines>>,
 }
 
 impl Lights<'_, '_> {
@@ -214,7 +244,9 @@ impl Lights<'_, '_> {
             let light = lamp_light(color.to_linear(), intensity, exposure);
             // As bright, less coloured.
             let light = greyed(light, lamp_white).map(|v| v * gain);
-            let position = at.translation();
+            // In the bulb or the glass of its lamp, where it has one (shine.rs).
+            let part = self.parts.as_ref().and_then(|p| p.place(entity));
+            let position = part.map_or(at.translation(), |p| p.0);
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
                 continue;
             }
@@ -222,7 +254,7 @@ impl Lights<'_, '_> {
                 Some(SourceKind::Explosion) => EXPLOSION_RADIUS,
                 _ if flashlight => FLASHLIGHT_RADIUS,
                 _ if given.stage => super::settings::tuned("stage-size", super::lamp_source::STAGE_RADIUS),
-                _ => LAMP_RADIUS,
+                _ => part.map_or(LAMP_RADIUS, |p| p.1),
             } * soft;
             let (direction, cos_inner, cos_outer) = match spot.filter(|_| point.is_none()) {
                 Some(s) => (Vec3::from(at.forward()), s.inner_angle.cos(), s.outer_angle.cos()),
@@ -255,12 +287,16 @@ impl Lights<'_, '_> {
                     let grey = super::settings::tuned("indoor-grey", INDOOR_GREY);
                     info.sun_light = greyed(info.sun_light, grey);
                     let ambient = Vec3::from(greyed(ambient.to_array(), grey));
-                    info.ambient = (ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE))).max(Vec3::ZERO).to_array();
+                    let ambient = ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE));
+                    info.ambient = floored(ambient, AMBIENT_FLOOR * super::settings::tuned("room-floor", 1.0)).to_array();
                 }
             } else {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
+                // How dark our own look shows the sky is not how little it sheds.
+                let shown = self.looks.as_deref().and_then(|l| l.traced_ref()).map_or(1.0, |l| l.lighting.resolve(false, sky.sun_elevation()).sky);
+                let preset = if shown > 0.0 { preset / shown } else { 1.0 };
                 info.sky_scale = SKY_SHARE * preset * (by_day + (by_night - by_day) * night);
                 let grey = super::settings::tuned("night-grey", NIGHT_GREY);
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
@@ -283,7 +319,7 @@ impl Lights<'_, '_> {
 }
 
 /// `light` as bright, `share` of the way to grey.
-fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
+pub(super) fn greyed(light: [f32; 3], share: f32) -> [f32; 3] {
     let l = luma(light);
     light.map(|v| v + (l - v) * share)
 }
@@ -329,8 +365,10 @@ pub(crate) struct LightTable {
     /// The words the buffers hold.
     info_words: Vec<u32>,
     lamp_words: Vec<u32>,
-    generation: u64,
     glow_gain: f32,
+    watch: super::steps::Steps,
+    /// Goes up when the light changed at once.
+    pub(super) steps: u32,
     spent: std::time::Duration,
 }
 
@@ -358,11 +396,6 @@ impl LightTable {
     /// How many times brighter a glowing surface is to a ray now.
     pub(super) fn glow_gain(&self) -> f32 {
         self.glow_gain
-    }
-
-    /// Goes up when one of the three is another one: group 1 is made again.
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
     }
 }
 
@@ -420,6 +453,8 @@ fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, lights: Extrac
     quick(&seen.lamps, &mut now.lamps);
     *seen = now;
     table.glow_gain = seen.glow_gain;
+    let eye = lights.camera.single().map_or(Vec3::ZERO, |(at, ..)| at.translation());
+    table.steps += u32::from(table.watch.step(&seen.info, &seen.lamps, seen.glow_gain, eye.to_array()));
     table.spent = started.elapsed();
 }
 
@@ -431,13 +466,9 @@ fn prepare(world: &mut World) {
     let (device, queue) = (world.resource::<RenderDevice>().clone(), world.resource::<RenderQueue>().clone());
     let mut table = world.resource_mut::<LightTable>();
     let table = &mut *table;
-    if table.made.is_none() {
-        table.generation += 1;
-    }
     let made = table.made.get_or_insert_with(|| make(&device, &queue));
     if made.sky.as_ref().map(|s| s.0.id()) != sky.as_ref().map(|s| s.0.id()) {
         made.sky = sky;
-        table.generation += 1;
     }
     if table.info_words != info {
         queue.write_buffer(&made.info, 0, &layout::bytes(&info));
@@ -477,6 +508,7 @@ const SAID_EVERY: u32 = 300;
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<super::lamp_source::LampSources>().add_systems(Last, super::lamp_source::judge.run_if(super::kept));
+    app.init_resource::<super::shine::Shines>().add_systems(Last, super::shine::judge.after(super::lamp_source::judge).run_if(super::on));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()
@@ -494,6 +526,22 @@ mod tests {
 
     fn lamp(id: u32, x: f32, light: f32) -> Lamp {
         Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
+    }
+
+    #[test]
+    fn a_room_without_light_of_its_own_is_dark_but_not_black() {
+        let saloon = Vec3::new(0.00486, 0.00505, 0.00616);
+        assert_eq!(floored(saloon, AMBIENT_FLOOR), saloon, "a room with a fill keeps it");
+        let mine = floored(Vec3::new(0.00073, 0.00071, 0.0007), AMBIENT_FLOOR);
+        assert!((luma(mine.to_array()) - AMBIENT_FLOOR).abs() < 1e-6 && mine.max_element() - mine.min_element() < 1e-4, "{mine}");
+        assert_eq!(floored(Vec3::ZERO, 0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_eye_opens_further_only_in_a_traced_room() {
+        assert_eq!(dark_eyes(true), None, "off");
+        crate::path_tracing::test_as(false, || assert_eq!((dark_eyes(true), dark_eyes(false)), (Some(DARK_EYES), None)));
+        crate::path_tracing::test_as(true, || assert_eq!(dark_eyes(true), None, "refused"));
     }
 
     #[test]

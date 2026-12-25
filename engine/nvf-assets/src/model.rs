@@ -2467,6 +2467,16 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .chain(effect.iter())
         .flat_map(|c| c.visibility.iter().map(|(n, ..)| n.clone()).chain(c.free_visibility.iter().map(|(n, ..)| n.clone())))
         .collect();
+    let may_be_painted = !first_person && crate::room_rays::may_be_painted(path);
+    // Nodes a clip of the rig moves, shows or hides.
+    let moved_nodes: HashSet<String> = idle
+        .iter()
+        .chain(door.iter().flat_map(|d| [&d.open, &d.close]))
+        .chain(groups.iter())
+        .chain(effect.iter())
+        .flat_map(|c| c.tracks.iter().map(|(n, ..)| n.clone()).chain(c.free.iter().map(|(n, ..)| n.clone())))
+        .chain(vis_nodes.iter().cloned())
+        .collect();
     // Nodes a clip of the rig scales (#8385), by name in lower case: a scale channel that
     // moves (keys, a spline, a path), and the pose scales of the others (`Static`)
     // ([`clip_scales_node`]). A soft shape at or below such a node keeps its model-size
@@ -2658,10 +2668,18 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
-        if let Some(share) = crate::room_rays::beam_share(&props, data, scrolled_shapes.contains(&shape_name)) {
-            let c = material.base.base_color.to_linear();
-            material.base.base_color = Color::LinearRgba(LinearRgba::new(c.red * share, c.green * share, c.blue * share, c.alpha));
-            info!("{path}: the painted beam {shape_name} is drawn at {:.0} % of its brightness", share * 100.0);
+        let clip_moves = scrolled_shapes.contains(&shape_name) || animated_shapes.contains(&shape_name);
+        if may_be_painted && crate::room_rays::painted_share(crate::room_rays::PaintedLight::Beam).is_some() {
+            if let Some(kind) = crate::room_rays::painted_light(&props, data, clip_moves, |t| crate::room_rays::round_shine(&game, t)) {
+                // What turns or comes and goes with a node is an alarm's, a spark's; a beam that turns is a lamp's.
+                let turns = std::iter::once(&shape_name).chain(&ancestors).any(|n| moved_nodes.contains(n));
+                if kind == crate::room_rays::PaintedLight::Beam || !turns {
+                    let painted = crate::room_rays::Painted { kind, full: material.base.base_color.to_linear() };
+                    material.base.base_color = painted.color(LinearRgba::WHITE);
+                    material.extension.painted = Some(painted);
+                    debug!("{path}: {shape_name} is painted light: {kind:?}");
+                }
+            }
         }
         if crate::surface_class::active() && !first_person && crate::painted_shade::is_card(path, &props, data) {
             crate::painted_shade::mark(&mut material);

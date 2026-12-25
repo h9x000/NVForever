@@ -1006,6 +1006,9 @@ pub struct NifSurface {
     /// prepass (`nif_spawn::solid_core`, nvforever `solid_cores.rs`); `None` on every other
     /// shape. CPU only: nothing is drawn differently for it unless a core is made.
     pub solid_core: Option<SolidCoreSource>,
+    /// Painted light (`room_rays::painted_light`), only where somebody asks for it
+    /// (`room_rays::set_painted_share`); no shader sees it.
+    pub painted: Option<crate::room_rays::Painted>,
     /// Holes (module notes, "Holes"): x the value in alpha units (0–255) at and above
     /// which the holes texture's alpha leaves a hole, negative for none; y the width of
     /// the edge band below it; z 1 turns the test round (a hole where the alpha is
@@ -1329,6 +1332,7 @@ impl Default for NifSurface {
             pipboy_b: Vec4::ZERO,
             blended_cutout: None,
             solid_core: None,
+            painted: None,
             holes: NO_HOLES,
             holes_edge: Vec4::ONE,
             soft: Vec4::ZERO,
@@ -2148,9 +2152,10 @@ pub struct TracedCutouts(pub bool);
 pub const TRACED_CUT: f32 = 0.5;
 
 /// Whether a pipeline cuts by dither: a copy of such a material that a fade blends keeps the mark, and
-/// is drawn by its alpha like any other blend.
+/// is drawn by its alpha like any other blend. A camera without a depth prepass has nothing to choose the
+/// pixels either, and cuts at the material's own cutoff.
 fn dithers(marked: bool, mesh_key: MeshPipelineKey) -> bool {
-    marked && mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+    marked && mesh_key.contains(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS)
 }
 
 /// [`blended_cutout_mode`] for the other shapes of [`TracedCutouts`]: hair with its depth and
@@ -2911,8 +2916,9 @@ mod tests {
     #[test]
     fn a_faded_copy_of_dithered_hair_is_a_plain_blend() {
         assert!(dithers(true, MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS));
-        assert!(!dithers(true, MeshPipelineKey::BLEND_ALPHA));
-        assert!(!dithers(false, MeshPipelineKey::MAY_DISCARD));
+        assert!(!dithers(true, MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::DEPTH_PREPASS));
+        assert!(!dithers(false, MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::DEPTH_PREPASS));
+        assert!(!dithers(true, MeshPipelineKey::MAY_DISCARD), "a camera without a depth prepass draws no whole cards");
     }
 
     #[test]

@@ -441,6 +441,47 @@ formula (capped 5–85 %), not built at all.
 Checks: `fnv_game::detection` test `perception_night_eye_stealth_boys_and_the_detectors_state`
 (a fighter's foe at 0.8, anyone else at 1.2); smoke `detection-pipboy-light`.
 
+**A Stealth Boy without sneaking** [observed: capture job `p52e_stealthboy_9149`,
+2026-12-24, save nvfairport, daylight, one hostile Powder Ganger (0x0016BA69) facing the
+player, player's Sneak 60, one run each of about 7 s, #9149]. Read: `GetDetected player`,
+`IsInCombat`, JIP's `GetPCDetectionState`.
+
+| Player | At 300, 600 and 1,200 units |
+|---|---|
+| standing, no Stealth Boy | detected at the first sample, in combat within 0.4 s |
+| sneaking, no Stealth Boy (600 only) | the same |
+| standing still, Stealth Boy | never detected, state hidden; the hostile wandered past to about 170 units |
+| sneaking still, Stealth Boy | never detected, state hidden; to about 100 units |
+| running sideways, Stealth Boy (600 only) | detected within 0.4 s and out to about 1,200 units, then lost; not in combat in those 4 s |
+
+So in the original the Stealth Boy hides a player who stands still without sneaking, and
+the noise of running gives them away. Ours holds the same standing player at *noticed* near a
+hostile (visual 0, but the detector's skill term alone passes −20) [documented: §2's
+formula]: the original's state stayed hidden. Not checked: a walk (the moving trial was
+a run), and the captives' [DANGER] of #9149.
+
+**The same, moving, close, fighting and shooting** [observed: capture job
+`p53d_stealthboy_walk_9149`, 2026-12-24, same save and hostile, player not sneaking, the
+Stealth Boy put on 2 to 3 s before the hostile's AI was turned on; one run each, two for each run
+of 20 s; #9149]. Meant as a walk too, but the walk key did not take: those trials moved at the
+running speed (about 340 units a second), so a walk is still not checked.
+
+| Player with a Stealth Boy | Detected | A fight? |
+|---|---|---|
+| running from 1,200 units, 11 s | never (detection value at most 0) | no |
+| running from 600, three runs | from 0.6 s to 3.5-4.0 s, lost at 1,265-1,502 units | no, in 11 and 20 s |
+| running from 300, three runs | from 0.3-0.6 s to 3.5-4.3 s, lost at 1,258-1,391 units | no, in 11 and 20 s |
+| running from 150 | from 0.3 s to 4.3 s, lost at 1,239 units | no |
+| running from 600, no Stealth Boy | at once | within 0.3 s |
+| standing at 100 and at 50, 11 s | never (value -2 to -13) | no |
+| standing in touch (42 units) | from the start to 2.7 s, then not again in 8 s | no |
+| in a fight begun at 150 or 600, then the Stealth Boy, standing still, 40 s | lost by the first readings with it on (3.5-3.7 s) | over 1 to 2 s later, none again, the hostile as near as 59 units |
+| standing at 600, one shot past the hostile | from 2.6 s to 7.9 s (value up to 142) | no; it came to within 148 units |
+
+Detected here is `GetDetected` 1 with `GetPCDetectionState` 2; the state was 0 at all other
+times with the Stealth Boy on. Being detected with it on never began a fight in these runs.
+What the hostile did meanwhile (searching or walking up) was not read.
+
 ## 10. Light and noise gauges (owner request 2026-10-24)
 
 An optional HUD addition, after the stealth games that show how lit and how loud the

@@ -1245,10 +1245,10 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
 - **The fire gecko used its own attack only**: all 105 hits came with no weapon beyond the
   bare-handed one, 65 a hit, most with the gecko 200 to 240 units away (centre to centre).
   NVForever's fired `WeapNVFireGeckoFlame` instead in all three fights, bursts of 11.5 a
-  hit, and never struck. Why the original does not use the flame here is not known; a player
-  farther away was not tried.
-  Since #9836 NVForever's closes in as it breathes fire and strikes once in reach
-  [hypothesis for the way in: observer check 9836-fire-gecko-attack-by-distance].
+  hit, and never struck. The original's breathes no fire at a player it can reach, from any
+  distance up to 2,000 units [observed: captures `p53a_fire_gecko_9836` and
+  `p53b_gecko_backing_9836`, 2026-12-24]. Since #9836 NVForever's closes in and strikes, and
+  flames only a player out of its reach (docs/design/combat-ai.md §19).
 - **Seen once in NVForever:** one of its three night stalkers ran up and never struck in
   45 s; the log's last distance for it is 144 units. Not looked into.
 - Not measured: a player who moves or fights back, several creatures at once, other levels.
@@ -1350,9 +1350,11 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
     The GECK wiki says that the function works on an object "not already destroyed"
     [documented: GECK wiki DamageObject]; the game does not keep to that.
 
-  Ours ignores all outside damage to a destroyed object (`Game::damage_object`): right for
-  hits and blasts, wrong for the script function. Not tried: a melee hit on a wreck, and
-  hits on a wrecked vertibird (the shots there missed; three explosions did nothing).
+  Ours does the same since #8289: hits and blasts (`Game::damage_object`) take nothing from
+  a destroyed object, the script function (`Game::script_damage_object`) counts in full; an
+  object that a script's SetDestroyed marked is taken the same way [hypothesis: not tried].
+  Also not tried: a melee hit on a wreck, and hits on a wrecked vertibird (the shots there
+  missed; three explosions did nothing).
 
   [design] Numerical policy (`crates/fnv-game/src/combat.rs`,
   `destruction_damage_threshold` / `destruction_threshold_reached`;

@@ -12,16 +12,21 @@ const PT_CACHE_CELLS: u32 = 1048576u;    // a power of two
 const PT_CACHE_WINDOW: u32 = 8u;         // places in a row a cell may lie at
 const PT_CACHE_EDGE: f32 = 10.0;         // a cell's in game units, as far as PT_CACHE_NEAR; then it doubles
 const PT_CACHE_NEAR: f32 = 512.0;        // with the distance
-const PT_CACHE_LEAST: u32 = 16u;         // samples before a cell is believed
+const PT_CACHE_LEAST: u32 = 16u;         // samples and
+const PT_CACHE_GROWN: u32 = 16u;         // frames with some before a cell is believed; a path goes on past
+                                         // a younger one, and takes its word only where it would end anyway
 // A frame's samples (cache_gather.wgsl): words a cell, the sums' unit, the brightest one counted.
 const PT_CACHE_WORDS: u32 = 5u;
 const PT_CACHE_UNIT: f32 = 4096.0;
 const PT_CACHE_MOST: f32 = 64.0;
+const PT_CACHE_FULL: u32 = 16383u;       // samples a cell takes in a frame: more of the brightest would pass 32 bits
 
 struct PtCached {
     key: u32,                            // 0: free
-    rg: u32, b_idle: u32,                // the light as halves; frames without a sample in the high half
-    samples: u32,
+    rg: u32, b: u32,                     // the light as halves; the bits above: frames without a sample (8),
+                                         // frames with one since it was new or the light changed (8)
+    samples: u32,                        // the mean's
+    late: f32, spread: f32,              // the last few samples' mean brightness; one sample's variance
 }
 
 @group(3) @binding(4) var<storage, read> pt_cache: array<PtCached>;
@@ -54,16 +59,18 @@ fn pt_cache_find(k: vec2<u32>) -> u32 {
     return PT_NONE;
 }
 
-// The light arriving at a surface over pi; w 0: not known.
+// The light arriving at a surface over pi; w 1: known, 0.5: by a cell still young, 0: not at all.
 fn pt_cache_light(at: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     if (pt_frame.flags & (PT_FRAME_CACHE | PT_FRAME_FRESH)) != PT_FRAME_CACHE {
         return vec4(0.0);
     }
     let slot = pt_cache_find(pt_cache_key(at, normal));
-    if slot == PT_NONE || pt_cache[slot].samples < PT_CACHE_LEAST {
+    if slot == PT_NONE || pt_cache[slot].samples == 0u {
         return vec4(0.0);
     }
-    return vec4(unpack2x16float(pt_cache[slot].rg), unpack2x16float(pt_cache[slot].b_idle & 0xffffu).x, 1.0);
+    let c = pt_cache[slot];
+    let grown = c.samples >= PT_CACHE_LEAST && (c.b >> 24u) >= PT_CACHE_GROWN && (pt_frame.flags & PT_FRAME_HURRY) == 0u;
+    return vec4(unpack2x16float(c.rg), unpack2x16float(c.b & 0xffffu).x, select(0.5, 1.0, grown));
 }
 
 // The same from a place up to half a cell off along the surface: the cells' edges become noise.

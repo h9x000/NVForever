@@ -86,6 +86,8 @@ fn rows(tab: usize) -> Vec<Row> {
             row("", "low-sun-gain", "Low sun", lights::LOW_SUN_GAIN, to(8.0)),
             row("", "sky", "Sky by day", lights::SKY_GAIN, to(12.0)),
             row("", "night-sky", "Sky at night", lights::NIGHT_SKY_GAIN, to(8.0)),
+            Row { heading: None, name: format!("{PREFIX}{}", look::DOME), label: "Night sky you see", own: look::NIGHT_DOME, shown: to(1.0) },
+            row("", "stars", "Stars", lights::STARS, to(3.0 * lights::STARS)),
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
         ],
@@ -93,6 +95,8 @@ fn rows(tab: usize) -> Vec<Row> {
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
             row("", "softness", "Shadow softness", 1.0, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
+            row("", "room-floor", "Least fill light", 1.0, to(4.0)),
+            row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
             row("People", "skin", "Light through skin", 1.0, to(2.0)),
@@ -375,6 +379,9 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
         s.rows(|r| {
             r.enabled(on, Some("Path tracing is off."), |r| {
                 for row in rows(window.tab) {
+                    if let Some(heading) = row.heading {
+                        r.heading(heading);
+                    }
                     if let Some(value) = line(r, &row) {
                         asks.push(Ask::Give(row.name, value));
                     }

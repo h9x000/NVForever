@@ -763,14 +763,16 @@ pub struct CloudShadowOutput {
 #[derive(Resource, Default, Debug)]
 pub struct CloudShadowPublished(pub Option<CloudShadowOutput>);
 
-/// Copy the published output into the sun-visibility resource when it changed (the
 /// Publishes the cloud shadow output to [`SunVisibility`](crate::sun_visibility::SunVisibility)
-/// whenever it changes.
+/// whenever it changes, but not while path tracing acts: when that stops, what stands then.
 pub fn publish_cloud_shadows(
     published: Res<CloudShadowPublished>,
     mut sink: ResMut<crate::sun_visibility::SunVisibility>,
+    mut was_traced: Local<bool>,
 ) {
-    if published.is_changed() && !crate::path_tracing::on() {
+    let traced = crate::path_tracing::on();
+    let stopped = std::mem::replace(&mut *was_traced, traced) && !traced;
+    if stopped || (published.is_changed() && !traced) {
         sink.cloud = published.0.as_ref().map(|c| {
             crate::sun_visibility::CloudVisibility {
                 image: c.image.clone(),
@@ -3308,6 +3310,28 @@ mod tests {
         let mut other = base.clone();
         other.layers[0].texture = "b.dds".into();
         assert!(base.differs(&other));
+    }
+
+    /// Nothing is handed over while path tracing acts; when it stops, what was published meanwhile is, though
+    /// it does not change any more.
+    #[test]
+    fn what_was_published_under_path_tracing_is_handed_over_when_it_stops() {
+        use crate::sun_visibility::SunVisibility;
+        let mut world = World::new();
+        world.init_resource::<CloudShadowPublished>();
+        world.init_resource::<SunVisibility>();
+        let publish = world.register_system(publish_cloud_shadows);
+        let handed = |world: &mut World| {
+            world.run_system(publish).unwrap();
+            world.clear_trackers();
+            world.resource::<SunVisibility>().cloud.is_some()
+        };
+        crate::path_tracing::test_as(false, || {
+            world.resource_mut::<CloudShadowPublished>().0 =
+                Some(CloudShadowOutput { image: default(), uv_scale: Vec2::splat(1.0 / REPEAT_UNITS), uv_offset: Vec2::ZERO, plane_height: PLANE_ABOVE_GROUND, strength: STRENGTH });
+            assert!(!handed(&mut world) && !handed(&mut world));
+        });
+        assert!(crate::path_tracing::test_as(true, || handed(&mut world)));
     }
 
     /// The real producer path through a door (finding 1 of the C0/C1 review): outdoors

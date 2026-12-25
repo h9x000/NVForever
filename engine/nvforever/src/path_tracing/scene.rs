@@ -34,7 +34,7 @@ use super::materials::MaterialTable;
 use nvf_assets::nif_material::TracedCutouts;
 
 /// Render world: contract.wgsl's groups 1 and 2, complete, with this frame's top level structure.
-/// Absent until the scene can be traced; the tracer then leaves the picture as it is.
+/// Absent until the scene can be traced; the composite draws a flat light meanwhile (`FRAME_UNTRACED`).
 #[derive(Resource, Clone)]
 pub(crate) struct SceneBindings {
     pub(crate) scene_layout: wgpu::BindGroupLayout,

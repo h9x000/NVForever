@@ -71,7 +71,6 @@ pub(crate) struct MaterialTable {
     row_buffer: Option<Buffer>,
     extra_buffer: Option<Buffer>,
     samplers: Vec<Sampler>,
-    buffers_made: u64,
     /// CPU time of the last frame's systems here, for the aid's line.
     pub(crate) spent: std::time::Duration,
 }
@@ -96,7 +95,6 @@ impl Default for MaterialTable {
             row_buffer: None,
             extra_buffer: None,
             samplers: Vec::new(),
-            buffers_made: 0,
             spent: std::time::Duration::ZERO,
         }
     }
@@ -129,16 +127,6 @@ impl MaterialTable {
     /// `pt_samplers`, as nvf_pathtrace::SAMPLERS orders them.
     pub(crate) fn samplers(&self) -> &[Sampler] {
         &self.samplers
-    }
-
-    /// Goes up when [`Self::buffer`] or [`Self::extra`] is another buffer: group 1 is made again.
-    pub(crate) fn buffers_generation(&self) -> u64 {
-        self.buffers_made
-    }
-
-    /// Goes up when a view in [`Self::textures`] changes: group 2 is made again.
-    pub(crate) fn textures_generation(&self) -> u64 {
-        self.slots.generation()
     }
 
     /// Rows in use (without row 0), textures shown and textures still waited for.
@@ -278,12 +266,10 @@ impl MaterialTable {
         };
         if let Some(size) = grown(self.row_buffer.as_ref(), self.rows.len() * MATERIAL_WORDS * 4, FIRST_ROWS * MATERIAL_WORDS * 4) {
             self.row_buffer = Some(make("pt_materials", size));
-            self.buffers_made += 1;
             self.dirty = (0..self.rows.len() as u32).collect();
         }
         if let Some(size) = grown(self.extra_buffer.as_ref(), self.extra.len() * 4, FIRST_EXTRA * 4) {
             self.extra_buffer = Some(make("pt_extra", size));
-            self.buffers_made += 1;
             self.dirty_extra = std::iter::once(0..self.extra.len()).collect();
         }
         if let Some(buffer) = &self.row_buffer {

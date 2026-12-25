@@ -136,6 +136,8 @@ fn pt_glass_along(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32) -> ve
 
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit {
     var query: ray_query;
+    // A ray for water alone meets no glass: its solid parts would stop it.
+    let meets = mask | select(PT_MASK_GLASS, 0u, mask == PT_MASK_WATER);
     var from_t = tmin;
     // Glass may lie past what the ray stops at, so its place is kept. More than two are looked for anew.
     var glass = 0u;
@@ -143,7 +145,7 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     var glass_0 = vec3<f32>(1.0);
     var glass_1 = vec3<f32>(1.0);
     for (var step = 0u; step < PT_BACK_FACES; step++) {
-        rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, mask | PT_MASK_GLASS, from_t, tmax, origin, dir));
+        rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, meets, from_t, tmax, origin, dir));
         while rayQueryProceed(&query) {
             let seen = rayQueryGetCandidateIntersection(&query);
             if seen.kind != RAY_QUERY_INTERSECTION_TRIANGLE {

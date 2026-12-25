@@ -120,6 +120,16 @@ impl EmittanceState {
         self.driven.iter().map(|d| d.copy.id())
     }
 
+    /// Whether `material` is one of the copies.
+    pub(crate) fn drives(&self, material: AssetId<NifMaterial>) -> bool {
+        self.driven.iter().any(|d| d.copy.id() == material)
+    }
+
+    /// Colour the copies anew at the next update.
+    pub(crate) fn again(&mut self) {
+        self.hour = None;
+    }
+
     fn source(&mut self, world: &WorldData, xemi: u32) -> bool {
         if !self.sources.contains_key(&xemi) { self.light_revision = None; }
         self.sources
@@ -167,7 +177,7 @@ impl EmittanceState {
             return Some(h.clone());
         }
         let m = materials.get(shared)?.clone();
-        let (base_color, emissive, unlit) = (m.base.base_color.to_linear(), m.base.emissive, m.base.unlit);
+        let (base_color, emissive, unlit) = (m.extension.painted.map_or(m.base.base_color.to_linear(), |p| p.full), m.base.emissive, m.base.unlit);
         let copy = materials.add(m);
         self.copies.insert((shared.id(), xemi), copy.clone());
         self.driven.push(Driven { copy: copy.clone(), source: xemi, base_color, emissive, unlit });
@@ -369,7 +379,7 @@ pub(crate) fn update_emittance(
         // changed, and its bindless slab is sent to the GPU again whatever was written.
         let Some(m) = materials.get(&d.copy) else { continue };
         if d.unlit {
-            let c = Color::LinearRgba(scale(d.base_color, e));
+            let c = m.extension.painted.map_or(Color::LinearRgba(scale(d.base_color, e)), |p| p.color(e));
             if m.base.base_color != c {
                 if let Some(mut m) = materials.get_mut(&d.copy) {
                     m.base.base_color = c;

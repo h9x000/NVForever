@@ -611,16 +611,26 @@ impl Scene {
         }
     }
 
-    /// A structure for `source` in place of `old`: the same one where it still fits.
-    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: Moves, often: bool, old: Option<Made>) -> Option<Made> {
-        if source.indices / 3 > self.most_primitives {
-            return None;
-        }
+    /// The numbers of `source`'s vertex slab, as the rows count them, and of its index slab.
+    fn slabs(&mut self, given: &Given<'_>, source: &Source, moves: Moves) -> Option<(u32, u32)> {
         let vertex_slab = match moves {
             Moves::Whole => DEFORMED,
             _ => given.allocator.buffer_for_slab(source.vertex_slab).and_then(|b| self.vertex_slabs.number(source.vertex_slab, b, MOST_SLABS as usize - 1))? + 1,
         };
         let index_slab = given.allocator.buffer_for_slab(source.index_slab).and_then(|b| self.index_slabs.number(source.index_slab, b, MOST_SLABS as usize))?;
+        Some((vertex_slab, index_slab))
+    }
+
+    /// A structure for `source` in place of `old`: the same one where it still fits. None where there is no
+    /// room for it; `old` is given back then too.
+    fn make(&mut self, given: &Given<'_>, source: Source, opaque: bool, moves: Moves, often: bool, old: Option<Made>) -> Option<Made> {
+        let slabs = if source.indices / 3 > self.most_primitives { None } else { self.slabs(given, &source, moves) };
+        let Some((vertex_slab, index_slab)) = slabs else {
+            if let Some(old) = old {
+                self.drop_made(old);
+            }
+            return None;
+        };
         let flags = if opaque { AccelerationStructureGeometryFlags::OPAQUE } else { AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION };
         let size = BlasTriangleGeometrySizeDescriptor {
             vertex_format: wgpu::VertexFormat::Float32x3,
@@ -691,6 +701,12 @@ impl Scene {
                 Err(why) => {
                     debug!("path tracing: mesh {:?} is left out: {why}", key.mesh);
                     b.barred = Some(why);
+                    // What it was before is in the scene no longer.
+                    if let Some(old) = b.made.take() {
+                        self.dirty.extend(&b.users);
+                        self.due.remove(&key);
+                        self.drop_made(old);
+                    }
                 }
             }
         }
@@ -727,6 +743,7 @@ impl Scene {
                 let old = s.made.take();
                 s.made = self.make(given, source, s.opaque, Moves::Place, true, old);
                 s.why = "no room for its skinned vertices";
+                self.dirty.push(skin.slot);
             }
             if let Some(range) = s.made.as_ref().and_then(|m| m.moved.clone()) {
                 s.origin = given.origin;
@@ -949,13 +966,13 @@ impl Scene {
             let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
             // The body's copy of what the arms hold is the one that shines.
             let arms = shape.is_some_and(|s| s.mask == MASK_ARMS);
-            let emitter = made.filter(|m| shape.is_some() && !arms && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            let emitter = made.filter(|m| shape.is_some_and(|s| s.shine == 0) && !arms && glows(flags) && m.moved.is_none() && m.standing().is_some());
             self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             // Glass whose row is not there yet would stop the light like a wall.
             let known = shape.filter(|s| s.mask != MASK_GLASS || flags & FLAG_GLASS != 0);
             let instance = made.and_then(|m| Some((m.geometry, m.standing()?))).zip(known).map(|((geometry, blas), shape)| {
                 let material = held.material.and_then(|id| self.materials.get(&id)).map_or((0, 0), |h| (h.row, h.flags));
-                self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1 | if shape.pane { FLAG_PANE } else { 0 }, tag: shape.entity.index_u32() }.words());
+                self.instances.set(slot, &Instance { geometry, material: material.0, flags: material.1 | if shape.pane { FLAG_PANE } else { 0 }, shine: shape.shine }.words());
                 wgpu::TlasInstance::new(blas, rows_of(&place), slot, shape.mask)
             });
             if let Some(at) = self.tlas.get_mut_single(slot as usize) {

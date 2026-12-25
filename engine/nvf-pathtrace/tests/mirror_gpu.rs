@@ -35,7 +35,7 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
 }
 
-fn run(gpu: &Gpu, plan: &Plan, bounces: u32, asks: &[([f32; 3], [f32; 3])]) -> Vec<[f32; 8]> {
+fn run(gpu: &Gpu, plan: &Plan, candidates: u32, asks: &[([f32; 3], [f32; 3])]) -> Vec<[f32; 8]> {
     let Gpu { device, queue, .. } = gpu;
     let layouts = SceneLayouts::new(device);
     let mut scene = Scene::new(device, queue, &layouts, plan);
@@ -44,7 +44,7 @@ fn run(gpu: &Gpu, plan: &Plan, bounces: u32, asks: &[([f32; 3], [f32; 3])]) -> V
     queue.submit([encoder.finish()]);
     let words: Vec<u32> = asks.iter().flat_map(|(p, d)| [p[0], p[1], p[2], 0.0, d[0], d[1], d[2], 0.0]).map(f32::to_bits).collect();
     let make = |usage, words: &[u32]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes(words), usage });
-    let (given, frame) = (make(wgpu::BufferUsages::STORAGE, &words), make(wgpu::BufferUsages::UNIFORM, &Frame { bounces, ..Default::default() }.words()));
+    let (given, frame) = (make(wgpu::BufferUsages::STORAGE, &words), make(wgpu::BufferUsages::UNIFORM, &Frame { candidates, ..Default::default() }.words()));
     let size = 32 * asks.len() as u64;
     let out = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -94,7 +94,7 @@ fn water_and_glass_take_the_scenes_light_with_its_shadows() {
     // Up past the board's edge nothing is met; the board's own lower side, unlit but for what bounces.
     assert_eq!(found[0][7], -1.0);
     assert!((found[1][7] - 49.0).abs() < 0.1 && found[1][4] < 0.1 * straight, "{:?}", found[1]);
-    assert_eq!(run(&gpu, &plan, 0, &[([0.0; 3], up)])[0][3], 0.0, "a frame of zeros says there is no scene");
+    assert_eq!(run(&gpu, &plan, 0, &[([0.0; 3], up)])[0][3], 0.0, "a frame of zeros says there is no scene, one without bounces does not");
 
     // Under a white sky and a sun: a level mirror shows the sky; the board shades it from the sun.
     let info = Info { flags: INFO_SKY, sky_scale: 1.0, sun_to: [0.0, 1.0, 0.0], sun_cos: 0.9999, sun_light: [PI; 3], ..Info::default() };

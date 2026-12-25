@@ -96,7 +96,10 @@ Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the su
   and McCarran terminal, 2026-12-24]. Once filled, the picture is
   within 1 % of the brightness the same sampling has with ten bounces, still and in motion (`pt-check denoised`), and
   0.7 to 3.7 % darker than plain paths of ten bounces (`pt-check cached`) [observed].
-  The reference does without it.
+  The reference does without it. A path goes on past a cell younger than 16 frames, which weighs its newer samples
+  more. A cell whose last samples leave its mean moves to where they are, by itself; where a lamp near the eye, the
+  sun, the sky or the glow changes for 8 frames (`steps.rs`), or `steps::tell()` was called, all cells start over and
+  their old light serves only where a path ends anyway [design].
 
 ## The air
 
@@ -145,11 +148,24 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
-- **Sky and sun**: the sky lights 6 times as much as its cube, 1.2 at night; the night's light is mostly
-  grey, the day's sky two thirds, so that no shadow is dyed blue. Below 28 degrees the sun goes to a warm 3200 K.
+- **Sky and sun**: the sky lights 2.8 times as much as its cube, 1.5 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
+  that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
+  pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
+  dyed blue. At night the dome, the clouds and the far haze are shown at 0.08 of their light (`look.rs`
+  `NIGHT_DOME`) and the stars at ten times theirs (`lights.rs` `STARS`): nearly black, as over a desert far
+  from any town. What the sky sheds on the ground does not follow, so the land stays readable. Below 28 degrees the sun goes to a warm 3200 K.
 - **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
   or violet; two fifths of the ambient and a third of the fog stay. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
+- **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
+  4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
+  picture's middle stay below 8 of 255; it was 97 % [observed].
+- **Painted shade** (`nvf-assets/src/painted_shade.rs`, `shade.rs`): the soft black cards under furniture and
+  the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
+  since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the
+  Prospector Saloon's lamp plates [observed].
+- **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
+  is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
@@ -202,7 +218,7 @@ picture until the next start.
 | `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
 | `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
 | `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
-| `water-reflections`, `water-effects` | kept | | water is drawn after the composite and reflects its picture |
+| `water-reflections`, `water-effects` | kept | | water is drawn after the composite, with rays of its own (Water and glass) |
 | `distant-lod`, `full-detail`, `distant-objects`, `distant-lights`, `grass`, the distances, `smooth-terrain`, `decal-limit`, `occlusion-culling` | kept | | what is drawn |
 | `texture-size`, `texture-streaming`, `anisotropic`, `authored-materials`, `terrain-*`, `mesh-terrain-blend` | kept | | the surfaces |
 | `sharpen`, the upscaler's rows, `frame-generation`, `latency-reduction`, `hdr-output` | kept | | after the light |
@@ -249,6 +265,25 @@ path tracing at its start; no row of the settings page. A game control bound to 
 Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
 read once, as a material or a model is made (`albedo`, `relief`), have no row.
 
+## Materials and weather from others
+
+What is lit is what `nif_material.wesl` has worked out by the time it writes the surfaces (`NVF_PT`), so a change
+made to the material before that point reaches the traced light without knowing of it [design]:
+
+- **Texture sets with PBR values of their own** keep them; the rules by kind (`surface_class.rs`) are for the
+  game's own textures. How they are to combine with Legacy PBR support
+  (#8784, not in main) is open: a shape with a kind takes the kind's roughness over the one that support gives it
+  when it is spawned, and its highlight block is one of those left out under `NVF_PT`.
+- **Weather mods** act through the sun, sky, clouds and fog of the weather in force, which the tracer reads each
+  frame. `SKY_GAIN` and `DAY_GREY` (`lights.rs`) tone the sky's colour, so an author's colours come out more neutral.
+- **Surface weather of Code Mods** (docs/codemods/surface-weather.md) wets the material before the surfaces are
+  written: what the eye sees is wet, what a ray meets is dry.
+- **Advanced weather** (#8786, a draft) wets props, actors and the gear in hand the same way. Its film on the
+  ground is drawn by a pass of its own after the light, which has not been read or tried with the traced light
+  [hypothesis: it needs the film's roughness and normal in the surfaces to mirror the traced scene].
+
+None of these has been run together with path tracing yet, but for the weathers of the game itself.
+
 ## Limits
 
 - Raster lamps and the sun still light the rest of what is blended (hair without a dither, lit shapes that add
@@ -262,13 +297,20 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
   other water in water [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
-- Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
-  `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
+- Panes of glass dim and tint the light that passes them; other blends without a cut cast no shadow (what no
+  ray meets is counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
+- A bulb with a placed lamp is seen in near mirrors (roughness under 0.14, fading out to 0.24) with that lamp's
+  highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
+- The denoiser's history and the light cache's memory are counted in frames, so light that goes out unannounced
+  fades more slowly, in seconds, at a low frame rate.
 - Flames and what else shines by itself are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
-- The light cache starts empty after loading: in a closed box the picture is 6 % too dark after 64 frames and
-  right after 600 [observed: pt-check]. It lags a light that changes in the same way [design].
+- The light cache follows a change it is told of within 2 % in 30 frames. One it must find out by itself takes
+  longer, the more so the fewer pixels feed it: where every fifth lamp of a closed box goes out untold, its bounced
+  light makes the picture 50 % too bright after 30 frames at 1920 x 1080, 134 % at 640 x 360, and 4 % and 32 % after
+  200 [observed: pt-check young, the first at that size]. Flickering lamps and blinking signs are left to
+  that.
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.
@@ -287,12 +329,16 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
   `traced-instance`, `light-cache`: magenta where no cell is known).
+- `NVF_PLAY_DEBUG_PATH_TRACING_SCENE=`: rays through the world straight to the picture, to check the scene
+  (`scene/view.rs`); `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`: what the scene holds and costs, in the log.
+- `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
+  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
   the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
@@ -304,6 +350,9 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
+
+The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray
+Reconstruction and the window.
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.

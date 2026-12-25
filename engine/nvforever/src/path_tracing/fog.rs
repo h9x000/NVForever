@@ -13,7 +13,12 @@
 //!
 //! **Windows.** No sun stands outside an interior; the game paints its shafts as additive cards whose
 //! colour follows the daylight. Their fit (nvf_assets::room_rays) says where the light comes in and which
-//! way: the air is lit by that ([`Window`]), and the cards are drawn at [`PAINTED`] of their brightness.
+//! way: the air is lit by that ([`Window`]). Of the beams in the interiors 2,177 follow the daylight, each at
+//! a window or an opening; the 1,381 that follow a lamp's colour are left to that lamp's own light in the air
+//! (path_tracing/lamp_source.rs says which lamps are real), and 295 follow nothing [observed: FalloutNV.esm].
+//!
+//! No painted light is drawn, beam, glow or halo ([`PAINTED`], `nvf_assets::room_rays::PaintedLight`), for as
+//! long as path tracing acts.
 
 use bevy::core_pipeline::{core_3d::NvfSurfaceBuffer, prepass::ViewPrepassTextures, Core3d};
 use bevy::ecs::system::SystemParam;
@@ -25,7 +30,8 @@ use bevy::render::{
     Extract, ExtractSchedule, RenderApp,
 };
 use fnv_world::lighting::CellLighting;
-use nvf_assets::room_rays::{ray_shapes, RayBeam};
+use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
+use nvf_assets::NifMaterial;
 use nvf_pathtrace::fog::{Air, Fog, Medium, Shaft, MOST_SHAFTS};
 use std::collections::HashMap;
 
@@ -35,8 +41,8 @@ use super::settings::tuned;
 use super::trace::Kernels;
 use super::PtPass;
 
-/// The share of their brightness the painted beams keep.
-pub(super) const PAINTED: f32 = 0.25;
+/// The share of their brightness the painted beams, glows and halos keep.
+pub(super) const PAINTED: f32 = 0.0;
 
 /// What a unit of the way takes from a ray in a clean room, and in the dustiest.
 const CLEAN_ROOM: f32 = 2.9e-5;
@@ -48,12 +54,12 @@ const ROOM_SHARE: f32 = 0.2;
 const ROOM_WAY: f32 = 700.0;
 
 /// Outdoors, at the ground: at noon (the street clear, the far hills soft), with the sun low (what
-/// stands 100 m off half hidden), at night; on the Strip at night; and how many times more under rain
+/// stands 100 m off a third hidden), at night; on the Strip at night; and how many times more under rain
 /// or an overcast sky.
-pub(super) const DAY: f32 = 8.0e-6;
-pub(super) const LOW_SUN: f32 = 7.0e-5;
-pub(super) const NIGHT: f32 = 8.0e-6;
-pub(super) const STRIP: f32 = 1.0e-5;
+pub(super) const DAY: f32 = 6.0e-6;
+pub(super) const LOW_SUN: f32 = 5.2e-5;
+pub(super) const NIGHT: f32 = 6.0e-6;
+pub(super) const STRIP: f32 = 7.5e-6;
 const RAIN: f32 = 3.0;
 const CLOUDY: f32 = 1.5;
 /// How far up it thins by e, and how high above it the eye is taken to be.
@@ -79,7 +85,7 @@ pub(super) const SKY_LIGHT: f32 = 0.6;
 /// Desert dust, at the ground: by day under the game's usual wind, the share of it at night, how many
 /// times more in a weather whose own fog stands near (a dust storm, haze), and in a room, as a share of
 /// what the room has: enough to show in a shaft.
-const DUST: f32 = 1.4e-5;
+const DUST: f32 = 1.05e-5;
 const DUST_NIGHT: f32 = 0.35;
 pub(super) const DUST_STORM: f32 = 6.0;
 const DUST_INDOORS: f32 = 0.35;
@@ -89,8 +95,9 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 /// Pale tan: the share of the light met that it scatters on.
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
-/// The irradiance of a window's daylight in its opening, for a daylight colour of 1.
-pub(super) const WINDOW: f32 = 3.0;
+/// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon and
+/// Doc Mitchell's house at noon with the air at three quarters: plain against the dark, no white sheet [design].
+pub(super) const WINDOW: f32 = 50.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
@@ -98,20 +105,28 @@ pub(crate) struct Window {
     xemi: u32,
     path: String,
     block: u32,
-    placed: Affine3A,
 }
 
 impl Window {
-    pub(crate) fn new(xemi: u32, path: &str, block: u32, placed: Affine3A) -> Window {
-        Window { xemi, path: path.to_owned(), block, placed }
+    pub(crate) fn new(xemi: u32, path: &str, block: u32) -> Window {
+        Window { xemi, path: path.to_owned(), block }
     }
 }
 
-/// The shafts of a [`Window`], world space, lit by a daylight of 1.
+/// The shafts of a [`Window`], in the shape's own space.
 #[derive(Component, Debug)]
 struct Shafts {
     xemi: u32,
-    shafts: Vec<Shaft>,
+    beams: Vec<RayBeam>,
+}
+
+impl Shafts {
+    /// Where they stand, lit by a daylight of 1. Asked each frame: a cell's shapes are placed in their cell,
+    /// and it in the world.
+    fn stand(&self, at: &GlobalTransform) -> impl Iterator<Item = Shaft> + use<'_> {
+        let at = at.affine();
+        self.beams.iter().filter_map(move |b| placed(b, &at))
+    }
 }
 
 /// A fitted beam as it stands in the world; none where its placement flattens it.
@@ -143,13 +158,12 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
         let shapes = models.entry(window.path.clone()).or_insert_with(|| ray_shapes(&data, &window.path));
         let Some(shape) = shapes.iter().find(|s| s.block == window.block) else { continue };
         let Ok(beam) = shape.beam else { continue };
-        if !beam.is_long() {
+        if !beam.is_shaft() {
             continue;
         }
         let beams = if shape.shafts.is_empty() { std::slice::from_ref(&beam) } else { &shape.shafts };
-        let shafts: Vec<Shaft> = beams.iter().filter_map(|b| placed(b, &window.placed)).collect();
-        debug!("path tracing: {} block {}: {} shafts of daylight", window.path, window.block, shafts.len());
-        commands.entity(entity).insert(Shafts { xemi: window.xemi, shafts });
+        debug!("path tracing: {} block {}: {} shafts of daylight", window.path, window.block, beams.len());
+        commands.entity(entity).insert(Shafts { xemi: window.xemi, beams: beams.to_vec() });
     }
 }
 
@@ -205,7 +219,7 @@ struct Place<'w, 's> {
     sky: Option<Res<'w, crate::sky::SkyState>>,
     world: Option<Res<'w, crate::world::WorldData>>,
     emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
-    windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility)>,
+    windows: Query<'w, 's, (&'static Shafts, &'static InheritedVisibility, &'static GlobalTransform)>,
     fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, crate::fly::WorldCamera>,
     time: Res<'w, Time>,
 }
@@ -245,11 +259,11 @@ impl Place<'_, '_> {
         let mut shafts: Vec<Shaft> = Vec::new();
         if let (true, Some(emittance)) = (sky.interior.is_some(), self.emittance.as_deref()) {
             let gain = tuned("air-window", WINDOW);
-            for (window, _) in self.windows.iter().filter(|(_, shown)| shown.get()) {
+            for (window, _, at) in self.windows.iter().filter(|(_, shown, _)| shown.get()) {
                 let Some(day) = emittance.daylight(sky, window.xemi) else { continue };
                 let light = [day.red, day.green, day.blue].map(|v| v * gain);
                 if light.iter().any(|v| *v > 1e-3) {
-                    shafts.extend(window.shafts.iter().map(|s| Shaft { light, ..*s }));
+                    shafts.extend(window.stand(at).map(|s| Shaft { light, ..s }));
                 }
             }
             if shafts.len() > MOST_SHAFTS {
@@ -328,15 +342,59 @@ fn record(
     *of = Some((frame.number, seen.place));
 }
 
-/// The painted beams, dimmed for as long as path tracing may act (models are read once).
-pub(super) fn dim_painted(on: bool) {
-    let share = if on && tuned("air", 1.0) > 0.0 { tuned("air-cards", PAINTED) } else { 1.0 };
-    nvf_assets::room_rays::set_painted_beams(share);
+/// The share of the sun's painted glare that stays on the sky and the clouds.
+pub(crate) fn sun_glare() -> f32 {
+    if tuned("air", 1.0) > 0.0 { tuned("sun-glare", 0.0) } else { 1.0 }
+}
+
+/// The share each kind of painted light is drawn with now.
+fn painted_shares() -> [f32; PaintedLight::ALL.len()] {
+    let acts = super::on() && tuned("air", 1.0) > 0.0;
+    PaintedLight::ALL.map(|kind| match kind {
+        _ if !acts => 1.0,
+        PaintedLight::Beam => tuned("air-cards", PAINTED).min(1.0),
+        PaintedLight::Glow | PaintedLight::Halo => tuned("air-halos", PAINTED).min(1.0),
+    })
+}
+
+fn set_painted_shares(shares: [f32; PaintedLight::ALL.len()]) {
+    for (kind, share) in PaintedLight::ALL.into_iter().zip(shares) {
+        set_painted_share(kind, share);
+    }
+}
+
+/// Keep the painted light at its share: all of it when one changes, else what has just been made (a
+/// model read while it changed). The copies an outside source colours are emittance.rs's to write.
+fn paint(mut materials: ResMut<Assets<NifMaterial>>, mut added: MessageReader<AssetEvent<NifMaterial>>, emittance: Option<ResMut<crate::emittance::EmittanceState>>) {
+    let shares = painted_shares();
+    let new: Vec<AssetId<NifMaterial>> = added.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    let changed = PaintedLight::ALL.map(painted_share) != shares.map(Some);
+    if !changed && new.is_empty() {
+        return;
+    }
+    set_painted_shares(shares);
+    let looked: Vec<AssetId<NifMaterial>> = if changed { materials.ids().collect() } else { new };
+    let other: Vec<_> = looked
+        .into_iter()
+        .filter_map(|id| Some((id, materials.get(id)?)))
+        .filter_map(|(id, m)| Some((id, m.extension.painted?.color(LinearRgba::WHITE), m.base.base_color)))
+        .filter(|(id, want, now)| want != now && !emittance.as_ref().is_some_and(|e| e.drives(*id)))
+        .collect();
+    for (id, want, _) in other {
+        if let Some(mut m) = materials.get_mut(id) {
+            m.base.base_color = want;
+        }
+    }
+    if changed {
+        if let Some(mut emittance) = emittance {
+            emittance.again();
+        }
+    }
 }
 
 pub(super) fn build(app: &mut App) {
-    dim_painted(true);
-    app.add_systems(Update, fit.run_if(super::kept));
+    set_painted_shares(painted_shares());
+    app.add_systems(Update, (fit.run_if(super::kept), paint.run_if(super::asked).before(crate::emittance::update_emittance)));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<Seen>()
@@ -383,5 +441,10 @@ mod tests {
         assert!((Vec3::from(s.axis) - Vec3::X).length() < 1e-5 && (Vec3::from(s.a) - Vec3::new(0.0, 5.0, -2.0)).length() < 1e-4, "{s:?}");
         assert!((s.length - 200.0).abs() < 1e-3 && (s.half_b[1] - 48.0).abs() < 1e-3 && (s.lean[0] - 0.5).abs() < 1e-5, "{s:?}");
         assert!(placed(&beam, &Affine3A::from_scale(Vec3::ZERO)).is_none());
+        // In the world, not in its cell.
+        let cell = GlobalTransform::from(Transform::from_xyz(4096.0, 0.0, -8192.0));
+        let window = Shafts { xemi: 0, beams: vec![beam] };
+        let there = window.stand(&cell.mul_transform(Transform::from_matrix(Mat4::from(at)))).next().expect("a shaft");
+        assert!((Vec3::from(there.a) - Vec3::from(s.a)).distance(Vec3::new(4096.0, 0.0, -8192.0)) < 0.01);
     }
 }

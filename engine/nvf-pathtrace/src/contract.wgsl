@@ -55,7 +55,7 @@ const PT_INFO_SKY: u32 = 1u;         // a ray that misses sees the sky cube (ext
 
 // `flags`: its material's (PT_FLAG_*), here so that a ray's candidates need no material row. `tag`:
 // stays one entity's while it is in the scene.
-struct PtInstance { geometry: u32, material: u32, flags: u32, tag: u32 }
+struct PtInstance { geometry: u32, material: u32, flags: u32, shine: u32 }
 
 // Word offsets are into one vertex; PT_NONE where the mesh lacks the attribute. Position is at 0.
 struct PtGeometry {

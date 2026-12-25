@@ -1147,6 +1147,7 @@ pub(crate) fn dismember_check(target: FormId, part: Option<u8>, w: &WeaponStats,
         dir,
         scripted: None,
         roll: None,
+        dressing: false,
     })
 }
 
@@ -1341,6 +1342,16 @@ pub struct RemoteImpact {
     pub actor: Option<u32>,
     pub no_spray: bool,
     pub no_decal: bool,
+}
+
+impl RemoteImpact {
+    /// What another game's blast at `at` throws up from the ground near under it here: the
+    /// impact its data set `set` names for that ground, as this game's own blasts show.
+    pub fn blast_ground(phys: &mut PhysState, sfx: &Sfx, set: FormId, at: V3) -> Option<Self> {
+        let g = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH)?;
+        let impact = sfx.forms.impact_id(set, fnv_combat::fx::impact_material(g.material))?;
+        Some(Self { impact, point: g.point, normal: g.normal, actor: None, no_spray: false, no_decal: false })
+    }
 }
 
 /// The most impacts [`CombatStats::shared_impacts`] keeps between two takes [design: a
@@ -2918,6 +2929,7 @@ impl Plugin for CombatPlugin {
             .add_message::<WeaponBroken>()
             .add_message::<ActorFire>()
             .add_message::<ActorStrike>()
+            .init_resource::<crate::dismember::Dressing>()
             .init_resource::<crate::dismember::Dismemberment>()
             .add_message::<crate::dismember::Dismembered>()
             .add_systems(Startup, init_combat)
@@ -8300,9 +8312,9 @@ fn fly(
                     turret_death::blow_up(c, &parts, &mut sim, rt, actor);
                     continue;
                 }
-                CombatRequest::Dismember { actor, location, by, explode } => {
+                CombatRequest::Dismember { actor, location, by, explode, dressing } => {
                     match crate::dismember::scripted_check(c, &parts, &sim, actor, location, by, explode) {
-                        Some(check) => dm.checks.push(check),
+                        Some(check) => dm.checks.push(crate::dismember::Check { dressing, ..check }),
                         None => info!("dismember: KillActor on {actor}: no part at location {location} can go (or its body is not drawn)"),
                     }
                     continue;

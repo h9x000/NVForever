@@ -72,8 +72,10 @@ pub enum CombatRequest {
     Fire { from: FormId, weapon: FormId, muzzle: Option<[f32; 3]>, aim: Option<[f32; 3]> },
     /// Dismember the part at `location` (GetHitLocation's numbering) of a dead actor:
     /// KillActor's limb argument. The engine knows the actor's body parts
-    /// (docs/spec-notes/dismemberment.md §5).
-    Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
+    /// (docs/spec-notes/dismemberment.md §5). `dressing`: asked by a reference's own OnLoad
+    /// block as its place loads (`Game::dressing_place`), to dress it: the part goes with no blast and nothing
+    /// thrown (§5, "Dressing a room", #9164).
+    Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool>, dressing: bool },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
     /// carrying the script caller as `source` for explosion-ref queries and
     /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`. `placed` is the
@@ -95,6 +97,17 @@ pub struct PendingScriptedKill {
     pub location: i32,
     pub by: Option<FormId>,
     pub cause: Option<i32>,
+}
+
+/// What damages a destructible object: it decides whether a destroyed one still takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectDamage {
+    /// A weapon's hit or an explosion.
+    Hit,
+    /// A script's `DamageObject`.
+    Script,
+    /// Its destruction stage's own damage per second.
+    Fire,
 }
 
 /// What damage did to a destructible reference (step C7).
@@ -1654,24 +1667,42 @@ impl Game<'_> {
     /// - damage adds up to the object's health; each stage applies once its health
     ///   percentage is reached;
     /// - a stage with Cap Damage stops one hit from going past it;
-    /// - Destroy marks the object destroyed (it takes no more damage but its own
-    ///   self-damage), Disable disables it;
+    /// - Destroy marks the object destroyed (a hit or a blast does nothing to it any more;
+    ///   its own self-damage and a script's DamageObject still count,
+    ///   [`Game::script_damage_object`]), Disable disables it;
     /// - the stage's self-damage per second keeps damaging it ([`Game::destruction_tick`]);
     /// - each stage reached runs OnDestructionStageChange [hypothesis: once per change]
     ///   and its explosion is returned for the engine to set off.
     ///
     /// `None` when the reference has no destruction data or nothing changed hands.
     pub fn damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
-        self.damage_object_inner(r, amount, false)
+        self.damage_object_inner(r, amount, ObjectDamage::Hit)
     }
 
-    fn damage_object_inner(&mut self, r: FormId, amount: f64, self_damage: bool) -> Option<DestructionChange> {
+    /// What a script's `DamageObject` does: as [`Game::damage_object`], but it counts in
+    /// full on a destroyed object too [observed: original game, 2026-12-24, #9850: four
+    /// calls on a wrecked `Car01` brought its last stage 9 s after the big blast instead of
+    /// 211 s, and the vertibird 0x000AC3AE did the same]. The wiki's "not already
+    /// destroyed" [documented: GECK wiki DamageObject] is not what the game does. An object
+    /// a script's SetDestroyed marked is taken the same way [hypothesis: not tried].
+    pub fn script_damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        self.damage_object_inner(r, amount, ObjectDamage::Script)
+    }
+
+    fn damage_object_inner(&mut self, r: FormId, amount: f64, by: ObjectDamage) -> Option<DestructionChange> {
         let def = self.ref_destruction(r).cloned()?;
         let e = self.extra.get(&r);
-        // [hypothesis, #4798] Once destroyed, a burning object advances only
-        // through its stage's timed self-damage.
-        if e.is_some_and(|e| e.destroyed) && (!self_damage || e.and_then(|e| e.burning).is_none()) {
-            return None;
+        // Once destroyed, weapon hits and explosions take nothing; its fire and a script's
+        // DamageObject still do [observed: original game, 2026-12-24, #9850].
+        if e.is_some_and(|e| e.destroyed) {
+            let counts = match by {
+                ObjectDamage::Hit => false,
+                ObjectDamage::Script => true,
+                ObjectDamage::Fire => e.is_some_and(|e| e.burning.is_some()),
+            };
+            if !counts {
+                return None;
+            }
         }
         let before = crate::functions::objects_destruction_stage(self, r);
         let health = def.health.max(0) as f64;
@@ -1778,7 +1809,7 @@ impl Game<'_> {
             .collect();
         let mut out = Vec::new();
         for (r, dps) in burning {
-            if let Some(c) = self.damage_object_inner(r, dps * dt, true) {
+            if let Some(c) = self.damage_object_inner(r, dps * dt, ObjectDamage::Fire) {
                 if c.after != c.before {
                     out.push((r, c));
                 }

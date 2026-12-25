@@ -1153,6 +1153,8 @@ pub(crate) fn dlss_pass(
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_dlss");
     let reset = prepared.reset || !prepared.history_valid.load(Ordering::Relaxed);
     common.corrected_depth(device, ctx.command_encoder(), prepared, &depth.texture.texture);
+    // As the frame's start chose (path_tracing/rr.rs `decide`), whatever became of the guides since.
+    let reconstructing = guides.is_some();
     let guides = guides.as_deref().filter(|g| g.filled());
     if let Some(guides) = guides {
         water.draw(device, ctx.command_encoder(), guides, &prepared.depth, &motion.texture.default_view);
@@ -1193,7 +1195,7 @@ pub(crate) fn dlss_pass(
             common.fallback(device, encoder, prepared, target);
         }
     }
-    record(outcome == Outcome::Evaluated, crate::path_tracing::reconstructing());
+    record(outcome == Outcome::Evaluated, reconstructing);
     common.expand_depth(device, encoder, prepared, &depth.texture.texture);
     span.end(ctx.command_encoder());
 }

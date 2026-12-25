@@ -11,8 +11,9 @@ mod gpu;
 mod rig;
 mod scene;
 
-use nvf_pathtrace::fog::Medium;
-use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::fog::{Medium, Shaft};
+use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::trace::FRAME_HURRY;
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
@@ -261,6 +262,43 @@ fn mixed(rig: &Rig, checks: &mut Checks) {
         checks.near(&format!("neon and a lamp, {what}"), mean.mean(|_, _| true), plain.mean(|_, _| true), 0.01);
         let error = mean.coarse().error(&plain.coarse());
         checks.say(error < 0.001, format!("neon and a lamp, {what}: relative squared error of blocks of 8 x 8 pixels {error:.5} against the plain integrator (0.001 allowed)"));
+    }
+}
+
+/// A lit bulb with its placed lamp in it over a metal floor: the floor shows the light once, not the lamp's
+/// highlight and the bulb's glow. The truth has the lamp alone. A near mirror shows the bulb itself, and the
+/// lamp's highlight is still over it, which is printed.
+fn bulb(rig: &Rig, checks: &mut Checks) {
+    const R: f32 = 6.0;
+    let at = [0.0, 80.0, -100.0];
+    // As bright as gives the light its lamp gives 100 units away.
+    let lamp_light = 1.0f32;
+    let u = 100.0f32 * 100.0 / (500.0 * 500.0);
+    let glow = lamp_light * (1.0 - u * u).powi(2) * 0.22 / (u + 0.09) * 100.0 * 100.0 / (PI * R * R);
+    let plan = |roughness: f32, glow: f32| Plan {
+        objects: vec![
+            object(Shape::default().quad([-200.0, 0.0, 200.0], [400.0, 0.0, 0.0], [0.0, 0.0, -400.0]), metal([0.9; 3], roughness)),
+            Object { mask: MASK_FIXTURE, ..object(Shape::default().ball(at, R, 24), Material { emissive: [glow; 3], flags: FLAG_HAS_LAMP, reflectance: 0.0, ..paint([0.0; 3], 1.0) }) },
+        ],
+        lamps: vec![lamp(at, [lamp_light; 3], 500.0, R)],
+        info: Info::default(),
+        sky: [[0.0; 3]; 6],
+    };
+    let camera = Camera { eye: [0.0, 80.0, 200.0], to: [0.0, 0.0, 50.0], fov: 0.8 };
+    let mut run = Run::new(rig, [320, 240]);
+    for roughness in [0.5, 0.35, 0.25, 0.1] {
+        let mut dark = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan(roughness, 0.0));
+        // No bounce: the plain integrator knows no lamp whose bulb it stands on.
+        let truth = run.brute(&mut dark, camera, 0, 1500).mean(|_, _| true);
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan(roughness, glow));
+        let found = mean_of(&mut run, &mut scene, camera, Way { bounces: 1, ..TRUTH }, 3000);
+        found.write(&format!("bulb-{roughness}.ppm"));
+        let found = found.mean(|_, _| true);
+        if roughness > 0.24 {
+            checks.near(&format!("a bulb and its lamp over metal of roughness {roughness}"), found, truth, 0.03);
+        } else {
+            println!("pt-check: a bulb and its lamp over metal of roughness {roughness}: {found:.4}, the lamp alone {truth:.4}");
+        }
     }
 }
 
@@ -563,6 +601,39 @@ fn air(rig: &Rig, checks: &mut Checks) {
     checks.near("air, neon", masked(&still, &plain).mean(|_, _| true), plain.mean(|_, _| true), 0.05);
 }
 
+/// Daylight from an opening in the left wall, straight across the view: by hand, and with a post in it.
+fn shafts(rig: &Rig, checks: &mut Checks) {
+    let camera = Camera { eye: [0.0, 150.0, 380.0], to: [0.0, 150.0, -100.0], fov: 1.2 };
+    let way = Way { bounces: 0, ..GAME };
+    let medium = Medium { phase: 0.0, wisps: 0.0, dust: 0.0, height: 0.0, ..AIR };
+    let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3] };
+    let mut run = Run::new(rig, [640, 360]);
+    run.medium = Some((medium, vec![shaft], false));
+    // The way through it, its soft border (a quarter of the half width) counted half.
+    let thick = 80.0 * (1.0 - 0.25 * 0.5);
+    let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * (-medium.extinction * 480.0).exp());
+    for (name, post) in [("open", false), ("a post in it", true)] {
+        let mut plan = Plan { lamps: vec![], ..dark_room(false) };
+        plan.objects.truncate(1);
+        if post {
+            plan.objects.push(object(Shape::default().cuboid([-200.0, 0.0, -160.0], [-190.0, 300.0, -40.0]), Material { reflectance: 0.0, ..paint([0.0; 3], 1.0) }));
+        }
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+        run.restart();
+        for i in 0..96 {
+            run.frame(&mut scene, camera, halton(i), way, Light::Raw);
+        }
+        let picture = run.picture(&run.main);
+        picture.write(&format!("shaft-{post}.ppm"));
+        let found = picture.mean(|x, y| (0.47..0.53).contains(&x) && (0.49..0.51).contains(&y));
+        if post {
+            checks.say(found < 0.02 * truth, format!("a shaft of daylight, {name}: {found:.5}, none allowed past it"));
+        } else {
+            checks.near(&format!("a shaft of daylight, {name}"), found, truth, 0.15);
+        }
+    }
+}
+
 const SKIN: V3 = [0.75, 0.55, 0.45];
 
 fn skin(base: V3) -> Material {
@@ -746,6 +817,70 @@ fn cached(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// How soon the light cache has the light: from empty, and after lamps go out and on again; and what its
+/// settled picture does over time.
+fn young(rig: &Rig, checks: &mut Checks) {
+    const AT: [u32; 9] = [5, 10, 20, 30, 45, 64, 100, 200, 400];
+    let mut run = Run::new(rig, [640, 360]);
+    let whole = Way { bounces: 10, ..GAME };
+    let way = Way { flags: CACHED.flags, ..GAME };
+    // Every how many lamps one goes out.
+    for (name, plan, camera, every) in [("box", cornell([0.0; 3]), BOX, 5), ("hall", hall(), HALL, 3)] {
+        let mut out = Plan { lamps: plan.lamps.clone(), objects: vec![], ..plan };
+        for lamp in out.lamps.iter_mut().step_by(every) {
+            lamp.light = [0.0; 3];
+        }
+        let out = Plan { objects: plan.objects, ..out };
+        let mut dark = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &out);
+        let lit = Plan { lamps: plan.lamps, ..out };
+        let mut lit = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &lit);
+        let [bright, dim] = [&mut lit, &mut dark].map(|scene| mean_of(&mut run, scene, camera, whole, 1500).mean(|_, _| true));
+        let mut follow = |run: &mut Run, scene: &mut Scene, what: &str, truth: f64, told: bool| {
+            let mut said = String::new();
+            let mut late = 0.0;
+            for i in 1..=AT[8] {
+                // The cache empties at the first frame anyway where nothing was before it.
+                let flags = way.flags | if told && i == 1 { FRAME_HURRY } else { 0 };
+                run.frame(scene, camera, [0.0; 2], Way { flags, ..way }, Light::Raw);
+                if AT.contains(&i) {
+                    let off = (run.picture(&run.main).mean(|_, _| true) / truth - 1.0) * 100.0;
+                    said += &format!(" {i}: {off:+.2} %");
+                    late = if i == 30 { off } else { late };
+                }
+            }
+            if told {
+                checks.say(late.abs() < 2.0, format!("{name}, {what}: brightness after 30 frames {late:+.2} % (2 % allowed);{said}"));
+            } else {
+                println!("pt-check: {name}, {what}: brightness after{said}");
+            }
+        };
+        run.restart();
+        follow(&mut run, &mut lit, "the light cache from empty", bright, true);
+        follow(&mut run, &mut dark, "lamps out", dim, true);
+        follow(&mut run, &mut lit, "lamps on again", bright, true);
+        // By the cells' own judgement, as a lamp's flicker comes: slower.
+        follow(&mut run, &mut dark, "lamps out, untold", dim, false);
+        follow(&mut run, &mut lit, "lamps on again, untold", bright, false);
+        // Slow change of a still, settled picture, in blocks of 8 x 8 pixels.
+        run.settle(&mut lit, camera, way);
+        let mut seen: Vec<Picture> = Vec::new();
+        for i in 0..240 {
+            run.frame(&mut lit, camera, [0.0; 2], way, Light::Denoised);
+            if i % 10 == 0 {
+                seen.push(run.picture(&run.main).coarse());
+            }
+        }
+        let count = seen.len() as f64;
+        let blocks = seen[0].texels.len();
+        let boil = (0..blocks).map(|b| {
+            let of: Vec<f64> = seen.iter().map(|p| rig::luminance(&p.texels[b])).collect();
+            let mean = of.iter().sum::<f64>() / count;
+            (of.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / count).sqrt() / mean.max(1e-3)
+        });
+        println!("pt-check: {name}, settled: blocks change by {:.3} % over 240 frames", boil.sum::<f64>() / blocks as f64 * 100.0);
+    }
+}
+
 fn times(rig: &Rig) {
     for way in [GAME, CACHED] {
         println!("pt-check: {} the light cache", if way.flags == 0 { "without" } else { "with" });
@@ -803,12 +938,18 @@ fn main() {
     if wants("agreement") {
         agreement(&rig, &mut checks);
     }
+    if wants("young") {
+        young(&rig, &mut checks);
+    }
     if wants("grid") {
         grid(&rig, &mut checks);
     }
     if wants("glowing") {
         glowing(&rig, &mut checks);
         mixed(&rig, &mut checks);
+    }
+    if wants("bulb") {
+        bulb(&rig, &mut checks);
     }
     if wants("cached") {
         cached(&rig, &mut checks);
@@ -818,6 +959,9 @@ fn main() {
     }
     if wants("air") {
         air(&rig, &mut checks);
+    }
+    if wants("shafts") {
+        shafts(&rig, &mut checks);
     }
     if wants("skin") {
         scattering(&rig, &mut checks);

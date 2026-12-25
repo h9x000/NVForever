@@ -130,8 +130,8 @@ fn pt_fog_shaft(s: PtShaft, p: vec3<f32>, view: vec3<f32>) -> PtAirLight {
     }
     let size = max(mix(s.halves.xy, s.halves.zw, t), vec2(1e-2));
     let place = across / size;
-    let edge = smoothstep(vec2(1.0), vec2(1.0 - PT_SHAFT_SOFT), abs(place));
-    let share = edge.x * edge.y * smoothstep(1.5, 0.8, t);
+    let edge = 1.0 - smoothstep(vec2(1.0 - PT_SHAFT_SOFT), vec2(1.0), abs(place));
+    let share = edge.x * edge.y * (1.0 - smoothstep(0.8, 1.5, t));
     if share <= 0.0 {
         return out;
     }

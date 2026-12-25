@@ -48,7 +48,7 @@ itself is given up on. An error that NGX only logs counts as a failed call.
 | `kBufferTypeAlbedo` | Rgba16Float | base colour x (1 - metallic), linear | 0.5 |
 | `kBufferTypeSpecularAlbedo` | Rgba16Float | the split sum's weight of F0, by the guide's own fit | 0 |
 | `kBufferTypeNormalRoughness` | Rgba16Float | world shading normal; roughness in alpha | 0, 0 |
-| `kBufferTypeSpecularHitDistance` | R32Float | the specular ray's length in units; none: 65504 | 65504 |
+| `kBufferTypeSpecularHitDistance` | R32Float | the specular ray's length in units; one that met nothing: 60000 | 65504 |
 
 All at the render size [documented: the guide, 3.4.1 to 3.4.9]. They come from the raster surfaces
 (`contract.wgsl`, "THE SURFACES"), so only the hit distance has noise.
@@ -58,6 +58,9 @@ All at the render size [documented: the guide, 3.4.1 to 3.4.9]. They come from t
 - **Normals** are world space, as the guide requires when Ray Reconstruction works out the
   reflections' motion itself (3.4.3), which it does here from the hit distance and the matrices
   (3.4.9): the engine has no specular motion vectors.
+- **The hit distance** of a pixel whose first ray was a diffuse one, and that has no highlight, is its
+  neighbours' of the same kind of surface (the harmonic mean of the nearest eight, else of the ring around
+  them) [design]: "far away" there would have the reflection move as the sky's does.
 - **Specular albedo** is checked against a numerical integral of GGX with Smith's masking, within
   0.015 (`guides/tests.rs`).
 - **Depth and motion** are the ones Super Resolution gets: the first person's depth unsqueezed, the
@@ -139,3 +142,34 @@ motion, which needs traced light.
 On that PC a driver setting made Streamline take NVIDIA's own copies of its plugins from
 `C:\ProgramData\NVIDIA\NGX\models` ("OTA override enabled via DRS key"), although NVForever leaves
 the updater off. That applies to every DLSS feature, and those copies are not the ones NVForever checks.
+
+The same setting reaches the model preset [observed: 2026-12-24]. NVForever sets none, and NGX logs
+"Using Default Overriden Preset Preset_D", then "Using DRS Overridden Preset Preset_F" and "Override
+Reported: ModelPreset, Value: 6 ... Applied: Yes". Asking for D or E in `slDLSSDSetOptions` changed
+neither those lines nor the measures below. So every picture and number from that PC is preset F's. A
+player without the override probably gets D [hypothesis], which has not been seen here.
+
+### Bushes in motion
+
+[observed: 2026-12-24, RTX 5090, preset F, Goodsprings at 15:00, output 1920x1080, walking sideways]
+Bushes go soft while the camera walks. The measure is the spread of the high-passed log luminance over
+the bushes, standing and then walking; the same setting repeated differs by about 3 points.
+
+| Mode and light | Standing | Walking | Lost |
+|---|---|---|---|
+| Quality | 0.205 | 0.114 | 44 % |
+| Quality, no shadows and no bounces (clean light) | 0.162 | 0.104 | 36 % |
+| Quality, the neutral guides | 0.182 | 0.087 | 52 % |
+| Quality, the neutral guides, clean light | 0.135 | 0.088 | 35 % |
+| Quality, four paths a pixel among leaves | 0.209 | 0.118 | 44 % |
+| Quality, eight paths a pixel everywhere | 0.215 | 0.127 | 41 % |
+| Native AA | 0.271 | 0.175 | 35 % |
+| Native AA, clean light | 0.212 | 0.139 | 34 % |
+
+- Most of the loss is there with clean light too, whichever guides are given. The rest, about 8 points in
+  Quality, comes with the traced light, and more paths a pixel win back no more than the scatter.
+- In motion Native AA keeps half as much detail again as Quality (0.175 against 0.114). It is the one
+  thing tried that helps, at the cost of tracing every output pixel.
+- The motion vectors, wind included, and the jitter's sign fit: carried over by them, the last frame
+  matches best at no offset. Other hit distances on the leaves changed nothing.
+- Not measured: the guides exactly at a leaf's edge, preset D or E, 4K output.

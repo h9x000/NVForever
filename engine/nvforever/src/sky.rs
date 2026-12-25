@@ -2933,6 +2933,8 @@ impl SkyState {
         // The weather's Sun Glare, blended across a weather fade.
         let glare = self.weather.glare_scale();
         let glare = self.look.prev.as_ref().map_or(glare, |p| p.glare_scale() + (glare - p.glare_scale()) * self.look.fade);
+        // Traced, the lit air and the camera's bloom make the glare; the disc stays [design].
+        let glare = if crate::path_tracing::on() { glare * crate::path_tracing::fog::sun_glare() } else { glare };
         let clearness = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() {
             self.physical_sky_clearness()
         } else {
@@ -4287,7 +4289,7 @@ pub fn update_night_sky(
         *vis = if star_vis > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
         if refresh {
             let c = sky.color(ColorType::Stars);
-            let v = star_vis * STAR_STRENGTH;
+            let v = star_vis * STAR_STRENGTH * crate::path_tracing::lights::stars();
             let color = Color::LinearRgba(LinearRgba::new(c[0] * v, c[1] * v, c[2] * v, 1.0));
             // Read first: taking the material mutably marks it changed, and by day (the
             // stars at 0) every half game minute wrote the same black again.
