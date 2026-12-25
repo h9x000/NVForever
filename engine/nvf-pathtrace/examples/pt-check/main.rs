@@ -13,7 +13,7 @@ mod scene;
 
 use nvf_pathtrace::fog::{Medium, Shaft};
 use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
-use nvf_pathtrace::trace::FRAME_HURRY;
+use nvf_pathtrace::trace::{FRAME_HURRY, FRAME_WARY, WARY_FRAMES};
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
 use std::f32::consts::PI;
@@ -840,7 +840,7 @@ fn young(rig: &Rig, checks: &mut Checks) {
             let mut late = 0.0;
             for i in 1..=AT[8] {
                 // The cache empties at the first frame anyway where nothing was before it.
-                let flags = way.flags | if told && i == 1 { FRAME_HURRY } else { 0 };
+                let flags = way.flags | if told && i == 1 { FRAME_HURRY } else { 0 } | if told && i <= WARY_FRAMES { FRAME_WARY } else { 0 };
                 run.frame(scene, camera, [0.0; 2], Way { flags, ..way }, Light::Raw);
                 if AT.contains(&i) {
                     let off = (run.picture(&run.main).mean(|_, _| true) / truth - 1.0) * 100.0;

@@ -11,6 +11,7 @@ const PT_FRAME_UNTRACED: u32 = 16u;      // the kernels are not made yet: the co
 const PT_FRAME_CACHE: u32 = 32u;         // the light cache is fed and read (cache.wgsl)
 const PT_FRAME_FRESH: u32 = 64u;         // it holds another place: emptied
 const PT_FRAME_HURRY: u32 = 128u;        // the light changed at once: its cells start over
+const PT_FRAME_WARY: u32 = 256u;         // for trace.rs WARY_FRAMES from then: their samples still see the old light
 
 // `pt_frame.view`, the developer's picture in place of the lit one; 0: none (trace.rs `VIEWS`).
 const PT_VIEW_RAW_DIFFUSE: u32 = 1u;

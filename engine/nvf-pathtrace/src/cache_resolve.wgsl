@@ -54,7 +54,10 @@ fn pt_cache_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
             // grows with the cell's age until the mean is full.
             var before = min(c.samples, max(PT_CACHE_KEEP, PT_CACHE_KEEP_FRAMES * count));
             if age < PT_CACHE_RIPE {
-                before = u32(f32(before) * pow(f32(age - 1u) / f32(age), PT_CACHE_FORGET));
+                // Rounded, or a cell with one sample a frame keeps none of those before; but cut where those saw
+                // light that is gone, which is forgotten the sooner.
+                let up = select(0.5, 0.0, (pt_frame.flags & PT_FRAME_WARY) != 0u);
+                before = u32(f32(before) * pow(f32(age - 1u) / f32(age), PT_CACHE_FORGET) + up);
             }
             let few = f32(min(c.samples, PT_CACHE_LATE));
             let late = mix(c.late, now, n / (few + n));
