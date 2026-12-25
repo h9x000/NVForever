@@ -104,7 +104,7 @@ mod tests {
             ("PT_FLAG_HOLES_INSIDE", FLAG_HOLES_INSIDE),
             ("PT_FLAG_EMISSIVE_ALONE", FLAG_EMISSIVE_ALONE),
         ];
-        let contract = layout::FLAG_ALPHA_TEST | layout::FLAG_UNLIT | layout::FLAG_DISPLAY_COLORS | layout::FLAG_SPECULAR_MASK | layout::FLAG_DOUBLE_SIDED | layout::FLAG_FLIP_NORMAL_Y | layout::FLAG_CULL_BACK | layout::FLAG_HAS_LAMP | layout::FLAG_GLASS | layout::FLAG_PANE;
+        let contract = layout::FLAG_ALPHA_TEST | layout::FLAG_UNLIT | layout::FLAG_DISPLAY_COLORS | layout::FLAG_SPECULAR_MASK | layout::FLAG_DOUBLE_SIDED | layout::FLAG_FLIP_NORMAL_Y | layout::FLAG_CULL_BACK | layout::FLAG_HAS_LAMP | layout::FLAG_GLASS | layout::FLAG_PANE | layout::FLAG_GLOWS | layout::FLAG_SKIN;
         let mut seen = contract;
         for (name, value) in mine {
             assert_eq!(constant(MATERIAL, name), value, "{name}");

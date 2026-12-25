@@ -251,10 +251,12 @@ None of these has been run together with path tracing yet, but for the weathers 
   other water in water [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
-- Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
-  `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
+- Panes of glass dim and tint the light that passes them; other blends without a cut cast no shadow (what no
+  ray meets is counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - A bulb with a placed lamp is seen in near mirrors (roughness under 0.14, fading out to 0.24) with that lamp's
   highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
+- The denoiser's history and the light cache's memory are counted in frames, so light that goes out unannounced
+  fades more slowly, in seconds, at a low frame rate.
 - Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
