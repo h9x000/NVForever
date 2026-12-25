@@ -56,6 +56,8 @@ pub struct Medium {
     pub ground: f32,
     /// How uneven it is, 0 to 1.
     pub wisps: f32,
+    /// How bright smoke and dust drawn in it are against a white puff in the light there.
+    pub smoke: f32,
     /// Dust in it: what a unit of the way takes at `ground`, the height over which it thins by e (0: none),
     /// how patchy it lies (0 to 1) and the share of the light met that it scatters on, by colour.
     pub dust: f32,
@@ -86,7 +88,7 @@ impl Medium {
             *word = value.to_bits();
         }
         let [r, g, b] = self.dust_albedo;
-        for (word, value) in out[16..].iter_mut().zip([self.dust, if self.dust_height > 0.0 { 1.0 / self.dust_height } else { 0.0 }, self.patches, 0.0, r, g, b, 0.0]) {
+        for (word, value) in out[16..].iter_mut().zip([self.dust, if self.dust_height > 0.0 { 1.0 / self.dust_height } else { 0.0 }, self.patches, self.smoke, r, g, b, 0.0]) {
             *word = value.to_bits();
         }
         out[24] = flags;
@@ -168,12 +170,14 @@ impl Air {
     }
 }
 
-/// The grid's textures: 21 MiB.
+/// The grid's textures: 34 MiB.
 pub struct Fog {
     air: Air,
     reach: TextureView,
     light: [TextureView; 2],
-    /// Which of `light` the last frame wrote.
+    /// The mean light from every side, whichever way the air scatters it: what lights smoke and dust.
+    mean: [TextureView; 2],
+    /// Which of `light` and of `mean` the last frame wrote.
     last: usize,
     /// Frames since the last reset, up to [`NEW_FRAMES`].
     age: u32,
@@ -187,6 +191,7 @@ impl Fog {
             air: Air::new(device, CELLS),
             reach: texture(device, "pt_fog_reach", [CELLS[0], CELLS[1]], REACH_FORMAT),
             light: ["pt_fog_light_a", "pt_fog_light_b"].map(|label| volume(device, label, CELLS)),
+            mean: ["pt_fog_mean_a", "pt_fog_mean_b"].map(|label| volume(device, label, CELLS)),
             last: 0,
             age: 0,
             shafts: device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_shafts"), size: 4 * (SHAFT_WORDS * MOST_SHAFTS) as u64, usage, mapped_at_creation: false }),
@@ -208,6 +213,12 @@ impl Fog {
     pub fn air(&self) -> &Air {
         &self.air
     }
+
+    /// The mean light in each cell (rgb, times a: how much is known of it), as the next [`Fogger::record`]
+    /// leaves it.
+    pub fn mean_next(&self) -> &TextureView {
+        &self.mean[1 - self.last]
+    }
 }
 
 /// The kernels.
@@ -223,7 +234,7 @@ impl Fogger {
         let aimed = aim::layout(device);
         let rows = || Entries::new(ShaderStages::COMPUTE).uniform();
         let reach = rows().textures(1, TextureSampleType::Depth).outputs(&[REACH_FORMAT]);
-        let light = rows().read().floats(1).volume().sampler().volume_output(FORMAT);
+        let light = rows().read().floats(1).volume().sampler().volume_output(FORMAT).volume().volume_output(FORMAT);
         let sum = rows().volume().volume_output(FORMAT);
         let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
         Ok(Fogger { reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)? })
@@ -251,7 +262,7 @@ impl Fogger {
         run(&self.reach, vec![view(depth), view(&fog.reach)], [x.div_ceil(8), y.div_ceil(8), 1]);
         run(
             &self.light,
-            vec![fog.shafts.as_entire_binding(), view(&fog.reach), view(old), BindingResource::Sampler(&fog.air.sampler), view(new)],
+            vec![fog.shafts.as_entire_binding(), view(&fog.reach), view(old), BindingResource::Sampler(&fog.air.sampler), view(new), view(&fog.mean[fog.last]), view(&fog.mean[1 - fog.last])],
             [x.div_ceil(4), y.div_ceil(4), z.div_ceil(4)],
         );
         run(&self.sum, vec![view(new), view(&fog.air.sum)], [x.div_ceil(8), y.div_ceil(8), 1]);
@@ -265,7 +276,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, even: 0.15, room: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76],
         drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };

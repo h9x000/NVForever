@@ -15,8 +15,8 @@
 //                     light (leaves, grass), a kind / 3 (PT_KIND_*)
 //   nvf_surface_2     Rgba8UnormSrgb: rgb base colour (linear once read), a metallic
 //   nvf_surface_3     Rg16Float: the geometric normal, octahedral in [0, 1], toward the eye
-//   depth             Depth32Float, reversed, infinite: 0 nothing. First person is squeezed into the
-//                     nearest 1/64 (first_person_depth.wesl); rebuild with the JITTERED matrix.
+//   depth             Depth32Float, reversed, infinite: 0 nothing. First person may be squeezed into
+//                     the nearest 1/64 (common.wgsl `pt_unsqueezed`); rebuild with the JITTERED matrix.
 //   motion            Rg16Float: previous uv = uv - motion, unjittered, uv of the drawn rectangle.
 const PT_KIND_NONE: u32 = 0u;        // sky, unlit: nothing to light
 const PT_KIND_FOLIAGE: u32 = 1u;
@@ -33,8 +33,9 @@ const PT_MASK_FIXTURE: u32 = 0x08u;  // a lamp's housing: rays toward lamps pass
 const PT_MASK_FOLIAGE: u32 = 0x10u;
 const PT_MASK_WATER: u32 = 0x20u;    // `pt_visible` passes it: what lies under it is lit through it
 const PT_MASK_GLASS: u32 = 0x40u;    // dims and tints the light that passes it, and stops no ray
-const PT_MASK_ALL: u32 = 0xbfu;      // everything that stops a ray, and water
-const PT_MASK_LAMP: u32 = 0xb7u;     // the same but fixtures
+const PT_MASK_ARMS: u32 = 0x80u;     // the first person's own arms and weapon: for rays that leave them alone (`pt_rays`)
+const PT_MASK_ALL: u32 = 0x3fu;      // everything that stops a ray, and water; not the arms
+const PT_MASK_LAMP: u32 = 0x37u;     // the same but fixtures
 
 struct PtInfo {
     origin: vec3<f32>,

@@ -25,7 +25,13 @@ between the opaque pass and the water (`PtPass`) [design]:
 4. **Composite**: the light added to the picture, through the fog, and the light in the air before it.
 
 Particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map follow as without
-it, and so do water and glass but for their light (next). The light is linear, in Physical lighting's
+it, and so do water and glass; the light of what is drawn there is traced too (next two sections).
+
+The first person's arms and weapon are surfaces as any other: drawn into the same targets, lit from where
+they are drawn: the depth prepass holds their own depth, where the main pass squeezes it in front of the world
+(first-person-depth.md), and `pt_unsqueezed` takes either. Their rays pass the player's body, which stands there, and meet the arms and the weapon
+themselves, which are in the scene on a mask of their own (`PT_MASK_ARMS`) that no other ray asks for. So a
+hand shades the grip; the wall and the mirror have the body's shadow and image. The light is linear, in Physical lighting's
 units, so Physical lighting is on with it whatever its row says.
 
 ## Water and glass
@@ -51,6 +57,28 @@ Which shapes: water, and what is blended by alpha and stands on its own (`nvf-as
 `nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
+
+## Smoke, dust and marks
+
+Drawn over the picture too, they take their light from what is traced already, with no ray of their own
+[design]:
+
+- **Smoke, dust, mist, spray, debris** (unlit, blended or added particles and cards): the light in the air where
+  they are. Beside what a cell of the air sends to the eye, `pt_fog_light` keeps the mean light that comes to it
+  from every side, shadows and all; a white puff there sends as much each way, times `smoke` (2: at 1 the game's thin smoke is hardly seen). The
+  texture's shade on the screen is what a puff sends back, so grey is half and soot stays dark. So smoke is dark
+  in a dark room, bright in the sun, and red over a fire. They are as thick as they are drawn: the raster's display-value
+  factor on thin smoke is left out. Without air (`air=0`) they send the rays glass does.
+- **Which**: by the texture's name, as the original draws smoke and flames alike (`traced_mirror.rs` `scatters`),
+  and no brighter than white. What shines (flames, sparks, flashes, lasers, signs) stays as it is.
+  `cargo run -p fnv-nif --example unlit_blend_survey` lists what the game has.
+- **Marks** (blended decals of the models; blood, holes and scorches): the light traced at the same pixel, on the
+  surface they lie on, times the mark's own colour, and its highlight by the mark's own Fresnel weight. As noisy
+  as the surface about it, so what cleans the picture sees one surface. A mark farther than 8 units and 2 % of its
+  distance from what is behind it is lit by rays, as glass.
+- The air in front veils all of them.
+
+While path tracing is switched off in the running game they light as the raster does, as water and glass do.
 
 ## What aims the rays
 
@@ -319,8 +347,12 @@ None of these has been run together with path tracing yet, but for the weathers 
 
 ## Limits
 
-- Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
-  adds its light, refracts or is held in first person), without shadows, since no shadow maps are drawn
+- Raster lamps and the sun still light the rest of what is blended (hair without a dither, lit shapes that add
+  their light, what refracts, and a scope's glass or another blended part held in first person), without
+  shadows, since no shadow maps are drawn [design].
+- A mark's own relief shows in its highlight alone: its diffuse light is that of the surface under it. Smoke has
+  no lit and shaded side of its own, and casts no shadow [design].
+- An arm or a barrel that reaches into a wall takes the light on the wall's face: the depth there is the wall's
   [design].
 - What water and glass mirror has no true bounce light, only an estimate; panes are not seen in it, nor
   other water in water [design].
@@ -332,7 +364,7 @@ None of these has been run together with path tracing yet, but for the weathers 
   highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
 - The denoiser's history and the light cache's memory are counted in frames, so light that goes out unannounced
   fades more slowly, in seconds, at a low frame rate.
-- Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
+- Flames and what else shines by itself are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache follows a change it is told of within 2 % in 30 frames. One it must find out by itself takes
@@ -353,7 +385,7 @@ None of these has been run together with path tracing yet, but for the weathers 
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
-- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare; `rest`: by
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water, glass, smoke and marks keep the raster's light, to compare; `rest`: by
   the path they take while path tracing is switched off.
 - `NVF_PLAY_DEBUG_PATH_TRACING_WATER_GUIDES=0`: Ray Reconstruction gets the guides, depth and motion of what
   lies behind the water, to compare.
@@ -382,7 +414,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`.
+  `dust-patches`, `dust-height`, `dust-storm`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray
 Reconstruction and the window.

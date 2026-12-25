@@ -1024,7 +1024,8 @@ pub struct NifSurface {
     /// (`nif_spawn::billboard_glow_card`), 0 for every other shape; z the scale its model
     /// gives the shape, from the model's root, stored by the model loader where y is (0
     /// otherwise). With y and z the shader scales the fade by the reference's scale
-    /// ([`placed_soft_distance`]); without them x is used as it is. w unused.
+    /// ([`placed_soft_distance`]); without them x is used as it is. w: 1 for smoke, dust
+    /// and their like, which path tracing lights ([`crate::traced_mirror::scatters`]); read by it alone.
     pub soft: Vec4,
     /// The holes texture; `None` with no holes.
     #[texture(51)]
@@ -1635,6 +1636,8 @@ impl MaterialExtension for NifSurface {
         // Path tracing: glass lit and mirrored by traced rays.
         if crate::traced_mirror::nif_mirrors(&key.bind_group_data, key.mesh_key) {
             crate::traced_mirror::opt_in(descriptor);
+        } else if crate::traced_mirror::nif_marks(&key.bind_group_data, key.mesh_key) {
+            crate::traced_mirror::opt_in_mark(descriptor);
         }
         Ok(())
     }
@@ -2298,6 +2301,11 @@ mod tests {
             ..default()
         };
         first_person_depth(&mut shadow, MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC);
+        assert!(shadow.fragment.is_none());
+        // As does a camera's prepass, whose key names no projection (vendored bevy_pbr prepass/mod.rs
+        // `prepass_view_key`): its readers find the arms' own depth, which the path tracer counts on
+        // (nvf-pathtrace common.wgsl `pt_unsqueezed` takes both).
+        first_person_depth(&mut shadow, MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS);
         assert!(shadow.fragment.is_none());
     }
 

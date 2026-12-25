@@ -9,9 +9,8 @@ mod gpu;
 mod scene;
 
 use gpu::Gpu;
-use nvf_pathtrace::fog::Air;
 use nvf_pathtrace::layout::{bytes, Info, INFO_SKY};
-use nvf_pathtrace::mirror::{frame_entries, frame_group, module, Mirror, GROUPS};
+use nvf_pathtrace::mirror::{frame_entries, frame_group, module, Clear, Mirror, GROUPS};
 use nvf_pathtrace::trace::Frame;
 use nvf_pathtrace::SceneLayouts;
 use scene::{lamp, object, paint, Plan, Scene, Shape};
@@ -60,7 +59,7 @@ fn run_of(gpu: &Gpu, plan: &Plan, kernel: &str, frame: &Frame, asks: &[([f32; 3]
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl((module() + kernel).into()) });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: Some(&layout), module: &shader, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
     let own = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &own, entries: &[entry(0, &given), entry(1, &out)] });
-    let of_frame = frame_group(device, &of_frame, &frame, &Air::clear(device));
+    let of_frame = frame_group(device, &of_frame, Clear::new(device).given(&frame));
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
