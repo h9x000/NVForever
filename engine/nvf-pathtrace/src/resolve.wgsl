@@ -100,7 +100,7 @@ fn pt_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         let m = near_moments.zw / max(near_weight.y, 1e-6);
         variance.y = max(variance.y, m.y - m.x * m.x);
         let blend = here.frames.y / (PT_YOUNG + 4.0);
-        specular = vec4(mix(near_specular / max(near_weight.y, 1e-6), specular.rgb, max(blend, smoothstep(0.25, 0.1, here.roughness))), specular.w);
+        specular = vec4(mix(near_specular / max(near_weight.y, 1e-6), specular.rgb, max(blend, 1.0 - smoothstep(0.1, 0.25, here.roughness))), specular.w);
     }
     variance /= max(here.frames, vec2(1.0));
     // As its root: a half float holds it whatever the light's brightness.
