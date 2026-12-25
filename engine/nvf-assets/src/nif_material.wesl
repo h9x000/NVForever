@@ -1935,10 +1935,21 @@ fn nif_fragment(
             let nvf_mirror_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
             var nvf_mirror_glow = pbr_input.material.emissive.rgb * mix(1.0, view.exposure, pbr_input.material.emissive.a);
             @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) nvf_mirror_glow += hot_e;
-            @if(NVF_TRACED_DECAL && DEPTH_PREPASS) let nvf_mark_behind = prepass_utils::prepass_depth(in.position, 0u);
-            @if(NVF_TRACED_DECAL && !DEPTH_PREPASS) let nvf_mark_behind = 0.0;
-            @if(NVF_TRACED_DECAL) out.color = pt_mirror_mark(in.position.xy, nvf_mark_behind, in.world_position.xyz, pbr_input.N, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)));
-            @if(!NVF_TRACED_DECAL) out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)), nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED);
+            // What is glass has an environment map, which the game gives what is polished; a lit blend
+            // without one (plaster, paint, dirt, a torn edge, cloth) is a mark on what lies under it,
+            // with a decal flag or not (nvforever `materials/translate.rs` `glass` asks the same).
+            @if(NVF_TRACED_DECAL || NIF_SURFACE_BLEND) let nvf_mark = true;
+            @if(!NVF_TRACED_DECAL && !NIF_SURFACE_BLEND) let nvf_mark = surface.env.x <= 0.0;
+            let nvf_mirror_reflectance = max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b));
+            let nvf_mirror_premultiplied = nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+            if nvf_mark {
+                @if(DEPTH_PREPASS) let nvf_mark_behind = prepass_utils::prepass_depth(in.position, 0u);
+                @if(!DEPTH_PREPASS) let nvf_mark_behind = 0.0;
+                out.color = pt_mirror_mark(in.position.xy, nvf_mark_behind, in.world_position.xyz, pbr_input.N, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, nvf_mirror_reflectance);
+                out.color = vec4(out.color.rgb * select(1.0, out.color.a, nvf_mirror_premultiplied), out.color.a);
+            } else {
+                out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, nvf_mirror_reflectance, nvf_mirror_premultiplied);
+            }
             // A lamp's glass that is on hides most of what is behind it.
             @if(!NVF_TRACED_DECAL && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) {
                 let shone = nvf_lamp_shine(get_tag(in.instance_index), hot_e, pbr_input.material.base_color.rgb, abs(dot(normalize(pbr_input.world_normal), pbr_input.V)));

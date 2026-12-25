@@ -53,7 +53,8 @@ pub fn opt_in_mark(descriptor: &mut RenderPipelineDescriptor) {
 
 /// Whether a NIF surface mirrors by traced rays: what is blended over the picture and stands on its own,
 /// as window and bottle glass does. Not what lies on another surface (decals, landscape layers), adds or
-/// multiplies its light, or is no glass by its kind; the shader looks at the roughness of the rest.
+/// multiplies its light, or is no glass by its kind. Of the rest the shader takes what has no environment
+/// map for a mark too, flag or not (nif_material.wesl `nvf_mark`), and looks at the roughness of what has.
 pub fn nif_mirrors(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
     !key.decal && stands_in(key, mesh_key)
 }

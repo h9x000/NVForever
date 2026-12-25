@@ -40,6 +40,11 @@ fn run(gpu: &Gpu, plan: &Plan, candidates: u32, asks: &[([f32; 3], [f32; 3])]) -
 }
 
 fn run_of(gpu: &Gpu, plan: &Plan, kernel: &str, frame: &Frame, asks: &[([f32; 3], [f32; 3])]) -> Vec<[f32; 8]> {
+    run_over(gpu, plan, kernel, frame, None, asks)
+}
+
+/// `traced`: the diffuse light found on what is in the picture, one pixel of it.
+fn run_over(gpu: &Gpu, plan: &Plan, kernel: &str, frame: &Frame, traced: Option<&wgpu::TextureView>, asks: &[([f32; 3], [f32; 3])]) -> Vec<[f32; 8]> {
     let Gpu { device, queue, .. } = gpu;
     let layouts = SceneLayouts::new(device);
     let mut scene = Scene::new(device, queue, &layouts, plan);
@@ -59,7 +64,10 @@ fn run_of(gpu: &Gpu, plan: &Plan, kernel: &str, frame: &Frame, asks: &[([f32; 3]
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl((module() + kernel).into()) });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: Some(&layout), module: &shader, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
     let own = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &own, entries: &[entry(0, &given), entry(1, &out)] });
-    let of_frame = frame_group(device, &of_frame, Clear::new(device).given(&frame));
+    let clear = Clear::new(device);
+    let mut given = clear.given(&frame);
+    given.signal[0] = traced.unwrap_or(given.signal[0]);
+    let of_frame = frame_group(device, &of_frame, given);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -131,4 +139,49 @@ fn water_and_glass_take_the_scenes_light_with_its_shadows() {
     let found = run(&gpu, &plan, 3, &[([0.0; 3], up), ([100.0, 0.0, 0.0], up)]);
     assert!((found[0][0] - 2.0).abs() < 0.05 && (found[0][4] - 1.0).abs() < 0.01, "{:?}", found[0]);
     assert!((found[1][0] - 1.0).abs() < 0.05 && found[1][4] < 0.6, "{:?}", found[1]);
+}
+
+/// A grey mark seen from above; behind it what `dir.x` says (below 0: the surface it is laid on, 0: nothing).
+const MARK: &str = "
+struct Ask { place: vec3<f32>, spare: f32, dir: vec3<f32>, spare_1: f32 }
+@group(0) @binding(0) var<storage, read> asks: array<Ask>;
+@group(0) @binding(1) var<storage, read_write> out: array<array<f32, 8>>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let ask = asks[id.x];
+    let up = vec3(0.0, 1.0, 0.0);
+    out[id.x][0] = pt_mirror_mark(vec2(0.5), ask.dir.x, ask.place, up, ask.place + 100.0 * up, vec4(vec3(0.5), 1.0), vec3(0.0), 1.0, 0.0).r;
+}";
+
+/// Plaster on a wall in the shade is as dark as the wall, however open the sky above it.
+#[test]
+#[ignore = "needs a GPU with ray queries"]
+fn a_mark_takes_the_light_of_the_surface_under_it_and_its_own_only_where_there_is_none() {
+    let gpu = Gpu::open().unwrap();
+    let info = Info { flags: INFO_SKY, sky_scale: 1.0, ..Info::default() };
+    let far = Shape::default().quad([0.0, -9000.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let plan = Plan { objects: vec![object(far, paint([0.5; 3], 1.0))], lamps: vec![], info, sky: [[1.0; 3]; 6] };
+    let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: nvf_pathtrace::trace::SIGNAL_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // An eighth of the sky's light, as half floats.
+    let shade: Vec<u8> = [0x3000u16, 0x3000, 0x3000, 0x3c00].iter().flat_map(|h| h.to_le_bytes()).collect();
+    gpu.queue.write_texture(texture.as_image_copy(), &shade, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: None }, size);
+    let traced = texture.create_view(&Default::default());
+    let frame = Frame { candidates: 3, size: [1, 1], ..Default::default() };
+    let asks = [([0.0; 3], [-1.0, 0.0, 0.0]), ([0.0; 3], [0.0; 3])];
+    let of = |frame: &Frame| run_over(&gpu, &plan, MARK, frame, Some(&traced), &asks).iter().map(|row| row[0]).collect::<Vec<_>>();
+    let found = of(&frame);
+    assert!((found[0] - 0.5 * 0.125).abs() < 1e-3, "on a surface: {found:?}");
+    assert!((found[1] - 0.5).abs() < 0.03, "before nothing: {found:?}");
+    // Light of another size than the frame's is none of it.
+    let other = of(&Frame { size: [2, 2], ..frame });
+    assert!((other[0] - 0.5).abs() < 0.03, "{other:?}");
 }

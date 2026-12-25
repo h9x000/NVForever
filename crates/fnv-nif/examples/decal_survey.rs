@@ -16,12 +16,13 @@
 //!   normal of the nearest triangle (counter-clockwise front), over centres within one
 //!   unit of it.
 //!
-//! With `--list` as the first argument every flagged shape is printed as well.
+//! With `--list` as the first argument every flagged shape is printed as well, and every lit shape
+//! blended SRC_ALPHA / INV_SRC_ALPHA without a decal bit: which of those lie on a surface all the same.
 //!
 //! cargo run --release -p fnv-nif --example decal_survey -- [--list] <schema dir> <archive.bsa>...
 
 use fnv_nif::scene::{mesh_data, scene_objects, Decoded, SceneObject, Transform};
-use fnv_nif::{NifFile, Schema};
+use fnv_nif::{NifFile, Schema, Struct, Value};
 use std::collections::{BTreeMap, HashMap};
 
 type V3 = [f64; 3];
@@ -83,6 +84,10 @@ fn closest(p: V3, t: &[V3; 3]) -> V3 {
     madd(madd(a, ab, vb / denom), ac, vc / denom)
 }
 
+fn text_list(s: &Struct, name: &str) -> Vec<String> {
+    s.list(name).unwrap_or_default().iter().map(|v| if let Value::Str { text: Some(t), .. } = v { t.clone() } else { String::new() }).collect()
+}
+
 struct Shape {
     name: String,
     /// Triangles in the file's space.
@@ -91,6 +96,8 @@ struct Shape {
     blend: &'static str,
     textured: bool,
     vertex_colors: bool,
+    /// The first of its texture set.
+    texture: String,
 }
 
 impl Shape {
@@ -176,7 +183,7 @@ fn main() {
                     continue;
                 }
                 // Ancestors first, the shape's own properties last (they win).
-                let (mut alpha, mut shader, mut textured) = (None, None, false);
+                let (mut alpha, mut shader, mut textured, mut texture) = (None, None, false, String::new());
                 for &b in chain.iter().rev() {
                     for &r in dec.blocks[b].as_ref().ok().and_then(|s| s.refs("properties")).unwrap_or_default() {
                         let Ok(r) = usize::try_from(r) else { continue };
@@ -187,6 +194,9 @@ fn main() {
                             t if dec.is_a(r, "BSShaderProperty") => {
                                 textured = s.block_ref("texture_set").and_then(|t| dec.get(t)).is_some()
                                     || s.text("file_name").is_some_and(|f| !f.is_empty());
+                                if let Some(set) = s.block_ref("texture_set").and_then(|t| dec.get(t)) {
+                                    texture = text_list(set, "textures").into_iter().next().unwrap_or_default().to_ascii_lowercase();
+                                }
                                 shader = Some((
                                     t.to_string(),
                                     s.int("shader_type").unwrap_or(-1),
@@ -220,6 +230,7 @@ fn main() {
                     blend: blend_class(alpha),
                     textured,
                     vertex_colors: !md.colors.is_empty(),
+                    texture,
                 });
             }
 
@@ -314,16 +325,17 @@ fn main() {
                         Some(_) => "in the plane (within 0.001)",
                     };
                     *side.entry((s.blend.to_string(), class)).or_default() += 1;
-                    if list {
-                        lines.push(format!(
-                            "{path} :: {:?} | {ty} type {shader_type} flags {f1:#010x} flags2 {f2:#010x} | {} | {} triangles | distance median {median:.4} p90 {p90:.4} max {:.4} | signed median {}",
-                            s.name,
-                            s.blend,
-                            s.triangles.len(),
-                            dists[dists.len() - 1],
-                            offset.map_or("-".to_string(), |o| format!("{o:+.4}")),
-                        ));
-                    }
+                }
+                if list && (bits != 0 || (s.blend == "blend" && ty == "BSShaderPPLightingProperty")) {
+                    lines.push(format!(
+                        "{path} :: {:?} | {ty} type {shader_type} flags {f1:#010x} flags2 {f2:#010x} | {} | {} | {} triangles | distance median {median:.4} p90 {p90:.4} max {:.4} | signed median {}",
+                        s.name,
+                        s.blend,
+                        s.texture,
+                        s.triangles.len(),
+                        dists[dists.len() - 1],
+                        offset.map_or("-".to_string(), |o| format!("{o:+.4}")),
+                    ));
                 }
             }
         }
