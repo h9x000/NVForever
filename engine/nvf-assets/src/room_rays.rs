@@ -531,14 +531,15 @@ pub(crate) fn may_be_painted(path: &str) -> bool {
 }
 
 /// Whether the shape is light painted as cards, and which. Unlit, added to the frame and still (`animated`:
-/// a sequence of the model moves it), so no flame, smoke, spark, laser, muzzle flash or screen; and either
+/// a sequence of the model moves it), so no flame, smoke, spark, laser, muzzle flash or screen; nor does its
+/// glow change, but for a lamp's beam, which flickers with it (the museum's track lights); and either
 /// coloured by an outside light or daylight (External_Emittance), as the beams and glows placed by
 /// themselves are; or cards that fade along one direction from a bright end ([`RayBeam::is_shaft`]), as a
 /// lamp's own; or one flat card with a round shine on it (`round`: whether its texture is one), or without a
 /// texture and dimly lit by its vertices [observed: every model of the game's archives, 2362 such shapes].
 /// Never told by a name.
 pub(crate) fn painted_light(props: &Props, data: &Struct, animated: bool, round: impl FnOnce(&str) -> bool) -> Option<PaintedLight> {
-    let moved = animated || props.scale_animated || props.skinned || props.animated_alpha || props.animated_emissive;
+    let moved = animated || props.scale_animated || props.skinned || props.animated_alpha;
     if moved || !props.unlit_part() || shape_alpha_mode(props) != AlphaMode::Add {
         return None;
     }
@@ -548,11 +549,14 @@ pub(crate) fn painted_light(props: &Props, data: &Struct, animated: bool, round:
     // A large one that no outside light colours is an explosion's or a force field's.
     let halo = |side: f32| if side <= LARGEST_HALO { Some(PaintedLight::Halo) } else { props.external_emittance().then_some(PaintedLight::Glow) };
     if props.billboard {
-        return round().and_then(halo);
+        return round().filter(|_| !props.animated_emissive).and_then(halo);
     }
     let beam = ray_beam_why(&verts, &tris, alphas.as_deref()).ok().filter(RayBeam::is_shaft);
     if beam.is_some_and(|b| b.length >= LEAST_BEAM) {
         return Some(PaintedLight::Beam);
+    }
+    if props.animated_emissive {
+        return None;
     }
     if let Some(side) = round() {
         return halo(side);
@@ -913,6 +917,11 @@ mod tests {
         let mut flash = props("round");
         flash.animated_alpha = true;
         assert_eq!(kind(&flash, &card(33.0)), None);
+        (flash.animated_alpha, flash.animated_emissive) = (false, true);
+        for billboard in [false, true] {
+            flash.billboard = billboard;
+            assert_eq!(kind(&flash, &card(33.0)), None);
+        }
         // A panel on the wall behind a sconce, and a door's glow.
         let panel = |bright: f32| {
             let (v, t) = square(120.0);
@@ -926,6 +935,12 @@ mod tests {
             assert_eq!(kind(&Props::added_card("streaks", true, false), &d), Some(Beam), "{sweep}");
             assert_eq!(kind(&Props::added_card("streaks", false, true), &d), Some(Glow), "{sweep}: no fade");
             assert_eq!(kind(&Props::added_card("streaks", false, false), &d), None);
+            // A lamp's beam flickers with it; what else changes its glow is a spark's or an alarm's.
+            let mut flickering = Props::added_card("streaks", true, false);
+            flickering.animated_emissive = true;
+            assert_eq!(kind(&flickering, &d), Some(Beam), "{sweep}");
+            flickering.animated_alpha = true;
+            assert_eq!(kind(&flickering, &d), None);
         }
     }
 
