@@ -71,6 +71,9 @@ const TUBE: (f32, f32) = (16.0, 128.0);
 /// lamp's [observed: McCarran's lights hang 145 to 327 under their tubes, the street lights' 230 to 330
 /// under their heads]; whether anything is between is lamp_source.rs's to say.
 const UNDER: (f32, f32) = (24.0, 360.0);
+/// How near to the place found for a bulb a bulb that is an object of its own takes it [observed: the saloon's
+/// gooseneck lamps have lightbulbOnNV or lightbulbOffNV in their shades, 5 units from the place].
+const TAKES: f32 = 16.0;
 /// Frames between two looks for the lights' lamps.
 const LOOKS: u32 = 30;
 /// The size of a moved light's source: a filament's to a wide shade's.
@@ -149,6 +152,11 @@ enum Named {
     Off,
 }
 
+/// Whether the file name of a model says that it is a bulb.
+fn is_bulb(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase().contains("bulb")
+}
+
 fn named(path: &str) -> Named {
     if switched_off(path) {
         Named::Off
@@ -210,6 +218,8 @@ struct Part {
     reference: u32,
     /// Its number of the shape's bulbs' places, if it is one of those.
     spot: Option<(Entity, usize, Spot)>,
+    /// The lit bulb there, an object of its own.
+    glass: Option<u32>,
 }
 
 /// What a light was given.
@@ -220,6 +230,8 @@ struct Pair {
     at: Vec3,
     /// The bulb: its shape and its number there.
     bulb: Option<(Entity, usize, Spot)>,
+    /// The lit bulb of its own in the shade: it shines with the lamp.
+    glass: Option<u32>,
     /// Far under it: only if nothing is between.
     far: bool,
 }
@@ -234,7 +246,7 @@ fn choose(at: Vec3, reach: f32, filler: bool, parts: &[Part]) -> Option<Pair> {
         let down = |p: &&Part| p.spot.as_ref().is_none_or(|(.., s)| s.out.y < -0.8);
         parts.iter().filter(down).filter_map(|p| Some((below(at, p.middle, p.wide)?, p))).min_by(first)
     };
-    let pair = |p: &Part, far: bool| Pair { reference: p.reference, at: p.middle, bulb: p.spot, far };
+    let pair = |p: &Part, far: bool| Pair { reference: p.reference, at: p.middle, bulb: p.spot, glass: p.glass, far };
     near.map(|(_, p)| pair(p, false)).or_else(|| if filler { None } else { over().map(|(_, p)| pair(p, true)) })
 }
 
@@ -251,7 +263,9 @@ pub(super) struct Shines {
     pieces: HashMap<Entity, Piece>,
     /// The pieces of a reference that count: those that are lit, or else the pale ones and the cards.
     of: HashMap<u32, Vec<(Entity, Rule)>>,
-    models: HashMap<u32, Named>,
+    models: HashMap<u32, (Named, bool)>,
+    /// The shapes of models named for a bulb, and their references.
+    glass: HashMap<Entity, u32>,
     /// The places for a bulb of the shapes of lamps that have none, and the shape's reference.
     spots: HashMap<Entity, (u32, Arc<[Spot]>)>,
     /// The lamp each light shines from, and the frames until it is asked again.
@@ -346,12 +360,13 @@ impl Shines {
     fn pair(&mut self, things: &Things) {
         let before = std::mem::take(&mut self.lamps);
         let mut parts = Vec::new();
+        let glass: Vec<(Vec3, u32)> = self.glass.iter().filter_map(|(e, r)| things.boxes.get(*e).ok().map(|(to_world, aabb)| (stand(to_world, aabb).0, *r))).collect();
         for (reference, shapes) in &self.of {
             for (shape, rule) in shapes.iter().filter(|(_, rule)| *rule != Rule::Card) {
                 let Ok((to_world, aabb)) = things.boxes.get(*shape) else { continue };
                 let (middle, half) = stand(to_world, aabb);
                 if fits(*rule, half) {
-                    parts.push(Part { middle, wide: wide(to_world, aabb), reference: *reference, spot: None });
+                    parts.push(Part { middle, wide: wide(to_world, aabb), reference: *reference, spot: None, glass: None });
                 }
             }
         }
@@ -360,18 +375,29 @@ impl Shines {
                 continue;
             }
             let Ok((to_world, _)) = things.boxes.get(*shape) else { continue };
-            parts.extend(spots.iter().enumerate().map(|(i, s)| {
+            for (i, s) in spots.iter().enumerate() {
                 let spot = placed(s, to_world);
-                Part { middle: spot.at, wide: Vec3::ZERO, reference: *reference, spot: Some((*shape, i, spot)) }
-            }));
+                let there = glass.iter().filter(|(at, r)| r != reference && at.distance(spot.at) < TAKES).map(|g| g.1);
+                let lit = |r: &u32| self.of.get(r).is_some_and(|s| s.iter().any(|(_, rule)| *rule == Rule::Lit));
+                let there: Vec<u32> = there.collect();
+                let glass = there.iter().copied().filter(lit).min();
+                // One that is switched off or broken: the lamp is out.
+                if glass.is_none() && !there.is_empty() {
+                    continue;
+                }
+                parts.push(Part { middle: spot.at, wide: Vec3::ZERO, reference: *reference, spot: Some((*shape, i, spot)), glass });
+            }
         }
+        // A bulb in a shade is a light's through its lamp.
+        let taken: Vec<u32> = parts.iter().filter_map(|p| p.glass).collect();
+        parts.retain(|p| p.spot.is_some() || !taken.contains(&p.reference));
         for (lamp, at, ..) in &things.lamps {
             let fixture = things.sources.fixture_of(lamp);
             let reach = if fixture.is_some() { SNAP_REACH } else { NEAR };
             let own = || {
                 let (shape, at) = fixture?;
                 let reference = things.references.get(shape).ok()?.0;
-                self.of.contains_key(&reference).then_some(Pair { reference, at, bulb: None, far: false })
+                self.of.contains_key(&reference).then_some(Pair { reference, at, bulb: None, glass: None, far: false })
             };
             if let Some(pair) = choose(at.translation(), reach, things.sources.filler(lamp), &parts).or_else(own) {
                 self.lamps.insert(lamp, pair);
@@ -411,17 +437,21 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
         turned |= shines.pieces.remove(&entity).is_some();
         shines.words.remove(&entity);
         turned |= shines.spots.remove(&entity).is_some();
+        turned |= shines.glass.remove(&entity).is_some();
         // A bulb goes with its shape.
         shines.bulbs.retain(|(shape, _), _| *shape != entity);
     }
     for (entity, material, reference) in &things.new {
-        let name = *shines.models.entry(reference.0).or_insert_with(|| {
+        let (name, bulb) = *shines.models.entry(reference.0).or_insert_with(|| {
             let model = things.world.as_deref().and_then(|w| {
                 let placed = w.index.placement(w.lo, w.schema, reference.0)?;
                 fnv_world::placed::base_object(w.lo, w.schema, placed.base?)?.model
             });
-            model.map_or(Named::Lamp, |m| named(&m))
+            model.map_or((Named::Lamp, false), |m| (named(&m), is_bulb(&m)))
         });
+        if bulb {
+            turned |= shines.glass.insert(entity, reference.0).is_none();
+        }
         let material = things.materials.get(&material.0);
         let spots = material.map(|m| m.extension.bulbs.clone()).filter(|s| !s.is_empty() && name != Named::Off);
         turned |= match spots {
@@ -478,6 +508,13 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             held.1 = held.1.max(word);
             if let Some(place) = moved(at.translation(), spot.at, spot.radius).filter(|_| snap && !pair.far) {
                 shines.places.insert(lamp, (place, spot.radius.clamp(RADII.0, RADII.1)));
+            }
+            for &(glass, rule) in pair.glass.and_then(|r| shines.of.get(&r)).into_iter().flatten().filter(|(_, r)| *r == Rule::Lit) {
+                let held = now.entry(glass).or_insert((0.0, 0));
+                let strength = brightness(power, 2.0 * spot.radius, bright) * share * shine;
+                if strength > held.0 {
+                    *held = (strength, self::word(rule, colour, strength));
+                }
             }
             continue;
         }
@@ -569,6 +606,10 @@ pub(super) fn hang(
         let own = to_world.affine().inverse() * bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(spot.radius), Quat::IDENTITY, spot.at);
         let own = Transform::from_matrix(Mat4::from(own));
         let bulb = (Bulb, Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), own, Visibility::Inherited, MeshTag::new(*word), LightFixture, NotShadowCaster, ChildOf(shape));
+        if crate::dev_aids::var(super::lamp_source::AID).is_some() {
+            let at = nvf_play::space::to_game(spot.at).map(f32::round);
+            info!("path tracing: a bulb at {at:?}, radius {}, strength 2^{}, colour {:?}", spot.radius, (*word >> 21 & 511) as f32 / 32.0 - 8.0, [0, 7, 14].map(|by| *word >> by & 127));
+        }
         shines.bulbs.insert((shape, number), commands.spawn(bulb).id());
     }
 }
@@ -621,7 +662,7 @@ mod tests {
 
     #[test]
     fn a_light_right_under_a_lamp_is_its_own_unless_a_filler() {
-        let tube = Part { middle: Vec3::Y * 300.0, wide: Vec3::new(120.0, 8.0, 10.0), reference: 9, spot: None };
+        let tube = Part { middle: Vec3::Y * 300.0, wide: Vec3::new(120.0, 8.0, 10.0), reference: 9, spot: None, glass: None };
         let of = |at: Vec3, filler: bool| choose(at, NEAR, filler, &[tube]);
         assert!(of(Vec3::X * 130.0, false).is_some_and(|p| p.far && p.reference == 9));
         assert_eq!(of(Vec3::X * 130.0, true), None);
@@ -634,7 +675,7 @@ mod tests {
     fn a_bulb_is_for_a_light_before_the_open_side() {
         let shape = Entity::from_raw_u32(1).unwrap();
         let spot = Spot { at: Vec3::ZERO, out: Vec3::NEG_Y, radius: 4.0, under: false };
-        let part = Part { middle: Vec3::ZERO, wide: Vec3::ZERO, reference: 9, spot: Some((shape, 0, spot)) };
+        let part = Part { middle: Vec3::ZERO, wide: Vec3::ZERO, reference: 9, spot: Some((shape, 0, spot)), glass: None };
         let of = |at: Vec3| choose(at, NEAR, true, &[part]).and_then(|p| p.bulb);
         assert_eq!(of(Vec3::new(10.0, -40.0, 0.0)), Some((shape, 0, spot)));
         assert_eq!(of(Vec3::Y * 40.0), None, "over the shade");
@@ -692,6 +733,7 @@ mod tests {
     #[test]
     fn painted_tubes_count_in_a_floodlight_and_are_scratches_elsewhere() {
         assert_eq!((named("Clutter\\FloodLight\\FloodLight01.NIF"), named("a\\dlc04bwalklight01.nif"), named("a\\llamp01off.nif")), (Named::Flood, Named::Lamp, Named::Off));
+        assert!(is_bulb("clutter\\lighthousebulb\\DLC04LighthouseBulbOff.nif") && !is_bulb("clutter\\lighthousebulb\\lamp.nif"));
         assert_eq!((counts(Rule::Painted, Named::Flood), counts(Rule::Painted, Named::Lamp)), (Some(Rule::Pale), None));
         assert_eq!((counts(Rule::Pale, Named::Off), counts(Rule::Pale, Named::Lamp)), (None, Some(Rule::Pale)));
         assert_eq!(counts(Rule::Lit, Named::Off), Some(Rule::Lit), "what gives light in the file does so whatever its name");
@@ -699,7 +741,7 @@ mod tests {
 
     #[test]
     fn a_light_has_the_nearest_lamp_in_reach() {
-        let part = |x: f32, reference| Part { middle: Vec3::X * x, wide: Vec3::splat(4.0), reference, spot: None };
+        let part = |x: f32, reference| Part { middle: Vec3::X * x, wide: Vec3::splat(4.0), reference, spot: None, glass: None };
         let parts = [part(100.0, 1), part(40.0, 2), part(-40.0, 3)];
         let lamp = |at: Vec3, reach: f32| choose(at, reach, true, &parts).map(|p| p.reference);
         assert_eq!(lamp(Vec3::ZERO, SNAP_REACH), Some(2));
