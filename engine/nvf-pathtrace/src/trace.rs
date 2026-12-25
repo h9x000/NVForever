@@ -315,6 +315,12 @@ impl Tracer {
     }
 
     pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: Traced, out: &Raw) {
+        let aimed = self.light_cache(device, encoder, frame, surfaces, &scene, out);
+        self.rays(device, encoder, frame, surfaces, &scene, &aimed, out);
+    }
+
+    /// The first half of [`Tracer::record`]: where to aim, and the light cache. What [`Tracer::rays`] binds.
+    pub fn light_cache(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: &Traced, out: &Raw) -> wgpu::BindGroup {
         self.aim.record(device, encoder, frame, scene.groups, scene.listed);
         let aimed = self.aim.group(device, scene.listed);
         // One path to a block of pixels, 8 x 8 blocks to a group.
@@ -325,10 +331,16 @@ impl Tracer {
         self.gather.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size.map(|s| s.div_ceil(CACHE_BLOCK)));
         let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding()]);
         self.resolve.dispatch(encoder, &[&own], [CACHE_CELLS.div_ceil(64), 1, 1]);
+        aimed
+    }
+
+    /// The second half: a path a pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rays(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::Buffer, surfaces: &Surfaces, scene: &Traced, aimed: &wgpu::BindGroup, out: &Raw) {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         let own = group(device, "pt_trace", &self.kernel.layout, own);
-        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size);
+        self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], aimed], out.size);
     }
 }
 
