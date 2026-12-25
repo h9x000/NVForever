@@ -36,6 +36,10 @@ const CLAMP_INDIRECT: f32 = 8.0;
 /// How much more light a surface sends on than its texture's colour says [design]: the game's textures
 /// have their shade painted in, so they are darker than the wood and plaster they show.
 pub(super) const BOUNCE_GAIN: f32 = 2.0;
+/// The tune `ao`: how strongly near surfaces darken what the seen one gets over a bounce. 1 is what the
+/// rays find by themselves, 0 twice the light close by. `ao-reach`: to how far, in units, about a metre [design].
+pub(super) const CONTACT: f32 = 1.0;
+pub(super) const CONTACT_REACH: f32 = 70.0;
 /// Game units a millimetre of skin is to the light in it (scatter.wgsl); the tune `skin`, a strength from 0 to 2, is times this.
 const SKIN: f32 = 1.0 / nvf_assets::skin_curvature::MM_PER_UNIT;
 /// The reference's: every lamp of any cell.
@@ -255,6 +259,8 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         glow_gain,
         skin: SKIN * tuned("skin", 1.0).clamp(0.0, 2.0),
         shadow_leak: 1.0 - tuned("shadow", 1.0).min(1.0),
+        contact: tuned("ao", CONTACT) - 1.0,
+        contact_reach: tuned("ao-reach", CONTACT_REACH).max(1.0),
     }
 }
 
@@ -442,6 +448,14 @@ mod tests {
         let a = matrix(f.prev_clip_from_world).project_point3(point);
         let b = matrix(other.prev_clip_from_world).project_point3(point - Vec3::splat(4096.0));
         assert!(a.distance(b) < 1e-5, "{a} {b}");
+    }
+
+    /// 0 is what common.wgsl `pt_contact` gives back 1 for, bit for bit.
+    #[test]
+    fn the_contact_shade_is_the_rays_own_as_designed() {
+        let (at, size) = (shot(Vec3::ZERO, Vec2::ZERO), UVec2::new(1280, 720));
+        let f = uniform(&at, &at, Vec3::ZERO, size, 1.0);
+        assert_eq!((f.contact, f.contact_reach), (0.0, CONTACT_REACH));
     }
 
     #[test]

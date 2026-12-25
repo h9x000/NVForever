@@ -51,11 +51,11 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let scatters = scale > 0.0;
     var under = PtScattered(v, vec3(1.0));
     if scatters {
-        under = pt_scatter(v, scale, p.kind == PT_KIND_FIRST_PERSON);
+        under = pt_scatter(v, scale);
         // A few millimetres off, most often on the same triangle.
         v.raise = under.v.raise;
         v.bsdf.round = under.v.bsdf.round;
-    } else if p.skin && p.kind != PT_KIND_FIRST_PERSON {
+    } else if p.skin {
         v = pt_skin_rounded(v);
         under.v = v;
     }
@@ -108,7 +108,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             carried /= live;
         }
         let start = pt_start(v, next.dir);
-        let hit = pt_closest(start, next.dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip);
+        let hit = pt_closest(start, next.dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip));
         let missed = hit.t < 0.0;
         let way = select(hit.t, PT_FAR, missed);
         if bounce == 0u {
@@ -120,6 +120,9 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             if bounce == 0u { seen += met; } else { bounced += met; }
         }
         carried *= hit.through;
+        // The seen surface's contact shade: on what surfaces send it, not on a glowing one's own light,
+        // which the direct rays bring too. The light cache's cells, which others read, are without it.
+        let contact = select(1.0, pt_contact(way), bounce == 0u && !missed && !next.specular);
         var found = vec3(0.0);
         if missed {
             if ambient || !indoors {
@@ -132,7 +135,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // Indoors the authored ambient light stands for all the light a room's fill has no
             // source for. A path takes it once, at its first diffuse ray, the more the farther that
             // ray went: corners darken, and what a mirror shows is lit as it is seen.
-            found += pt_info.ambient * (1.0 - exp(-way / PT_AMBIENT_REACH));
+            found += pt_info.ambient * (1.0 - exp(-way / PT_AMBIENT_REACH)) * contact;
             ambient = false;
         }
 
@@ -149,6 +152,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if s.unlit {
             break;
         }
+        carried *= contact;
 
         wide = wide || !next.specular;
         let alpha = v.bsdf.alpha;

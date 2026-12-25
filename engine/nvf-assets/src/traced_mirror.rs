@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 /// The def under which water.wesl and nif_material.wesl take the module `nvforever::path_tracing::mirror`.
 pub const TRACED_MIRROR_DEF: &str = "NVF_TRACED_MIRROR";
 
+/// Beside it, for a mark that lies on a surface ([`nif_marks`]): it takes the light traced on that surface.
+pub const TRACED_DECAL_DEF: &str = "NVF_TRACED_DECAL";
+
 /// The groups a mesh's pipeline has of its own: view, view arrays, mesh, material.
 pub const OWN_GROUPS: usize = 4;
 
@@ -40,14 +43,51 @@ fn with(descriptor: &mut RenderPipelineDescriptor, layouts: &[BindGroupLayoutDes
     }
 }
 
+/// [`opt_in`] for a mark on a surface.
+pub fn opt_in_mark(descriptor: &mut RenderPipelineDescriptor) {
+    opt_in(descriptor);
+    if let Some(fragment) = descriptor.fragment.as_mut().filter(|f| f.shader_defs.contains(&TRACED_MIRROR_DEF.into())) {
+        fragment.shader_defs.push(TRACED_DECAL_DEF.into());
+    }
+}
+
 /// Whether a NIF surface mirrors by traced rays: what is blended over the picture and stands on its own,
 /// as window and bottle glass does. Not what lies on another surface (decals, landscape layers), adds or
 /// multiplies its light, or is no glass by its kind; the shader looks at the roughness of the rest.
 pub fn nif_mirrors(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    !key.decal && stands_in(key, mesh_key)
+}
+
+/// Whether a NIF surface is a mark blended over another: dirt, blood, a stain, a poster's torn edge.
+pub fn nif_marks(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    key.decal && stands_in(key, mesh_key)
+}
+
+fn stands_in(key: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
     let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
     (blend == MeshPipelineKey::BLEND_ALPHA || blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
-        && !(key.decal || key.refract || key.first_person || key.add_linear || key.pipboy_screen)
+        && !(key.refract || key.first_person || key.add_linear || key.pipboy_screen)
         && !(key.terrain_layer || key.lod_terrain || key.skin || key.eye || key.hair || key.foliage)
+}
+
+/// Words of the textures of what is matter in the air or on a surface, drawn unlit: it scatters light
+/// and sends none. [observed: the 372 textures and emissive colours of the game's and its add-ons' unlit
+/// blended shapes and particles, crates/fnv-nif examples/unlit_blend_survey.rs]
+const MATTER: [&str; 32] = [
+    "smoke", "dust", "mist", "fog", "steam", "cloud", "haze", "sand", "wisp", "breath", "debris", "shrap", "rock", "splat", "fluid", "vomit", "blood", "spray", "water", "foam", "frost", "snow", "dryice",
+    "scorch", "grime", "dirt", "mud", "spill", "fish", "vulture", "propblur", "feather",
+];
+/// Words of what shines beside one of those: a fire's cloud, a sign's fog.
+const SHINES: [&str; 18] =
+    ["fire", "flame", "flash", "spark", "glow", "light", "laser", "beam", "plasma", "neon", "corona", "nuke", "holo", "elect", "tesla", "zap", "lava", "industr"];
+
+/// Whether an unlit effect with this texture is lit by the light there in a path traced run
+/// ([`crate::nif_material::NifSurface::soft`] w) [design]. What burns brighter than white is no question
+/// of this.
+pub fn scatters(texture: &str) -> bool {
+    let name = texture.rsplit(['\\', '/']).next().unwrap_or(texture).to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    has(&MATTER) && !has(&SHINES)
 }
 
 #[cfg(test)]
@@ -83,6 +123,31 @@ mod tests {
         let mut main = descriptor(&[]);
         opt_in(&mut main);
         assert_eq!(main, descriptor(&[]));
+    }
+
+    #[test]
+    fn a_mark_takes_its_own_def_beside_the_first() {
+        let key = NifSurfaceKey { decal: true, ..NifSurfaceKey::from(&NifSurface::default()) };
+        assert!(nif_marks(&key, MeshPipelineKey::BLEND_ALPHA) && !nif_mirrors(&key, MeshPipelineKey::BLEND_ALPHA));
+        assert!(!nif_marks(&key, MeshPipelineKey::BLEND_OPAQUE) && !nif_marks(&key, MeshPipelineKey::BLEND_MULTIPLY), "a cut-out road is in the picture's surfaces");
+        assert!(!nif_marks(&NifSurfaceKey { first_person: true, ..key }, MeshPipelineKey::BLEND_ALPHA));
+        // Without the layouts nothing is given, the mark's def neither.
+        let mut main = descriptor(&[]);
+        opt_in_mark(&mut main);
+        assert_eq!(main, descriptor(&[]));
+    }
+
+    #[test]
+    fn smoke_is_lit_and_fire_is_not() {
+        for matter in ["textures\\effects\\fxsmokesub.dds", "Textures/Effects/DustCloud01.dds", "textures\\effects\\nv\\waterspray.dds", "textures\\nvdlc01\\effects\\fogwall01.dds", "textures\\effects\\fxwisps02.dds"] {
+            assert!(scatters(matter), "{matter}");
+        }
+        for other in [
+            "", "textures\\effects\\explosionfireball01.dds", "textures\\effects\\fxglowysparks.dds", "textures\\effects\\nv\\lightfogscroll.dds", "textures\\effects\\fxnukecloud02.dds",
+            "textures\\weapons\\1handgrenadethrow\\lighterflame.dds", "textures\\dungeons\\smoke\\fxwhite.dds", "textures\\shared\\shadefade01.dds",
+        ] {
+            assert!(!scatters(other), "{other}");
+        }
     }
 
     #[test]

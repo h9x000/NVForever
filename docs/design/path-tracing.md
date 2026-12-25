@@ -25,7 +25,13 @@ between the opaque pass and the water (`PtPass`) [design]:
 4. **Composite**: the light added to the picture, through the fog, and the light in the air before it.
 
 Particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map follow as without
-it, and so do water and glass but for their light (next). The light is linear, in Physical lighting's
+it, and so do water and glass; the light of what is drawn there is traced too (next two sections).
+
+The first person's arms and weapon are surfaces as any other: drawn into the same targets, lit from where
+they are drawn: the depth prepass holds their own depth, where the main pass squeezes it in front of the world
+(first-person-depth.md), and `pt_unsqueezed` takes either. Their rays pass the player's body, which stands there, and meet the arms and the weapon
+themselves, which are in the scene on a mask of their own (`PT_MASK_ARMS`) that no other ray asks for. So a
+hand shades the grip; the wall and the mirror have the body's shadow and image. The light is linear, in Physical lighting's
 units, so Physical lighting is on with it whatever its row says.
 
 ## Water and glass
@@ -51,6 +57,28 @@ Which shapes: water, and what is blended by alpha and stands on its own (`nvf-as
 `nif_mirrors`). A rough one, as a cobweb, takes the light and sends no mirror ray. The scene's bind groups
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
+
+## Smoke, dust and marks
+
+Drawn over the picture too, they take their light from what is traced already, with no ray of their own
+[design]:
+
+- **Smoke, dust, mist, spray, debris** (unlit, blended or added particles and cards): the light in the air where
+  they are. Beside what a cell of the air sends to the eye, `pt_fog_light` keeps the mean light that comes to it
+  from every side, shadows and all; a white puff there sends as much each way, times `smoke` (2: at 1 the game's thin smoke is hardly seen). The
+  texture's shade on the screen is what a puff sends back, so grey is half and soot stays dark. So smoke is dark
+  in a dark room, bright in the sun, and red over a fire. They are as thick as they are drawn: the raster's display-value
+  factor on thin smoke is left out. Without air (`air=0`) they send the rays glass does.
+- **Which**: by the texture's name, as the original draws smoke and flames alike (`traced_mirror.rs` `scatters`),
+  and no brighter than white. What shines (flames, sparks, flashes, lasers, signs) stays as it is.
+  `cargo run -p fnv-nif --example unlit_blend_survey` lists what the game has.
+- **Marks** (blended decals of the models; blood, holes and scorches): the light traced at the same pixel, on the
+  surface they lie on, times the mark's own colour, and its highlight by the mark's own Fresnel weight. As noisy
+  as the surface about it, so what cleans the picture sees one surface. A mark farther than 8 units and 2 % of its
+  distance from what is behind it is lit by rays, as glass.
+- The air in front veils all of them.
+
+While path tracing is switched off in the running game they light as the raster does, as water and glass do.
 
 ## What aims the rays
 
@@ -162,6 +190,21 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
 
+All of this is the look **Neutral**. The window switches between it and others (`path_tracing/looks.rs`) [design:
+owner 2026-12-24]. A look is a table of numbers by `settings::tuned`'s names, laid under the player's own, and the
+picture's values; all are chosen by eye, and nothing is taken from the files of the games they are named after.
+
+- **Vanilla-like**: the original's colours and brightness on traced light: its Colour grade (`SkyState::graded`,
+  the number `grade`; it rests in every other look), its lamps' colours, all its fake lights, much ambient light without corners, hardly any haze.
+  Judged beside the raster picture, not beside the original.
+- **Inspired by Cyberpunk**: coloured lamps, signs that light the street, dark rooms with thick air, a wide glow.
+- **Inspired by The Witcher 3**: a warm low sun, haze in the distance, rich warm colours.
+- **Inspired by Resident Evil**: pale and dark, little light without a source, thick air, wide soft shadows.
+- **Inspired by GTA 6**: a strong sun under a blue sky, golden evenings, neon nights, the richest colours.
+
+In every look the contrast stays at 1 or below and the shadows are opened: above 1 the grade's contrast takes a dark
+corner below black [observed: the first round of tuning].
+
 ## The run's choice
 
 `path_tracing::settings::decide`, before the renderer is made: `--graphics-only path-tracing`, then the
@@ -243,16 +286,41 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Path tracing** off is the raster lighting as after a refusal: Physical lighting stays, and so does all
   else the start fixed. The scene's structures are kept up meanwhile, so this is no measure of the raster
   lighting's speed.
+- **Look** chooses one of the looks above, or one's own. One's own numbers lie over it whichever it is; **Reset all**
+  takes them away and leaves the look. **Ctrl+F11** goes to the next look without the window.
+- **F4 held** shows what "Hold F4 to see" names, without one's own numbers: another look, or path tracing off (which is
+  on instead where it was off). Let go, all is as before; so it is once anything else is changed. It works with the
+  window closed too, and rests where a game control is bound to F4.
 - **My changes** lays one's own numbers aside and takes them back.
 - The tabs: **Lights** (lamps, sun, sky, glowing things), **Shadows** (strength, softness, fill light,
   bounces, light through skin), **Air** (fog, window shafts, dust), **Picture** (the look), **Rays** (Ray
   Reconstruction, the reference, the light cache, the debug views), **Fakes** (what the game paints or
-  places to stand for light and shade, each from none to as the game has it).
+  places to stand for light and shade, each from none to as the game has it), **Scene** (below).
 - **Shadow strength** below 1 lets that much of a source's light through what stands before it
   (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
   so: it is there to try.
-- **Save** writes the numbers to `path-tracing-window.txt` in NVForever's home, read at the next start.
-  They are also logged at each close, as the aid `..._TUNE=` below takes them.
+- **Contact shade (AO)**: the bounced light is less in a corner by itself, for the rays that would bring it meet
+  something near that is dark too. The number is times that (`PtFrame::contact`, common.wgsl `pt_contact`): 1 is
+  what the rays find, bit for bit, above it corners and contacts go darker, below it lighter. It acts on what the
+  first diffuse ray from the seen surface brings back from nearer than its **reach** (70 units, a metre): not on
+  lamps, sun, glowing things and the open sky, not in reflections, and not in the light cache's cells, which other
+  surfaces read. Not real either. The shade painted into the game's surfaces has its rows under **Fakes**.
+- **Save** writes the look, what F4 shows and the numbers to `path-tracing-window.txt` in NVForever's home, read at the
+  next start. The numbers are also logged at each close, as the aid `..._TUNE=` below takes them.
+
+The tab **Scene** (`path_tracing/window/scene.rs`):
+
+- **My look 1 to 3** keep what is seen, the look with one's changes, and are written to the file at once.
+- **Time of day**, **Freeze time** and **Weather** (those of the region, then the climate's), outdoors: the sky's previews
+  (`SkyState::set_preview_hour`, `set_preview_weather`). They are the sky's alone. The game's clock goes on, and saves,
+  scripts and Code Mods' hour are the game's; the weather the save keeps is the one the game has (`real_weather`).
+  Code Mods do read the weather that is shown. They stay while the window is closed. "As the game has it", Freeze time
+  off, a door into a room and another worldspace end them; a script that sets or releases a weather ends the weather's.
+- **Take a picture**: without the window, and without the HUD if asked, into the Screenshot key's folder, with a strip
+  that says the look, the fake lights, the place, the hour and the weather.
+- **GPU time of the passes**: the means of the light cache, the rays, the air, the denoiser or Ray Reconstruction and the
+  composite, from the timestamps of the frame split's row (perf_overlay/split.rs), which are taken only while the
+  box is ticked and the window open. The scene's structures are not in it.
 
 Every number is `settings::tuned(name, own)`, asked each time it is used: that is what makes it live. Those
 read once, as a material or a model is made (`albedo`, `relief`), have no row.
@@ -279,8 +347,12 @@ None of these has been run together with path tracing yet, but for the weathers 
 
 ## Limits
 
-- Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
-  adds its light, refracts or is held in first person), without shadows, since no shadow maps are drawn
+- Raster lamps and the sun still light the rest of what is blended (hair without a dither, lit shapes that add
+  their light, what refracts, and a scope's glass or another blended part held in first person), without
+  shadows, since no shadow maps are drawn [design].
+- A mark's own relief shows in its highlight alone: its diffuse light is that of the surface under it. Smoke has
+  no lit and shaded side of its own, and casts no shadow [design].
+- An arm or a barrel that reaches into a wall takes the light on the wall's face: the depth there is the wall's
   [design].
 - What water and glass mirror has no true bounce light, only an estimate; panes are not seen in it, nor
   other water in water [design].
@@ -292,7 +364,7 @@ None of these has been run together with path tracing yet, but for the weathers 
   highlight over it, so its light is there twice; rougher surfaces have the highlight alone [design].
 - The denoiser's history and the light cache's memory are counted in frames, so light that goes out unannounced
   fades more slowly, in seconds, at a low frame rate.
-- Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
+- Flames and what else shines by itself are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache follows a change it is told of within 2 % in 30 frames. One it must find out by itself takes
@@ -313,7 +385,7 @@ None of these has been run together with path tracing yet, but for the weathers 
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
-- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare; `rest`: by
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water, glass, smoke and marks keep the raster's light, to compare; `rest`: by
   the path they take while path tracing is switched off.
 - `NVF_PLAY_DEBUG_PATH_TRACING_WATER_GUIDES=0`: Ray Reconstruction gets the guides, depth and motion of what
   lies behind the water, to compare.
@@ -333,7 +405,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
-- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on`: what the window is asked, by
+- `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
+  `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by
   the world aids' seconds (also `close`, `aside`, `back`, `reset`, `save`).
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
@@ -341,7 +414,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`.
+  `dust-patches`, `dust-height`, `dust-storm`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray
 Reconstruction and the window.

@@ -65,7 +65,7 @@ fn pt_glow_through(start: vec3<f32>, point: vec3<f32>, tmin: f32, skip: u32) -> 
     if end <= tmin {
         return vec3(1.0);
     }
-    return pt_light_through(start, to / reach, tmin, end, PT_MASK_ALL & ~skip);
+    return pt_light_through(start, to / reach, tmin, end, pt_rays(PT_MASK_ALL, skip));
 }
 
 struct PtSource { dir: vec3<f32>, reach: f32, light: vec3<f32>, glow: bool, point: vec3<f32> }

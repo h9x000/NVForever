@@ -81,6 +81,11 @@ same treatment anyway.
 
 ## 3. Readers of the depth prepass
 
+[observed 2026-12-25] The main camera's prepass does not: `first_person_depth` asks for a view key that names a
+perspective projection, and a camera's prepass key names none (vendored bevy_pbr `prepass_view_key`), so the
+arms' own depth is there, behind the squeezed one the main pass writes. The table is what was meant; changing it
+changes the raster's picture and is left open.
+
 The prepass holds the squeezed depth, so water and blended world shapes (smoke, glow
 cards) are not drawn over the arms. The passes that turn the prepass into distances:
 

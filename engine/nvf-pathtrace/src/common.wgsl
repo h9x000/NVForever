@@ -33,6 +33,13 @@ const PT_MOST_LIGHT: f32 = 8000.0;
 // nif_material.rs FIRST_PERSON_DEPTH_SHARE (first_person_depth.wesl).
 const PT_FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;
 
+// The instances a surface's rays meet: `mask` less what it says they pass (`PtVertex::skip`). Those of
+// the first person's arms and weapon pass the player's body, which stands where they are drawn, and
+// meet the arms themselves; no other ray knows of these.
+fn pt_rays(mask: u32, skip: u32) -> u32 {
+    return (mask & ~skip) | select(0u, PT_MASK_ARMS, skip == PT_MASK_PLAYER);
+}
+
 fn pt_luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -87,8 +94,13 @@ fn pt_kind(s1: vec4<f32>) -> u32 {
     return u32(round(s1.a * 3.0));
 }
 
+// The depth prepass holds the first person's depth as it is (nif_material.rs `first_person_depth` leaves a
+// view alone whose key names no projection, and a camera's prepass key names none), the main pass's is
+// squeezed: told apart by the share itself, as first_person_depth.wesl `unsqueeze` does. Taken for squeezed,
+// a depth that is not lies behind the eye.
 fn pt_unsqueezed(depth: f32, kind: u32) -> f32 {
-    return select(depth, 1.0 - (1.0 - depth) / PT_FIRST_PERSON_DEPTH_SHARE, kind == PT_KIND_FIRST_PERSON);
+    let squeezed = kind == PT_KIND_FIRST_PERSON && depth > 1.0 - PT_FIRST_PERSON_DEPTH_SHARE;
+    return select(depth, 1.0 - (1.0 - depth) / PT_FIRST_PERSON_DEPTH_SHARE, squeezed);
 }
 
 fn pt_ndc(at: vec2<f32>) -> vec2<f32> {
@@ -359,4 +371,13 @@ fn pt_random2() -> vec2<f32> {
         bits = pt_sobol(pt_frame.frame, pt_hash(2u * d + 1u)) + pt_sobol(pt_random.curve, pt_hash(2u * d + 2u));
     }
     return vec2<f32>(bits >> vec2(8u)) * (1.0 / 16777216.0);
+}
+
+// What a diffuse ray from the seen surface brings back from `way` units off is worth: PtFrame's `contact`.
+// 1 from its reach on, and 1 everywhere where it is 0.
+fn pt_contact(way: f32) -> f32 {
+    if pt_frame.contact == 0.0 {
+        return 1.0;
+    }
+    return max(0.0, 1.0 - pt_frame.contact * (1.0 - smoothstep(0.0, pt_frame.contact_reach, way)));
 }
