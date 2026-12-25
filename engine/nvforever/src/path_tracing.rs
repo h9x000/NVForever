@@ -20,9 +20,6 @@
 //! The kernels, and the layouts the parts share (`contract.wgsl`, `layout`), are in the crate
 //! nvf-pathtrace.
 
-// Until the parts are merged: each is written against the others' items.
-#![allow(dead_code)]
-
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};

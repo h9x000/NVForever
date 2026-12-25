@@ -62,20 +62,18 @@ pub(crate) struct Frame {
     pub(super) shown: u32,
 }
 
-/// The formats of [`Signals`].
-pub(crate) const SIGNAL_FORMAT: wgpu::TextureFormat = trace::SIGNAL_FORMAT;
-
-/// Render world: the tracer's results and the denoiser's, each of [`Frame::size`], single-sampled.
-/// rgb is light with the surface's own colour divided out: `diffuse` is multiplied by
-/// base x (1 - metallic), `specular` by the split-sum weight of F0 and roughness (common.wgsl
+/// Render world: the tracer's results and the denoiser's, each of [`Frame::size`], single-sampled, of
+/// `nvf_pathtrace::trace::SIGNAL_FORMAT`. rgb is light with the surface's own colour divided out: diffuse
+/// light is multiplied by base x (1 - metallic), specular by the split-sum weight of F0 and roughness (common.wgsl
 /// `pt_specular_weight`); a is the first bounce's hit distance in units (0: none, 60000: the sky).
 #[derive(Resource, Clone)]
 pub(crate) struct Signals {
     pub(crate) size: UVec2,
-    pub(crate) diffuse: wgpu::TextureView,
     pub(crate) specular: wgpu::TextureView,
-    /// The traced ones again while the denoiser rests.
+    /// The traced ones again while the denoiser rests. For the light on what is blended over the picture.
+    #[allow(dead_code)]
     pub(crate) denoised_diffuse: wgpu::TextureView,
+    #[allow(dead_code)]
     pub(crate) denoised_specular: wgpu::TextureView,
 }
 
@@ -370,7 +368,7 @@ fn prepare(
             (None, Some(sums)) => [&sums.diffuse, &sums.specular],
             (None, None) => [&raw.diffuse, &raw.specular],
         };
-        commands.insert_resource(Signals { size, diffuse: raw.diffuse.clone(), specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
+        commands.insert_resource(Signals { size, specular: raw.specular.clone(), denoised_diffuse: diffuse.clone(), denoised_specular: specular.clone() });
     }
     work.past = Some(Past { view, camera, size, origin, shot });
 }

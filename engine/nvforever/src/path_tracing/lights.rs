@@ -329,7 +329,6 @@ pub(crate) struct LightTable {
     /// The words the buffers hold.
     info_words: Vec<u32>,
     lamp_words: Vec<u32>,
-    generation: u64,
     glow_gain: f32,
     watch: super::steps::Steps,
     /// Goes up when the light changed at once.
@@ -361,11 +360,6 @@ impl LightTable {
     /// How many times brighter a glowing surface is to a ray now.
     pub(super) fn glow_gain(&self) -> f32 {
         self.glow_gain
-    }
-
-    /// Goes up when one of the three is another one: group 1 is made again.
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
     }
 }
 
@@ -436,13 +430,9 @@ fn prepare(world: &mut World) {
     let (device, queue) = (world.resource::<RenderDevice>().clone(), world.resource::<RenderQueue>().clone());
     let mut table = world.resource_mut::<LightTable>();
     let table = &mut *table;
-    if table.made.is_none() {
-        table.generation += 1;
-    }
     let made = table.made.get_or_insert_with(|| make(&device, &queue));
     if made.sky.as_ref().map(|s| s.0.id()) != sky.as_ref().map(|s| s.0.id()) {
         made.sky = sky;
-        table.generation += 1;
     }
     if table.info_words != info {
         queue.write_buffer(&made.info, 0, &layout::bytes(&info));
