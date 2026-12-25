@@ -97,10 +97,11 @@ Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the su
   and McCarran terminal, 2026-12-24]. Once filled, the picture is
   within 1 % of the brightness the same sampling has with ten bounces, still and in motion (`pt-check denoised`), and
   0.7 to 3.7 % darker than plain paths of ten bounces (`pt-check cached`) [observed].
-  The reference does without it. A path goes on past a cell younger than 16 frames, which weighs its newer samples
-  more. A cell whose last samples leave its mean moves to where they are, by itself; where a lamp near the eye, the
+  The reference does without it. A path goes on past a cell with samples of fewer than 16 frames, which weighs its
+  newer samples more. A cell whose last samples leave its mean moves to where they are, by itself; where a lamp near the eye, the
   sun, the sky or the glow changes for 8 frames (`steps.rs`), or `steps::tell()` was called, all cells start over and
-  their old light serves only where a path ends anyway [design].
+  their old light serves only where a path ends anyway [design]. For 60 frames from then (`PT_FRAME_WARY`) a cell
+  needs more samples to be believed, since the first ones still see the old light.
 
 ## The air
 
@@ -154,6 +155,12 @@ Reconstruction or the upscaler.
   a deck's brightest places to nearly the whole sun. Three fifths of what it takes come down as the deck's own even
   light, a little warm and brightest overhead: an overcast noon is soft and grey, not dusk. The low sun's gain
   (`low-sun-gain`), made for a clear evening, goes as the deck closes.
+- **That light keeps to the haze** the eye takes for the sky, by day [design: by eye]. Some weathers paint their
+  sun black at noon and would leave black ground under a grey sky, so a deck sends at least 0.28 over pi, half of it
+  with the sun at the horizon, but at most four times what a sky as bright as the haze would. Others have an evening
+  sun brighter than their air: toward the horizon a deck sends at most 0.7 times what the haze's brightness gives.
+- **At night** the look's dark dome is only seen: the picture's march dims the clouds by it, the cube is composed
+  from the undimmed ones, and `sky_scale` takes the dimming back out for the clear sky.
 
 ## The look
 
@@ -400,7 +407,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
-  `deck-light` (what of the rest comes down again) and `cloud-shade` (times the clouds' map).
+  `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
+  `cloud-shade` (times the clouds' map).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,

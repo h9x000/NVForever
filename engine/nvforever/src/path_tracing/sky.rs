@@ -43,11 +43,11 @@ pub(super) const DECK_LIGHT: f32 = 0.6;
 /// By day a closed deck sends a level ground at least so much light, over pi, that nothing in its shade is
 /// crushed, half of it with the sun at the horizon; but no more than [`DECK_DIM`] times what a sky as bright as
 /// the haze before it would. Some weathers paint their sun black at noon [observed: UrbanOvercast].
-const DECK_LEAST: f32 = 0.28;
+pub(super) const DECK_LEAST: f32 = 0.28;
 const DECK_DIM: f32 = 4.0;
 /// With the sun at the horizon a deck sends at most so many times what a sky as bright as the haze before it
 /// would [design: by eye]: some weathers' evening sun is brighter than their air [observed: UrbanOvercast].
-const DECK_MOST: f32 = 0.7;
+pub(super) const DECK_MOST: f32 = 0.7;
 /// Seconds the sky takes for about two thirds of the way to its new state.
 const FOLLOWS: f32 = 0.4;
 /// Frames the sky is taken as it is after a change at once: the clouds' cube comes some frames later.
