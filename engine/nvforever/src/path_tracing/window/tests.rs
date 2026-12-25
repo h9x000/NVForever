@@ -38,6 +38,26 @@ fn every_row_starts_at_its_own_number_and_can_show_it() {
     assert_eq!(rows(3).len(), KEYS.len());
 }
 
+/// A row nobody asks for moves nothing but its own slider. The look's rows are read as a group
+/// (look.rs, by [`PREFIX`]).
+#[test]
+fn every_row_has_a_reader() {
+    fn sources(folder: &std::path::Path, out: &mut String) {
+        for entry in std::fs::read_dir(folder).expect("the sources").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("path_tracing/window.rs") {
+                out.push_str(&std::fs::read_to_string(&path).expect("a source file"));
+            }
+        }
+    }
+    let mut text = String::new();
+    sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut text);
+    let unread: Vec<String> = all().map(|r| r.name).filter(|n| !n.starts_with(PREFIX) && !text.contains(&format!("tuned(\"{n}\""))).collect();
+    assert!(unread.is_empty(), "rows without a reader: {unread:?}");
+}
+
 /// A window on a headless egui: what a click asks is done, as between two frames.
 struct Bench(Headless, Window, LiveTool, ToolPanel);
 

@@ -509,6 +509,24 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         assert!(!PATH.contains("pt_info.sun_light") && PATH.matches("pt_sun_light(v.position)").count() == 2);
     }
 
+    /// SPIR-V leaves smoothstep undefined where its first edge is not below its second.
+    #[test]
+    fn every_smoothstep_rises() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for path in std::fs::read_dir(folder).expect("the sources").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wgsl")) {
+            let text = std::fs::read_to_string(&path).expect("a shader");
+            for call in text.split("smoothstep(").skip(1) {
+                let mut edges = call.split(',').map(|e| e.trim().trim_start_matches("vec2(").trim_end_matches(')').parse::<f32>());
+                if let (Some(Ok(from)), Some(Ok(to))) = (edges.next(), edges.next()) {
+                    seen += 1;
+                    assert!(from < to, "{}: smoothstep({from}, {to}, ..)", path.display());
+                }
+            }
+        }
+        assert!(seen >= 10, "{seen}: they are found");
+    }
+
     #[test]
     fn the_flags_and_views_are_the_shaders() {
         for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY)] {
