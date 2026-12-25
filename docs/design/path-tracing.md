@@ -57,6 +57,28 @@ Which shapes: water, and what is blended by alpha and stands on its own (`nvf-as
 come after the four of a mesh's pipeline, set by a hook in the vendored bevy_render
 (`NvfPassBindGroups`); a view other than the world's gets an empty scene and lights as the raster does.
 
+## Smoke, dust and marks
+
+Drawn over the picture too, they take their light from what is traced already, with no ray of their own
+[design]:
+
+- **Smoke, dust, mist, spray, debris** (unlit, blended or added particles and cards): the light in the air where
+  they are. Beside what a cell of the air sends to the eye, `pt_fog_light` keeps the mean light that comes to it
+  from every side, shadows and all; a white puff there sends as much each way, times `smoke` (2: at 1 the game's thin smoke is hardly seen). The
+  texture's shade on the screen is what a puff sends back, so grey is half and soot stays dark. So smoke is dark
+  in a dark room, bright in the sun, and red over a fire. They are as thick as they are drawn: the raster's display-value
+  factor on thin smoke is left out. Without air (`air=0`) they send the rays glass does.
+- **Which**: by the texture's name, as the original draws smoke and flames alike (`traced_mirror.rs` `scatters`),
+  and no brighter than white. What shines (flames, sparks, flashes, lasers, signs) stays as it is.
+  `cargo run -p fnv-nif --example unlit_blend_survey` lists what the game has.
+- **Marks** (blended decals of the models; blood, holes and scorches): the light traced at the same pixel, on the
+  surface they lie on, times the mark's own colour, and its highlight by the mark's own Fresnel weight. As noisy
+  as the surface about it, so what cleans the picture sees one surface. A mark farther than 8 units and 2 % of its
+  distance from what is behind it is lit by rays, as glass.
+- The air in front veils all of them.
+
+While path tracing is switched off in the running game they light as the raster does, as water and glass do.
+
 ## What aims the rays
 
 Made anew each frame ahead of the paths (`nvf-pathtrace/src/aim.rs`), for the surfaces and the air [design]:
@@ -242,7 +264,7 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
 - Glass and other blends without a cut cast no shadow (what no ray meets is counted in the log of
   `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
-- Particles and what else is blended without rays are drawn after the air and are not veiled by it. A window's shaft
+- Flames and what else shines by itself are drawn after the air and are not veiled by it. A window's shaft
   lights the air alone, not the floor it falls on [design].
 - A glowing surface whose vertices move (skinned, leaves) is not listed: the paths' rays alone find it.
 - The light cache starts empty after loading: in a closed box the picture is 6 % too dark after 64 frames and
@@ -258,7 +280,7 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 
 - `NVF_PLAY_DEBUG_PATH_TRACING=1`: asks for path tracing whatever the row says (with `--play`).
-- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water and glass keep the raster's light, to compare; `rest`: by
+- `NVF_PLAY_DEBUG_PATH_TRACING_MIRROR=0`: water, glass, smoke and marks keep the raster's light, to compare; `rest`: by
   the path they take while path tracing is switched off.
 - `NVF_PLAY_DEBUG_PATH_TRACING_WATER_GUIDES=0`: Ray Reconstruction gets the guides, depth and motion of what
   lies behind the water, to compare.
@@ -280,7 +302,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-room` and `air-sky` (the share taken of what comes from every side), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`.
+  `dust-patches`, `dust-height`, `dust-storm`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  puff's; 2 by itself).
 
 A picture from the command line needs `--play` and `--graphics-only path-tracing`; test runs otherwise
 start in the vanilla look.

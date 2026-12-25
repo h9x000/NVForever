@@ -1,6 +1,7 @@
-//! Water and glass in a path traced run: drawn after the traced light is in the picture, they take their
-//! own from the same scene by rays in their fragment shaders (nvf-pathtrace `mirror.wgsl`; which
-//! pipelines: nvf-assets `traced_mirror.rs`). The groups those read are set in every pass of a sorted
+//! Water, glass, smoke and marks in a path traced run: drawn after the traced light is in the picture,
+//! they take their own from the same scene in their fragment shaders, by rays, from the air's grid or from
+//! the traced light under them (nvf-pathtrace `mirror.wgsl`; which pipelines: nvf-assets
+//! `traced_mirror.rs`). The groups those read are set in every pass of a sorted
 //! phase (bevy_render `NvfPassBindGroups`): the world view's hold the scene, every other view's an empty
 //! one, with which the shaders light as the raster does.
 
@@ -17,7 +18,7 @@ use bevy::shader::Shader;
 use nvf_pathtrace::mirror::{layouts, module, Mirror, GROUPS, LEAST_GROUPS};
 
 use super::fog::AirWork;
-use super::frame::{Frame, FramePrepared};
+use super::frame::{Frame, FramePrepared, Signals};
 use super::scene::{SceneBindings, SceneSystems};
 
 /// Where the shaders import the module from.
@@ -35,11 +36,15 @@ struct Module(#[allow(dead_code)] Handle<Shader>);
 #[derive(Resource)]
 struct Mirrors {
     mirror: Mirror,
-    /// The frame's uniform and its air, and the group made of them.
-    frame: Option<((wgpu::Buffer, Option<wgpu::TextureView>), wgpu::BindGroup)>,
+    /// What the frame's group was made of, and the group: of the last frames, whose air is in two grids by
+    /// turns.
+    frames: Vec<(Made, wgpu::BindGroup)>,
     /// The developer aid's `rest`.
     rest: bool,
 }
+
+/// The frame's uniform, its air's sum and mean, its traced light.
+type Made = (wgpu::Buffer, Option<[wgpu::TextureView; 2]>, Option<[wgpu::TextureView; 2]>);
 
 pub(super) fn build(app: &mut App) {
     if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
@@ -77,24 +82,35 @@ fn start(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQue
         }
     };
     nvf_assets::traced_mirror::set(layouts().into_iter().map(|(label, entries)| BindGroupLayoutDescriptor::new(label, &entries)).collect());
+    let _ = bevy::pbr::decal::NVF_TRACED_DECALS.set(nvf_assets::traced_mirror::opt_in);
     commands.insert_resource(NvfPassBindGroups { first: GROUPS[0], view: None, others: mirror.without.to_vec() });
-    commands.insert_resource(Mirrors { mirror, frame: None, rest: aid.is_some_and(|v| v.trim() == "rest") });
+    commands.insert_resource(Mirrors { mirror, frames: Vec::new(), rest: aid.is_some_and(|v| v.trim() == "rest") });
     // The last run's pipelines of water and glass can be made ahead.
     if let Some(list) = pipelines.pipeline_manifest() {
         list.admit_ray_queries();
     }
 }
 
-fn prepare(mut mirrors: ResMut<Mirrors>, mut groups: ResMut<NvfPassBindGroups>, frame: Option<Res<Frame>>, scene: Option<Res<SceneBindings>>, air: Res<AirWork>, device: Res<RenderDevice>) {
+fn prepare(mut mirrors: ResMut<Mirrors>, mut groups: ResMut<NvfPassBindGroups>, (frame, signals): (Option<Res<Frame>>, Option<Res<Signals>>), scene: Option<Res<SceneBindings>>, air: Res<AirWork>, device: Res<RenderDevice>) {
     let mirrors = &mut *mirrors;
     groups.view = frame.zip(scene).filter(|_| super::on() && !mirrors.rest).map(|(frame, scene)| {
-        let of = (frame.uniform.clone(), air.held().map(|air| air.sum().clone()));
-        if mirrors.frame.as_ref().is_none_or(|(held, _)| *held != of) {
-            mirrors.frame = Some((of, mirrors.mirror.frame(device.wgpu_device(), &frame.uniform, air.held())));
-        }
-        let own = mirrors.frame.iter().map(|(_, group)| group);
-        (frame.view, own.chain([&scene.scene, &scene.arrays]).cloned().collect())
+        // A frame that is not traced leaves the textures as an older one filled them.
+        let signal = signals.filter(|_| frame.traced).map(|s| [s.denoised_diffuse.clone(), s.denoised_specular.clone()]);
+        let of: Made = (frame.uniform.clone(), air.held().map(|(air, mean)| [air.sum().clone(), mean.clone()]), signal);
+        let at = mirrors.frames.iter().position(|(held, _)| *held == of).unwrap_or_else(|| {
+            let group = mirrors.mirror.frame(device.wgpu_device(), &frame.uniform, air.held(), of.2.as_ref().map(|[a, b]| [a, b]));
+            // The older of two goes, and with it the textures it held.
+            if mirrors.frames.len() > 1 {
+                mirrors.frames.remove(0);
+            }
+            mirrors.frames.push((of, group));
+            mirrors.frames.len() - 1
+        });
+        (frame.view, vec![mirrors.frames[at].1.clone(), scene.scene.clone(), scene.arrays.clone()])
     });
+    if groups.view.is_none() {
+        mirrors.frames.clear();
+    }
 }
 
 #[cfg(test)]
@@ -102,10 +118,11 @@ mod tests {
     use super::*;
     use crate::mesh_blend_shader_tests::{compose, declaration_difference, declarations, sources, vendored_modules};
     use bevy::shader::ShaderDefVal;
-    use nvf_assets::traced_mirror::{OWN_GROUPS, TRACED_MIRROR_DEF};
+    use nvf_assets::traced_mirror::{OWN_GROUPS, TRACED_DECAL_DEF, TRACED_MIRROR_DEF};
 
     const WATER: &str = "embedded://nvforever/water.wesl";
     const NIF: &str = "embedded://nvf_assets/nif_material.wesl";
+    const DECAL: &str = "embedded://bevy_pbr/render/pbr.wesl";
 
     fn modules() -> Vec<(String, String)> {
         let mut modules = vendored_modules();
@@ -150,6 +167,10 @@ mod tests {
             (WATER, vec!["NVF_WATER_PHYSICAL"]),
             (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA"]),
             (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_PREMULTIPLIED_ALPHA", "PREMULTIPLY_ALPHA", "DISTANCE_FOG"]),
+            (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA", TRACED_DECAL_DEF, "DEPTH_PREPASS", "STANDARD_MATERIAL_NORMAL_MAP", "VERTEX_TANGENTS"]),
+            (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA", TRACED_DECAL_DEF, "DISTANCE_FOG"]),
+            (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA", "NVF_SOFT_FADE", "DEPTH_PREPASS", "VERTEX_COLORS"]),
+            (DECAL, vec!["FORWARD_DECAL", "DEPTH_PREPASS", "BLEND_ALPHA", "STANDARD_MATERIAL_NORMAL_MAP", "VERTEX_TANGENTS"]),
             (NIF, vec!["NVF_PHYSICAL_PBR", "NVF_BLENDED", "BLEND_ALPHA", "NVF_OUTFIT", "NVF_SOFT_FADE", "DEPTH_PREPASS", "STANDARD_MATERIAL_NORMAL_MAP", "VERTEX_TANGENTS"]),
         ]
     }
@@ -159,7 +180,7 @@ mod tests {
     fn without_the_def_the_shaders_are_as_they_were() {
         let now = modules();
         let mut then = now.clone();
-        for path in [WATER, NIF] {
+        for path in [WATER, NIF, DECAL] {
             let (_, text) = then.iter_mut().find(|(p, _)| p == path).unwrap();
             assert!(text.contains(TRACED_MIRROR_DEF));
             *text = before(text);

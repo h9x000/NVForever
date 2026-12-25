@@ -67,6 +67,9 @@ const FOLLOWS: f32 = 4.0;
 const FORWARD: f32 = 0.76;
 const FORWARD_INDOORS: f32 = 0.5;
 pub(super) const EVEN: f32 = 0.15;
+/// How bright smoke and dust are drawn, against a white puff in the light there [design]: at 1 the game's
+/// thin smoke is hardly seen.
+const SMOKE: f32 = 2.0;
 
 /// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
@@ -219,7 +222,7 @@ impl Place<'_, '_> {
         if amount <= 0.0 {
             return None;
         }
-        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, ..NO_AIR };
+        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             let extinction = room(cell) * tuned("air-indoors", 1.0) * amount;
             // A clean room has none.
@@ -260,7 +263,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, even: 0.0, room: 0.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -281,9 +284,9 @@ pub(super) struct AirWork {
 }
 
 impl AirWork {
-    /// The grid as it stands: this frame's air once that is recorded.
-    pub(super) fn held(&self) -> Option<&Air> {
-        self.fog.as_ref().map(Fog::air)
+    /// The grid as it stands and the mean light in its cells: this frame's once that is recorded.
+    pub(super) fn held(&self) -> Option<(&Air, &wgpu::TextureView)> {
+        self.fog.as_ref().map(|fog| (fog.air(), fog.mean_next()))
     }
 
     /// Frame `number`'s air.

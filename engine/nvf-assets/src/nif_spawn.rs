@@ -2049,7 +2049,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     if !props.shadow_patch && crate::nif_material::soft_intersections(alpha_mode, props.unlit, props.refraction.is_some(), burns(props)) {
         let extent = mesh_extent(mesh);
         let side = if billboard_glow_card(props) && !props.scale_animated && !props.skinned { extent } else { 0.0 };
-        material.extension.soft = Vec4::new(crate::nif_material::soft_distance(extent), side, 0.0, 0.0);
+        let smoke = props.textures.first().is_some_and(|t| crate::traced_mirror::scatters(t));
+        material.extension.soft = Vec4::new(crate::nif_material::soft_distance(extent), side, 0.0, f32::from(smoke));
     }
     if let Some(strength) = props.refraction {
         refraction_material(&mut material, strength, props.fire_period);

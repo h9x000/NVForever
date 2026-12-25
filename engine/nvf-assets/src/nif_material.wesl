@@ -112,9 +112,10 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_pt::nvf_pt_look_skin;
 @if(NVF_PT && !PREPASS_PIPELINE && VERTEX_COLORS && !REFRACT) import nvf_assets::surface_pt::nvf_pt_lifted;
 @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::MARK_PT_SKIN;
-// Path tracing: what is seen through is lit and mirrored by traced rays (nvf_assets traced_mirror.rs;
-// nvf-pathtrace mirror.wgsl).
-@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass};
+// Path tracing: what is seen through is lit and mirrored by traced rays, smoke by the light in the air and,
+// under NVF_TRACED_DECAL, a mark by the light traced on the surface under it (nvf_assets
+// traced_mirror.rs; nvf-pathtrace mirror.wgsl).
+@if(NVF_TRACED_MIRROR) import nvforever::path_tracing::mirror::{pt_mirror_on, pt_mirror_glass, pt_mirror_mark, pt_mirror_smoke};
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -1928,7 +1929,10 @@ fn nif_fragment(
             let nvf_mirror_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
             var nvf_mirror_glow = pbr_input.material.emissive.rgb * mix(1.0, view.exposure, pbr_input.material.emissive.a);
             @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) nvf_mirror_glow += hot_e;
-            out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)), nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED);
+            @if(NVF_TRACED_DECAL && DEPTH_PREPASS) let nvf_mark_behind = prepass_utils::prepass_depth(in.position, 0u);
+            @if(NVF_TRACED_DECAL && !DEPTH_PREPASS) let nvf_mark_behind = 0.0;
+            @if(NVF_TRACED_DECAL) out.color = pt_mirror_mark(in.position.xy, nvf_mark_behind, in.world_position.xyz, pbr_input.N, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)));
+            @if(!NVF_TRACED_DECAL) out.color = pt_mirror_glass(in.world_position.xyz, pbr_input.N, pbr_input.world_normal, view.world_position.xyz, pbr_input.material.base_color, nvf_mirror_glow, pbr_input.material.perceptual_roughness, max(pbr_input.material.reflectance.r, max(pbr_input.material.reflectance.g, pbr_input.material.reflectance.b)), nvf_mirror_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED);
         }
         // NVForever path tracing surfaces: all four targets, in place of the two writers above; the
         // arms and weapon too. The holes' edge band is a colour of its own in the picture (below),
@@ -1979,6 +1983,19 @@ fn nif_fragment(
                 }
             } else {
                 out.color = vec4(hot_light(vec3(0.0), unlit_e), out.color.a);
+            }
+        }
+        // Path tracing [design]: smoke, dust and their like shine by no light of their own
+        // (NifSurface::soft w), so they take the light there; as thick as they are drawn, without the
+        // display values' factor below, or thin smoke would only darken.
+        @if(NVF_TRACED_MIRROR) if surface.soft.w > 0.5 && pt_mirror_on() {
+            let nvf_smoke_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+            @if(!NVF_TRACED_DECAL) out.color = pt_mirror_smoke(in.world_position.xyz, view.world_position.xyz, out.color, nvf_smoke_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
+            @if(NVF_TRACED_DECAL && DEPTH_PREPASS) let nvf_mark_behind = prepass_utils::prepass_depth(in.position, 0u);
+            @if(NVF_TRACED_DECAL && !DEPTH_PREPASS) let nvf_mark_behind = 0.0;
+            @if(NVF_TRACED_DECAL) out.color = pt_mirror_mark(in.position.xy, nvf_mark_behind, in.world_position.xyz, pbr_input.world_normal, view.world_position.xyz, saturate(out.color), vec3(0.0), 1.0, 0.0);
+            if nvf_smoke_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
+                out.color = vec4(out.color.rgb / max(blend_colour_scale(out.color.a), 1e-3), out.color.a);
             }
         }
     }
