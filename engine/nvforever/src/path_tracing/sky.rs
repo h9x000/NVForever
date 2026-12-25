@@ -40,6 +40,14 @@ const DECK_SUN: f32 = 0.25;
 /// The part of what the deck takes from the sun that comes down as the deck's own even light [design: by eye;
 /// the weather has dimmed the sun by itself already].
 pub(super) const DECK_LIGHT: f32 = 0.6;
+/// By day a closed deck sends a level ground at least so much light, over pi, that nothing in its shade is
+/// crushed, half of it with the sun at the horizon; but no more than [`DECK_DIM`] times what a sky as bright as
+/// the haze before it would. Some weathers paint their sun black at noon [observed: UrbanOvercast].
+pub(super) const DECK_LEAST: f32 = 0.28;
+const DECK_DIM: f32 = 4.0;
+/// With the sun at the horizon a deck sends at most so many times what a sky as bright as the haze before it
+/// would [design: by eye]: some weathers' evening sun is brighter than their air [observed: UrbanOvercast].
+pub(super) const DECK_MOST: f32 = 0.7;
 /// Seconds the sky takes for about two thirds of the way to its new state.
 const FOLLOWS: f32 = 0.4;
 /// Frames the sky is taken as it is after a change at once: the clouds' cube comes some frames later.
@@ -57,13 +65,18 @@ pub(super) struct Overhead {
     /// How closed the deck is, 0 to 1, and how much cloud there is, both eased.
     deck: f32,
     amount: f32,
+    /// The brightness of the haze before it, which the eye takes for the sky; how low the sun is, 0 to 1 at the
+    /// horizon, and how much of a night it is.
+    haze: f32,
+    low: f32,
+    night: f32,
     /// The part of the way to the sky's state now that this frame goes.
     share: f32,
 }
 
 impl Default for Overhead {
     fn default() -> Self {
-        Self { flat: ([0.0; 3], 0.0), deck: 0.0, amount: 0.0, share: 1.0 }
+        Self { flat: ([0.0; 3], 0.0), deck: 0.0, amount: 0.0, haze: 0.0, low: 0.0, night: 0.0, share: 1.0 }
     }
 }
 
@@ -74,11 +87,18 @@ impl Overhead {
     }
 
     /// The deck's light straight overhead (light.wgsl `pt_miss`) under a sun of brightness `sun` whose height has
-    /// the sine `sine`: a level ground gets [`DECK_LIGHT`] of what the deck takes from it. The standard overcast
-    /// sky lights level ground with 7 pi / 9 of its zenith.
+    /// the sine `sine`: a level ground gets [`DECK_LIGHT`] of what the deck takes from it, within what the haze
+    /// before it allows ([`DECK_LEAST`], [`DECK_MOST`]). The standard overcast sky lights level ground with
+    /// 7 pi / 9 of its zenith.
     pub(super) fn light(&self, sun: f32, sine: f32) -> f32 {
         let taken = (1.0 - self.sun_left()) * sun * sine.max(0.0);
-        tuned("deck-light", DECK_LIGHT).max(0.0) * taken * 9.0 / (7.0 * std::f32::consts::PI)
+        let sent = tuned("deck-light", DECK_LIGHT).max(0.0) * taken * 9.0 / (7.0 * std::f32::consts::PI);
+        let low = self.low;
+        let level = |over_pi: f32| self.deck * over_pi * 9.0 / 7.0;
+        let least = level((tuned("deck-least", DECK_LEAST).max(0.0) * (1.0 - 0.5 * low)).min(DECK_DIM * self.haze));
+        let most = level(tuned("deck-most", DECK_MOST).max(0.0) * self.haze);
+        let held = (sent + (sent.min(most) - sent) * low).max(least);
+        held + (sent - held) * self.night
     }
 
     /// How much the clouds count in the sky's light now.
@@ -196,6 +216,9 @@ pub(super) fn extract(
     overhead.deck += (closed(weights, amount) - overhead.deck) * eased;
     overhead.amount += (amount.clamp(0.0, 1.0) - overhead.amount) * eased;
     (overhead.flat, overhead.share) = (flat, share);
+    overhead.haze = super::lights::luma(sky.physical_horizon_color());
+    overhead.low = super::lights::low_share(sky.sun_elevation());
+    overhead.night = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation()).2;
     *before = Some(Before { at: now, sun, changes: sky.instant_changes, settles });
 }
 
@@ -252,7 +275,7 @@ fn say(overhead: Res<Overhead>, lights: Res<super::lights::LightTable>, cubes: O
     *frames += 1;
     if frames.is_multiple_of(300) {
         let source = if cubes.is_some_and(|c| c.traced().is_some_and(|(_, clouds)| clouds.is_some())) { "the volumetric clouds" } else { "the flat layers" };
-        info!("path tracing: the sky's light under {source}: amount {:.2}, deck {:.2} (sun x {:.2}), flat {:?}; the light cache told of {} changes", overhead.amount, overhead.deck, overhead.sun_left(), overhead.flat, lights.steps);
+        info!("path tracing: the sky's light under {source}: amount {:.2}, deck {:.2} (sun x {:.2}), haze {:.4}, flat {:?}; the light cache told of {} changes", overhead.amount, overhead.deck, overhead.sun_left(), overhead.haze, overhead.flat, lights.steps);
     }
 }
 
@@ -316,15 +339,22 @@ mod tests {
 
     #[test]
     fn what_a_deck_takes_comes_down_in_part() {
-        let deck = Overhead { deck: 1.0, amount: 1.0, ..default() };
-        let zenith = deck.light(10.0, 0.9);
+        let deck = Overhead { deck: 1.0, amount: 1.0, haze: 2.0, ..default() };
         // The level ground's light from (1 + 2 sine) / 3 of the zenith over the half sphere.
         let steps = 2000;
-        let ground: f32 = (0..steps).map(|i| (i as f32 + 0.5) / steps as f32).map(|y| std::f32::consts::TAU * zenith * (1.0 + 2.0 * y) / 3.0 * y / steps as f32).sum();
+        let ground = |zenith: f32| (0..steps).map(|i| (i as f32 + 0.5) / steps as f32).map(|y| std::f32::consts::TAU * zenith * (1.0 + 2.0 * y) / 3.0 * y / steps as f32).sum::<f32>();
         let taken = 0.9 * 10.0 * (1.0 - deck.sun_left());
-        assert!((ground / taken - DECK_LIGHT).abs() < 1e-3, "{ground} of {taken}");
+        let sent = ground(deck.light(10.0, 0.9));
+        assert!((sent / taken - DECK_LIGHT).abs() < 1e-3, "{sent} of {taken}");
+        // A sun painted black, under a deck as it is and a very dark one; a low one brighter than the air; the night.
+        let over_pi = |o: &Overhead, sun| ground(o.light(sun, 0.9)) / std::f32::consts::PI;
+        let (dark, evening) = (Overhead { haze: 0.01, ..deck.clone() }, Overhead { low: 1.0, ..deck.clone() });
+        for (got, right) in [(over_pi(&deck, 0.0), DECK_LEAST), (over_pi(&evening, 0.0), 0.5 * DECK_LEAST), (over_pi(&dark, 0.0), 0.01 * DECK_DIM), (over_pi(&evening, 1e3), 2.0 * DECK_MOST)] {
+            assert!((got - right).abs() < 1e-3, "{got} for {right}");
+        }
+        assert_eq!(Overhead { night: 1.0, ..deck.clone() }.light(0.0, 0.9), 0.0);
         assert_eq!((Overhead::default().clouds(), deck.clouds()), (CLOUDS, 1.0));
-        assert_eq!((Overhead::default().light(10.0, 0.9), deck.light(10.0, -0.2)), (0.0, 0.0), "a clear sky, a sun that is down");
+        assert_eq!(Overhead { haze: 1.0, ..default() }.light(10.0, 0.9), 0.0, "a clear sky");
     }
 
     #[test]

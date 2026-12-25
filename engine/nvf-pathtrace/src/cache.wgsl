@@ -12,7 +12,8 @@ const PT_CACHE_CELLS: u32 = 1048576u;    // a power of two
 const PT_CACHE_WINDOW: u32 = 8u;         // places in a row a cell may lie at
 const PT_CACHE_EDGE: f32 = 10.0;         // a cell's in game units, as far as PT_CACHE_NEAR; then it doubles
 const PT_CACHE_NEAR: f32 = 512.0;        // with the distance
-const PT_CACHE_LEAST: u32 = 16u;         // samples and
+const PT_CACHE_LEAST: u32 = 5u;          // samples (one a frame, as PT_CACHE_FORGET leaves them),
+const PT_CACHE_WARY: u32 = 16u;          // or so many after the light changed at once, and
 const PT_CACHE_GROWN: u32 = 16u;         // frames with some before a cell is believed; a path goes on past
                                          // a younger one, and takes its word only where it would end anyway
 // A frame's samples (cache_gather.wgsl): words a cell, the sums' unit, the brightest one counted.
@@ -69,7 +70,8 @@ fn pt_cache_light(at: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         return vec4(0.0);
     }
     let c = pt_cache[slot];
-    let grown = c.samples >= PT_CACHE_LEAST && (c.b >> 24u) >= PT_CACHE_GROWN && (pt_frame.flags & PT_FRAME_HURRY) == 0u;
+    let least = select(PT_CACHE_LEAST, PT_CACHE_WARY, (pt_frame.flags & PT_FRAME_WARY) != 0u);
+    let grown = c.samples >= least && (c.b >> 24u) >= PT_CACHE_GROWN && (pt_frame.flags & PT_FRAME_HURRY) == 0u;
     return vec4(unpack2x16float(c.rg), unpack2x16float(c.b & 0xffffu).x, select(0.5, 1.0, grown));
 }
 

@@ -24,6 +24,9 @@ pub const FRAME_UNTRACED: u32 = 16;
 pub const FRAME_CACHE: u32 = 32;
 pub const FRAME_FRESH: u32 = 64;
 pub const FRAME_HURRY: u32 = 128;
+pub const FRAME_WARY: u32 = 256;
+/// How many frames from [`FRAME_HURRY`] on, itself with them, carry [`FRAME_WARY`].
+pub const WARY_FRAMES: u32 = 60;
 
 /// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
 pub const VIEWS: [&str; 11] =
@@ -548,7 +551,7 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
 
     #[test]
     fn the_flags_and_views_are_the_shaders() {
-        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY)] {
+        for (name, value) in [("PT_FRAME_WHITE_NOISE", FRAME_WHITE_NOISE), ("PT_FRAME_NO_MOTION", FRAME_NO_MOTION), ("PT_FRAME_UNTRACED", FRAME_UNTRACED), ("PT_FRAME_CACHE", FRAME_CACHE), ("PT_FRAME_FRESH", FRAME_FRESH), ("PT_FRAME_HURRY", FRAME_HURRY), ("PT_FRAME_WARY", FRAME_WARY)] {
             assert!(COMMON.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
         for (i, view) in VIEWS.iter().enumerate() {

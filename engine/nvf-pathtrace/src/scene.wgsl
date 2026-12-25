@@ -139,11 +139,9 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     // A ray for water alone meets no glass: its solid parts would stop it.
     let meets = mask | select(PT_MASK_GLASS, 0u, mask == PT_MASK_WATER);
     var from_t = tmin;
-    // Glass may lie past what the ray stops at, so its place is kept. More than two are looked for anew.
-    var glass = 0u;
-    var glass_t = vec2<f32>(0.0);
-    var glass_0 = vec3<f32>(1.0);
-    var glass_1 = vec3<f32>(1.0);
+    // Only that there is glass: what it does is asked anew by the few rays that met some, as what every ray
+    // carries through the traversal costs all of them.
+    var glass = false;
     for (var step = 0u; step < PT_BACK_FACES; step++) {
         rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, meets, from_t, tmax, origin, dir));
         while rayQueryProceed(&query) {
@@ -152,23 +150,14 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
                 continue;
             }
             let flags = pt_instances[seen.instance_custom_data].flags;
-            if (flags & PT_FLAG_GLASS) != 0u {
-                let factor = pt_glass(seen.instance_custom_data, seen.primitive_index, seen.barycentrics);
-                if factor.x >= 0.0 {
-                    if glass == 0u { glass_t.x = seen.t; glass_0 = factor; }
-                    if glass == 1u { glass_t.y = seen.t; glass_1 = factor; }
-                    glass++;
-                    continue;
-                }
-                if (flags & PT_FLAG_CULL_BACK) == 0u || pt_front(seen.front_face, seen.object_to_world) {
-                    rayQueryConfirmIntersection(&query);
-                }
+            let culled = (flags & PT_FLAG_CULL_BACK) != 0u && !pt_front(seen.front_face, seen.object_to_world);
+            if culled && (flags & PT_FLAG_GLASS) == 0u {
                 continue;
             }
-            if (flags & PT_FLAG_CULL_BACK) != 0u && !pt_front(seen.front_face, seen.object_to_world) {
-                continue;
-            }
-            if pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {
+            // Glass is alpha-tested too: a sheet of it may be solid in places.
+            if !pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {
+                glass = glass || (flags & PT_FLAG_GLASS) != 0u;
+            } else if !culled {
                 rayQueryConfirmIntersection(&query);
             }
         }
@@ -179,26 +168,20 @@ fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
         let front = pt_front(met.front_face, met.object_to_world);
         if front || (pt_instances[met.instance_custom_data].flags & PT_FLAG_CULL_BACK) == 0u {
             var through = vec3<f32>(1.0);
-            if glass > 2u {
+            if glass {
                 through = pt_glass_along(origin, dir, tmin, met.t);
-            } else if glass > 0u {
-                through = select(vec3<f32>(1.0), glass_0, glass_t.x < met.t) * select(vec3<f32>(1.0), glass_1, glass_t.y < met.t);
             }
             return PtHit(met.t, met.instance_custom_data, met.primitive_index, met.barycentrics, front, met.object_to_world, met.world_to_object, through);
         }
         // An opaque back face: on from just past it.
         from_t = met.t + max(met.t * 1e-5, 1e-3);
-        // Glass past it is met again.
-        glass = select(0u, 3u, glass > 0u);
         if from_t >= tmax {
             break;
         }
     }
     var miss = pt_miss_hit();
-    if glass > 2u {
+    if glass {
         miss.through = pt_glass_along(origin, dir, tmin, tmax);
-    } else {
-        miss.through = glass_0 * glass_1;
     }
     return miss;
 }
@@ -215,9 +198,9 @@ fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
-// One traversal finds both what stops the light and the glass: a ray that meets no glass pays nothing.
+// One traversal finds what stops the light and whether there is glass; only a ray that met some asks for more.
 fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> {
-    var through = vec3<f32>(1.0);
+    var glass = false;
     var query: ray_query;
     rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, (mask & ~PT_MASK_WATER) | PT_MASK_GLASS, tmin, tmax, origin, dir));
     while rayQueryProceed(&query) {
@@ -225,16 +208,17 @@ fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mas
         if seen.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
             continue;
         }
-        if (pt_instances[seen.instance_custom_data].flags & PT_FLAG_GLASS) != 0u {
-            let factor = pt_glass(seen.instance_custom_data, seen.primitive_index, seen.barycentrics);
-            if factor.x >= 0.0 {
-                through *= factor;
-                continue;
-            }
-        } else if !pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {
-            continue;
+        if pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {
+            rayQueryConfirmIntersection(&query);
+        } else {
+            glass = glass || (pt_instances[seen.instance_custom_data].flags & PT_FLAG_GLASS) != 0u;
         }
-        rayQueryConfirmIntersection(&query);
     }
-    return select(vec3<f32>(0.0), through, rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE);
+    if rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE {
+        return vec3<f32>(0.0);
+    }
+    if !glass {
+        return vec3<f32>(1.0);
+    }
+    return pt_glass_along(origin, dir, tmin, tmax);
 }

@@ -15,7 +15,7 @@ use bevy::render::{
 };
 use nvf_pathtrace::denoise::History;
 use nvf_pathtrace::layout::{bytes, FRAME_REFERENCE, FRAME_RESET, FRAME_WORDS};
-use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_CACHE, FRAME_FRESH, FRAME_HURRY, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WHITE_NOISE, VIEWS};
+use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_CACHE, FRAME_FRESH, FRAME_HURRY, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WARY, FRAME_WHITE_NOISE, VIEWS, WARY_FRAMES};
 
 use super::scene::{SceneBindings, SceneOrigin};
 use super::settings::{tuned, version};
@@ -113,6 +113,8 @@ pub(super) struct Work {
     cache_of: Option<(u32, u32)>,
     /// The changes of its light it was told of ([`super::steps`]).
     cache_lit: (u32, u32),
+    /// Frames for which its cells are wary of their samples still.
+    cache_wary: u32,
     /// The frame whose light is in `raw`, in the denoiser's result, in the reference's.
     pub(super) raw_of: Option<u32>,
     pub(super) denoised_of: Option<u32>,
@@ -340,7 +342,12 @@ fn prepare(
         let lit = (lights.steps, super::steps::told());
         if std::mem::replace(&mut work.cache_lit, lit) != lit {
             frame.flags |= FRAME_HURRY;
+            work.cache_wary = WARY_FRAMES;
             debug!("path tracing: the light changed at once, the light cache starts over");
+        }
+        if work.cache_wary > 0 {
+            work.cache_wary -= 1;
+            frame.flags |= FRAME_WARY;
         }
     }
     if aids.reference {
