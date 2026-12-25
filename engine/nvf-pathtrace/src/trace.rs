@@ -68,6 +68,10 @@ pub struct Frame {
     pub skin: f32,
     /// The share of a source's light a shadow lets through; 0 as light is.
     pub shadow_leak: f32,
+    /// How much more a near surface darkens the seen one's bounced light than it does; 0 as light is.
+    pub contact: f32,
+    /// To how far, in units.
+    pub contact_reach: f32,
 }
 
 impl Frame {
@@ -83,6 +87,7 @@ impl Frame {
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
             self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.skin.to_bits(), self.shadow_leak.to_bits(),
+            self.contact.to_bits(), self.contact_reach.to_bits(), 0, 0,
         ]);
         out
     }
@@ -436,9 +441,11 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             glow_gain: 18.0,
             skin: 19.0,
             shadow_leak: 20.0,
+            contact: 21.0,
+            contact_reach: 22.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {

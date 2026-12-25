@@ -218,6 +218,12 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Shadow strength** below 1 lets that much of a source's light through what stands before it
   (`PtFrame::shadow_leak`), on surfaces alone, not in the air or in what water mirrors. Nothing real does
   so: it is there to try.
+- **Contact shade (AO)**: the bounced light is less in a corner by itself, for the rays that would bring it meet
+  something near that is dark too. The number is times that (`PtFrame::contact`, common.wgsl `pt_contact`): 1 is
+  what the rays find, bit for bit, above it corners and contacts go darker, below it lighter. It acts on what the
+  first diffuse ray from the seen surface brings back from nearer than its **reach** (70 units, a metre): not on
+  lamps, sun, glowing things and the open sky, not in reflections, and not in the light cache's cells, which other
+  surfaces read. Not real either. The shade painted into the game's surfaces has its rows under **Fakes**.
 - **Save** writes the numbers to `path-tracing-window.txt` in NVForever's home, read at the next start.
   They are also logged at each close, as the aid `..._TUNE=` below takes them.
 

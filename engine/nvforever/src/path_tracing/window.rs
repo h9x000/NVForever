@@ -93,6 +93,8 @@ fn rows(tab: usize) -> Vec<Row> {
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
             row("", "softness", "Shadow softness", 1.0, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
+            row("", "ao", "Contact shade (AO)", frame::CONTACT, to(3.0)),
+            row("", "ao-reach", "Contact shade reach", frame::CONTACT_REACH, Shown::Between(10.0, 500.0)),
             row("Bounced light", "bounces", "Bounces", frame::BOUNCES as f32, Shown::Choice(&BOUNCES)),
             row("", "bounce", "Bounce strength", frame::BOUNCE_GAIN, to(4.0)),
             row("People", "skin", "Light through skin", 1.0, to(2.0)),

@@ -360,3 +360,12 @@ fn pt_random2() -> vec2<f32> {
     }
     return vec2<f32>(bits >> vec2(8u)) * (1.0 / 16777216.0);
 }
+
+// What a diffuse ray from the seen surface brings back from `way` units off is worth: PtFrame's `contact`.
+// 1 from its reach on, and 1 everywhere where it is 0.
+fn pt_contact(way: f32) -> f32 {
+    if pt_frame.contact == 0.0 {
+        return 1.0;
+    }
+    return max(0.0, 1.0 - pt_frame.contact * (1.0 - smoothstep(0.0, pt_frame.contact_reach, way)));
+}
