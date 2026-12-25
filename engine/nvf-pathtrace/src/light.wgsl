@@ -63,12 +63,17 @@ fn pt_ambient(dir: vec3<f32>) -> vec3<f32> {
     return pt_info.ambient * ((0.68 + 0.38 * smoothstep(-1.0, 1.0, dir.y)) / 0.87);
 }
 
-// The sky without its disc and without clouds (that cube's z is turned, physical_ibl.rs
+// The sky with its clouds and without the sun's disc (sky.wgsl; that cube's z is turned, physical_ibl.rs
 // `cube_to_world`), or the interiors' ambient.
+//
+// A closed deck of clouds sends down part of the sun's light it takes (`ambient.y`, straight overhead), spread
+// as the standard overcast sky is, three times as bright overhead as at the horizon [documented: P. Moon and
+// D. E. Spencer, "Illumination from a non-uniform sky", 1942; CIE S 011], a little warm [design].
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_ambient(dir);
     }
     let sky = textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
-    return mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722))), saturate(pt_info.ambient.x));
+    let deck = pt_info.ambient.y * vec3<f32>(1.03, 1.0, 0.93) * (1.0 + 2.0 * max(dir.y, 0.0)) / 3.0 * smoothstep(-0.1, 0.0, dir.y);
+    return mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722))), saturate(pt_info.ambient.x)) + deck;
 }

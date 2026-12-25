@@ -44,7 +44,7 @@ struct PtInfo {
     sun_light: vec3<f32>,            // irradiance on a surface facing it
     flags: u32,                      // PT_INFO_*
     ambient: vec3<f32>,              // radiance a path that ends or escapes indoors takes; outdoors x: how
-                                     // far the sky's colour goes to grey
+                                     // far the sky's colour goes to grey, y: a cloud deck's light overhead
     sky_scale: f32,                  // on the sky cube's texels
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square

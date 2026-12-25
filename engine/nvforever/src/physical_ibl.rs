@@ -894,11 +894,12 @@ struct CloudIblUniform {
 }
 
 #[derive(Resource)]
-struct CloudIblGpu {
+pub(crate) struct CloudIblGpu {
     compose_uniform: UniformBuffer<CloudIblUniform>,
     spec_mip_uniforms: [UniformBuffer<CloudIblUniform>; 4],
     base_sky_tex: bevy::render::render_resource::Texture,
     base_sky_cube_view: TextureView,
+    base_sky_array_view: TextureView,
     env_diff_array_view: TextureView,
     env_diff_cube_view: TextureView,
     env_spec_array_view: TextureView,
@@ -912,6 +913,9 @@ struct CloudIblGpu {
     /// Cached `D2Array` storage views for the persistent `EnvironmentMapLight` textures.
     cached_targets: Option<(TextureId, TextureId, TextureView, [TextureView; 5])>,
     base_ready: bool,
+    /// The clouds are in `env_diff`, whose texels are this much of the sky's own; `None`: no clouds
+    /// were composed since they were last drawn.
+    composed: Option<f32>,
     dirty: bool,
     was_gpu_active: bool,
     was_flashing: bool,
@@ -925,6 +929,18 @@ struct CloudIblGpu {
 pub(crate) fn traced_sky(world: &World) -> Option<(TextureView, Sampler)> {
     world.get_resource::<CloudIblGpu>().filter(|g| g.base_ready).map(|g| (g.base_sky_cube_view.clone(), g.cube_sampler.clone()))
 }
+
+impl CloudIblGpu {
+    /// For path tracing (path_tracing/sky.rs), once the first sky is there: the faces of the clear sky's
+    /// cube, and those of the one with the volumetric clouds and without the sun's disc, whose texels are
+    /// the given share of the sky's own, while such clouds are drawn.
+    pub(crate) fn traced(&self) -> Option<(&TextureView, Option<(&TextureView, f32)>)> {
+        self.base_ready.then(|| (&self.base_sky_array_view, self.composed.map(|share| (&self.env_diff_array_view, share))))
+    }
+}
+
+/// The side of the cubes of [`CloudIblGpu::traced`].
+pub(crate) const TRACED_SIDE: u32 = SPECULAR_SIZE;
 
 fn init_cloud_ibl_gpu(
     mut commands: Commands,
@@ -961,6 +977,7 @@ fn init_cloud_ibl_gpu(
     };
     let base_sky_tex = make_cube_tex("nvf_cloud_ibl_base_sky", TextureUsages::COPY_DST);
     let base_sky_cube_view = base_sky_tex.create_view(&cube_view_desc);
+    let base_sky_array_view = base_sky_tex.create_view(&array_view_desc);
     let env_diff_tex = make_cube_tex("nvf_cloud_ibl_env_diff", TextureUsages::STORAGE_BINDING);
     let env_diff_array_view = env_diff_tex.create_view(&array_view_desc);
     let env_diff_cube_view = env_diff_tex.create_view(&cube_view_desc);
@@ -1049,6 +1066,7 @@ fn init_cloud_ibl_gpu(
         spec_mip_uniforms,
         base_sky_tex,
         base_sky_cube_view,
+        base_sky_array_view,
         env_diff_array_view,
         env_diff_cube_view,
         env_spec_array_view,
@@ -1061,6 +1079,7 @@ fn init_cloud_ibl_gpu(
         specular_pipeline,
         cached_targets: None,
         base_ready: false,
+        composed: None,
         dirty: false,
         was_gpu_active: false,
         was_flashing: false,
@@ -1071,7 +1090,7 @@ fn init_cloud_ibl_gpu(
 }
 
 #[derive(Resource, Default)]
-struct PhysicalIblUpload {
+pub(crate) struct PhysicalIblUpload {
     diffuse: Option<AssetId<Image>>,
     specular: Option<AssetId<Image>>,
     seen: u64,
@@ -1184,6 +1203,7 @@ fn write_physical_ibl(
             }
         }
         gpu.was_gpu_active = false;
+        gpu.composed = None;
         gpu.dirty = false;
         return;
     }
@@ -1233,7 +1253,7 @@ fn write_physical_ibl(
 /// live overhead volumetric clouds + 8 km cirrus (Bauer 2019 slides 66-68). Runs at most once
 /// per refresh (~5 Hz amortized, or immediately on weather/sun/lightning/teleport changes).
 #[allow(clippy::too_many_arguments)]
-fn compute_cloud_ibl(
+pub(crate) fn compute_cloud_ibl(
     upload: Res<PhysicalIblUpload>,
     mut cloud_ibl: Option<ResMut<CloudIblGpu>>,
     arch_gpu: Option<Res<crate::cloud_archetypes::CloudArchetypeGpu>>,
@@ -1331,6 +1351,7 @@ fn compute_cloud_ibl(
     }
 
     gpu.dirty = false;
+    gpu.composed = Some(upload.sun_color.w);
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();

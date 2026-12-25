@@ -180,7 +180,7 @@ fn pt_mirror_lit(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, ba
     return PtMirrorLight(pt_scrub(direct.diffuse + (pt_mirror_ambient(b.n) + bounce) * b.diffuse), pt_scrub(direct.specular));
 }
 
-// The sky as the eye sees it, without clouds: the cube as it is, where `pt_miss` is what it lights with.
+// The sky as the eye sees it, its clouds as coarse as the cube: as it is, where `pt_miss` is what it lights with.
 fn pt_mirror_sky(dir: vec3<f32>) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_ambient(dir);

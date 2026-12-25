@@ -38,8 +38,9 @@ their own in the fragment (`nvf-pathtrace/src/mirror.wgsl`, `path_tracing/mirror
   lamps that give most there (one on what they mirror); the rest are dimmed by how open those were.
 - **What they mirror**: one ray along the mirrored view. What it meets is lit in the same way, with a
   constant share for the light that bounces. Where it meets nothing, water takes the picture's own sky, its
-  clouds and the far landscape with it, as far as the picture reaches; else the sky's cube, without clouds.
-  By Fresnel's weight, over what is seen through.
+  clouds and the far landscape with it, as far as the picture reaches; else the sky's cube with its clouds, which
+  has 32 texels a side: right in colour and brightness, without shapes. By Fresnel's weight, over what is seen
+  through.
 - **Far water**: waves finer than a pixel go into its roughness, by the ground the pixel covers. The mirrored
   ray splits in two, what it meets is seen as coarsely, and its light is held to about white.
 - **The air** in front of both, and on the mirrored way of water's, is read from the sum the composite uses.
@@ -104,8 +105,27 @@ Reconstruction or the upscaler.
   its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
   has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
   that row puts in the same air is taken off the dust, so neither is counted twice.
-- **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes
-  (`path_tracing/clouds.rs`), whatever that row says.
+- **The clouds** shade the sun on surfaces and in the air by the map Cloud shadows makes, whatever that row
+  says ("The clouds").
+
+## The clouds
+
+- **Their shade** (`path_tracing/clouds.rs`): the ground map of cloud_shadows.rs, on surfaces and in the air, so
+  the sun falls in shafts through the gaps. While the volumetric clouds are drawn the map is made from them, with
+  their drift and height; with the flat ones, from the layers.
+- **Their light** (`path_tracing/sky.rs`, `nvf-pathtrace/src/sky.wgsl`) [design]: the sky's cube as the rays see it
+  has the clouds in it and not the sun's disc, which the tracer lights with by itself. With volumetric clouds, at
+  every level, it is the cube physical_ibl.rs composes from the same clouds every twelve frames
+  (`cloud_ibl.wesl`); with the flat ones, the clear sky under their mean cover in their colours. A fair sky's
+  clouds count for a quarter, since the sky's gain is made for the blue sky and clouds in the sun would wash the
+  shadows out by it; a closed deck counts whole.
+- **Nothing jumps**: the cube goes to its new state over about half a second. A forced weather, a skipped hour, the
+  way out of a room and lightning come at once. The light cache is told of the clouds by their amount alone
+  (`steps.rs`), not at each refresh.
+- **A closed deck takes the sun**: down to a quarter before the map's shade. The map alone does not, since it lifts
+  a deck's brightest places to nearly the whole sun. Three fifths of what it takes come down as the deck's own even
+  light, a little warm and brightest overhead: an overcast noon is soft and grey, not dusk. The low sun's gain
+  (`low-sun-gain`), made for a clear evening, goes as the deck closes.
 
 ## The look
 
@@ -247,7 +267,8 @@ made to the material before that point reaches the traced light without knowing 
   (#8784, not in main) is open: a shape with a kind takes the kind's roughness over the one that support gives it
   when it is spawned, and its highlight block is one of those left out under `NVF_PT`.
 - **Weather mods** act through the sun, sky, clouds and fog of the weather in force, which the tracer reads each
-  frame. `SKY_GAIN` and `DAY_GREY` (`lights.rs`) tone the sky's colour, so an author's colours come out more neutral.
+  frame. How closed the sky is follows from the cloud textures' cover and the weather's class ("The clouds").
+  `SKY_GAIN` and `DAY_GREY` (`lights.rs`) tone the sky's colour, so an author's colours come out more neutral.
 - **Surface weather of Code Mods** (docs/codemods/surface-weather.md) wets the material before the surfaces are
   written: what the eye sees is wet, what a ray meets is dry.
 - **Advanced weather** (#8786, a draft) wets props, actors and the gear in hand the same way. Its film on the
@@ -279,6 +300,8 @@ None of these has been run together with path tracing yet, but for the weathers 
   light makes the picture 50 % too bright after 30 frames at 1920 x 1080, 134 % at 640 x 360, and 4 % and 32 % after
   200 [observed: pt-check young, the first at that size]. Flickering lamps and blinking signs are left to
   that.
+- The clouds' cube has 32 x 32 texels a face, 2.8 degrees each. Still water that is to mirror clouds outside the
+  picture would need about 0.2 degrees, 512 a face; water with waves about 128 [hypothesis: by the angles alone].
 - The launcher greys Cloud height while Physical lighting's own row is off, though path tracing turns
   Physical lighting on; the game's page does not (its rule follows the run).
 - After a refusal the rows it greys can be changed only once the row is off.
@@ -303,7 +326,9 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`.
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `indoor-air`, `lamp`, `outdoor-lamp`, `lamp-white`, `ambient`, `bounce`,
+  `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
+  `deck-light` (what of the rest comes down again) and `cloud-shade` (times the clouds' map).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `fake-lights`, `stage-lamp`,
