@@ -57,9 +57,9 @@ static READ: LazyLock<[[f32; 2]; TABLE.2]> = LazyLock::new(|| std::array::from_f
 /// Colours by temperature in steps of 100 K, linear, with luma 1.
 static COLOURS: LazyLock<[[f32; 3]; TABLE.2]> = LazyLock::new(|| std::array::from_fn(|i| planck(TABLE.0 + 100.0 * i as f32)));
 
-/// The colour of a black body of `kelvin`, linear Rec. 709 with luma 1: Planck's law under the fits of the CIE
-/// 1931 observer by Wyman, Sloan and Shirley (JCGT 2013) [documented].
-fn planck(kelvin: f32) -> [f32; 3] {
+/// The colour of a black body of `kelvin` in CIE XYZ, its Y 1: Planck's law under the fits of the CIE 1931
+/// observer by Wyman, Sloan and Shirley (JCGT 2013) [documented].
+fn planck_xyz(kelvin: f32) -> [f64; 3] {
     let lobe = |l: f64, middle: f64, below: f64, above: f64| {
         let t = (l - middle) * if l < middle { below } else { above };
         (-0.5 * t * t).exp()
@@ -71,10 +71,31 @@ fn planck(kelvin: f32) -> [f32; 3] {
         xyz[1] += power * (0.821 * lobe(l, 568.8, 0.0213, 0.0247) + 0.286 * lobe(l, 530.9, 0.0613, 0.0322));
         xyz[2] += power * (1.217 * lobe(l, 437.0, 0.0845, 0.0278) + 0.681 * lobe(l, 459.0, 0.0385, 0.0725));
     }
-    let [x, y, z] = xyz.map(|v| v / xyz[1]);
-    // A colour redder than the screen can show loses its negative blue.
+    xyz.map(|v| v / xyz[1])
+}
+
+/// A colour of CIE XYZ in linear Rec. 709 with luma 1. One redder than the screen can show loses its negative blue.
+fn on_screen([x, y, z]: [f64; 3]) -> [f32; 3] {
     whole([3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z].map(|v| v.max(0.0) as f32))
 }
+
+/// [`planck_xyz`] on the screen.
+fn planck(kelvin: f32) -> [f32; 3] {
+    on_screen(planck_xyz(kelvin))
+}
+
+/// The light of a flame, linear, luma 1: a black body's of [`FLAME`], seen by the game's own white ([`WHITE`]), under
+/// which the game's barrel fires (255, 159, 64) have a flame's temperature. By the lamps' balance it was lemon yellow
+/// [observed: the barrel fires]: that lifts the green against the red, and the blue, which the screen's colours
+/// had lost before, stayed at nothing. So the white is changed as the eye's cones do it, before the colour is one of
+/// the screen's: von Kries' rule with Bradford's matrix [documented: Lindbloom, "Chromatic Adaptation"].
+static FIRE: LazyLock<[f32; 3]> = LazyLock::new(|| {
+    let by = |m: [[f64; 3]; 3], v: [f64; 3]| m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+    let cones = |xyz| by([[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]], xyz);
+    let (light, white, screen) = (cones(planck_xyz(FLAME)), cones(planck_xyz(WHITE)), cones([0.9505, 1.0, 1.089]));
+    let seen = std::array::from_fn(|i| light[i] * screen[i] / white[i]);
+    on_screen(by([[0.9869929, -0.1470543, 0.1599627], [0.4323053, 0.5183603, 0.0492912], [-0.0085287, 0.0400428, 0.9684867]], seen))
+});
 
 /// `light` with luma 1.
 fn whole(light: [f32; 3]) -> [f32; 3] {
@@ -108,12 +129,21 @@ fn temperature(light: [f32; 3], balance: f32) -> Option<f32> {
 }
 
 /// The temperature of the game's `light` by what it shines from; none for a coloured light.
-pub(super) fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
+fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
     match source {
         Source::Flame => Some(FLAME),
         Source::Bulb => temperature(light, balance).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
         Source::Tube | Source::Unknown => temperature(light, balance),
     }
+}
+
+/// The colour of the lamp that shines from `source` with the game's `light`, to a camera balanced for `balance`,
+/// linear, with luma 1; none for a coloured light.
+pub(super) fn colour(light: [f32; 3], source: Source, balance: f32) -> Option<[f32; 3]> {
+    if source == Source::Flame {
+        return Some(*FIRE);
+    }
+    of(light, source, balance).map(|kelvin| seen(kelvin, balance))
 }
 
 /// The light of a black body of `kelvin` to a camera that takes one of `balance` for white, linear, luma 1.
@@ -183,5 +213,18 @@ mod tests {
         let (filament, flame) = (seen(2700.0, 3200.0), seen(FLAME, 3200.0));
         assert!(filament[0] > filament[1] && filament[1] > filament[2] && filament[2] > 0.3, "{filament:?}");
         assert!(flame[1] / flame[0] < filament[1] / filament[0]);
+    }
+
+    /// Barrel fires and torches lit their surroundings lemon yellow.
+    #[test]
+    fn a_fire_is_orange_whatever_the_camera_is_balanced_for() {
+        // Near the game's own barrel fire (255, 159, 64), and not without any blue.
+        for balance in [2000.0, BALANCE, 6500.0] {
+            let [r, g, b] = colour([1.0; 3], Source::Flame, balance).unwrap();
+            assert!((0.28..=0.35).contains(&(g / r)) && (0.01..=0.06).contains(&(b / r)), "{balance}: {} {}", g / r, b / r);
+        }
+        assert!((luma(*FIRE) - 1.0).abs() < 1e-3);
+        assert_eq!(colour([1.0; 3], Source::Bulb, BALANCE), Some(seen(FILAMENT.1, BALANCE)), "bulbs as before");
+        assert_eq!(colour([0.05, 1.0, 0.1], Source::Bulb, BALANCE), None);
     }
 }

@@ -105,6 +105,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "window-spread", "Its edges soften with the way", fog::FLOOR_SPREAD, to(0.2)),
             row("", "day-white", "Its colour toward white", lights::DAY_WHITE, to(1.0)),
             row("", "outdoor-lamp", "Lamps outdoors", lights::OUTDOOR_LAMP_GAIN, to(16.0)),
+            row("", "outdoor-fire", "Fires outdoors", lights::OUTDOOR_FIRE, to(2.0)),
             row("", "black-body", "Real light temperatures", 1.0, Shown::Switch),
             row("", "balance", "White balance (kelvin)", super::kelvin::BALANCE, Shown::Between(2000.0, 6500.0)),
             row("", "lamp-white", "Take out lamp colour", lights::LAMP_WHITE, to(1.0)),

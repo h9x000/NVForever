@@ -275,7 +275,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   1900 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
   lamps of the same model; long tubes may be whiter. One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
   grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
-  is deep orange on every wall. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
+  is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
+  is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
+  fire gives 0.3 of a lamp's gain (`outdoor-fire`), or a barrel's is far too bright on the wall beside it, even by day. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
   body: the air reddens it.
 - **Lit bulbs without a light** (`shine.rs` `Lone`, "Light for lit bulbs without one", `lone-bulbs`): some lamps have a
   lit bulb but no light beside them [observed: the middle one of three alike behind the bar of the Prospector
@@ -552,7 +554,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as

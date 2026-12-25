@@ -218,6 +218,10 @@ pub(super) const NIGHT_GLOW: f32 = 2.5;
 pub(super) const LAMP_GAIN: f32 = 2.0;
 /// And outdoors, where no wall sends its light back.
 pub(super) const OUTDOOR_LAMP_GAIN: f32 = 4.0;
+/// A fire's share of that [design, by eye]: it stands on the ground it lights and often by a wall, where a real
+/// lamp's falloff is already several times the raster's (light.wgsl `pt_lamp_natural`); with all of it a
+/// barrel's fire was far too bright on the wall beside it, even by day.
+pub(super) const OUTDOOR_FIRE: f32 = 0.3;
 
 /// How bright the glowing surfaces are to a ray in a room by day, a share of [`super::materials::GLOW`]'s [design]. It
 /// is the windows' panes then: they send their light every way alike, and in full they fill a room evenly and take
@@ -450,6 +454,7 @@ impl Lights<'_, '_> {
         let day = room_day(self.sky.as_deref(), self.emittance.as_deref());
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
+        let fire = if interior { 1.0 } else { super::settings::tuned("outdoor-fire", OUTDOOR_FIRE) };
         let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
         // Out of a housing's opening: stronger, and as strong near by for all its longer range.
@@ -475,6 +480,7 @@ impl Lights<'_, '_> {
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
             // A shot's flash, a grenade and what a script lights know no hour.
             let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame || self.parts.as_ref().is_some_and(|p| p.burns(entity)) { by_day.flames } else { by_day.lamps };
+            let gain = if flame { gain * fire } else { gain };
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
             let (gain, range) = if part.is_some_and(|p| p.cone.is_some()) { (gain * hood, range * far) } else { (gain, range) };
@@ -589,9 +595,8 @@ impl Whites {
 
     /// The light of a lamp, as bright: that of a hot body where it is one (kelvin.rs), else less coloured.
     pub(super) fn lamp(&self, light: [f32; 3], from: Source) -> [f32; 3] {
-        let hot = self.balance.and_then(|b| Some((super::kelvin::of(light, from, b)?, b)));
-        match hot {
-            Some((kelvin, balance)) => super::kelvin::seen(kelvin, balance).map(|v| v * luma(light)),
+        match self.balance.and_then(|balance| super::kelvin::colour(light, from, balance)) {
+            Some(hot) => hot.map(|v| v * luma(light)),
             None => greyed(light, self.grey),
         }
     }
