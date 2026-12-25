@@ -33,8 +33,9 @@ const PT_MASK_FIXTURE: u32 = 0x08u;  // a lamp's housing: rays toward lamps pass
 const PT_MASK_FOLIAGE: u32 = 0x10u;
 const PT_MASK_WATER: u32 = 0x20u;    // `pt_visible` passes it: what lies under it is lit through it
 const PT_MASK_GLASS: u32 = 0x40u;    // dims and tints the light that passes it, and stops no ray
-const PT_MASK_ALL: u32 = 0xbfu;      // everything that stops a ray, and water
-const PT_MASK_LAMP: u32 = 0xb7u;     // the same but fixtures
+const PT_MASK_ARMS: u32 = 0x80u;     // the first person's own arms and weapon: for rays that leave them alone (`pt_rays`)
+const PT_MASK_ALL: u32 = 0x3fu;      // everything that stops a ray, and water; not the arms
+const PT_MASK_LAMP: u32 = 0x37u;     // the same but fixtures
 
 struct PtInfo {
     origin: vec3<f32>,

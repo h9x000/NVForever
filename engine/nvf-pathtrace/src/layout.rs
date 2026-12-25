@@ -14,6 +14,7 @@ pub const MASK_FIXTURE: u8 = 0x08;
 pub const MASK_FOLIAGE: u8 = 0x10;
 pub const MASK_WATER: u8 = 0x20;
 pub const MASK_GLASS: u8 = 0x40;
+pub const MASK_ARMS: u8 = 0x80;
 
 pub const INFO_SKY: u32 = 1;
 

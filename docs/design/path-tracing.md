@@ -25,7 +25,13 @@ between the opaque pass and the water (`PtPass`) [design]:
 4. **Composite**: the light added to the picture, through the fog, and the light in the air before it.
 
 Particles, blended decals, clouds, fog, the upscaler, exposure, bloom and the tone map follow as without
-it, and so do water and glass but for their light (next). The light is linear, in Physical lighting's
+it, and so do water and glass; the light of what is drawn there is traced too (next two sections).
+
+The first person's arms and weapon are surfaces as any other: drawn into the same targets, lit from where
+they are drawn: the depth prepass holds their own depth, where the main pass squeezes it in front of the world
+(first-person-depth.md), and `pt_unsqueezed` takes either. Their rays pass the player's body, which stands there, and meet the arms and the weapon
+themselves, which are in the scene on a mask of their own (`PT_MASK_ARMS`) that no other ray asks for. So a
+hand shades the grip; the wall and the mirror have the body's shadow and image. The light is linear, in Physical lighting's
 units, so Physical lighting is on with it whatever its row says.
 
 ## Water and glass
@@ -223,8 +229,12 @@ read once, as a material or a model is made (`albedo`, `relief`), have no row.
 
 ## Limits
 
-- Raster lamps and the sun still light the rest of what is blended (particles, blended decals, hair, what
-  adds its light, refracts or is held in first person), without shadows, since no shadow maps are drawn
+- Raster lamps and the sun still light the rest of what is blended (hair without a dither, lit shapes that add
+  their light, what refracts, and a scope's glass or another blended part held in first person), without
+  shadows, since no shadow maps are drawn [design].
+- A mark's own relief shows in its highlight alone: its diffuse light is that of the surface under it. Smoke has
+  no lit and shaded side of its own, and casts no shadow [design].
+- An arm or a barrel that reaches into a wall takes the light on the wall's face: the depth there is the wall's
   [design].
 - What water and glass mirror has no true bounce light, only an estimate; panes are not seen in it, nor
   other water in water [design].

@@ -179,7 +179,7 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
         let density = select(0.0, 1.0 / (2.0 * PT_PI * rise), rise > 0.0);
         let specular = lobe.value * pt_direct_part(density, lobe.density * specular_chance, shares);
         if diffuse > 0.0 || pt_luminance(specular) > 0.0 {
-            let through = max(pt_light_through(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip), vec3(pt_frame.shadow_leak));
+            let through = max(pt_light_through(pt_start(v, dir), dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip)), vec3(pt_frame.shadow_leak));
             if any(through > vec3(0.0)) {
                 let light = pt_sun_light(v.position) * (through * 2.0 / (1.0 + pt_info.sun_cos));
                 out.diffuse += light * diffuse;

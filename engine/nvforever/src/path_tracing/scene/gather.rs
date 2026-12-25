@@ -359,7 +359,8 @@ impl Shapes {
                 }
             }
             let (here, body) = judge::placed_in(slots.current, layers, hidden, placed, water.is_some());
-            if !here {
+            let arms = !here && judge::of_arms(layers, hidden, placed);
+            if !here && !arms {
                 return Err(judge::ELSEWHERE);
             }
             if !judge::shown(range, place.translation().distance(self.eye)) {
@@ -387,6 +388,10 @@ impl Shapes {
                 form = Form::Grass { first: tag.value, plants };
             }
             let (mut foliage, mut glass, mut pane) = (foliage, false, false);
+            let mut own = None;
+            if nif.is_none() && arms {
+                return Err(judge::ELSEWHERE);
+            }
             if let Some(id) = nif {
                 let held = match self.verdicts.get(&id) {
                     Some(v) => *v,
@@ -396,6 +401,7 @@ impl Shapes {
                         v
                     }
                 };
+                own = judge::arms_mask(arms, held?)?;
                 if let Meets::Glass { window } = held? {
                     glass = true;
                     pane = window && bounds.is_some_and(|b| judge::flat(b.half_extents.into()));
@@ -409,6 +415,7 @@ impl Shapes {
                 mesh: orders.map_or(mesh.0.id(), |o| o.meshes[0].id()),
                 material,
                 mask: match () {
+                    () if own.is_some() => own.unwrap_or_default(),
                     () if water.is_some() => MASK_WATER,
                     () if glass => judge::glass_mask(above(world, e), body, fixture, skinned)?,
                     () => judge::mask(above(world, e), body, fixture, foliage),

@@ -27,7 +27,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
-use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_GLASS};
+use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_ARMS, MASK_GLASS};
 use nvf_pathtrace::scene::{Deformer, Grower, Job, JobKind, Patch, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE, WHOLE_WORDS};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
@@ -947,7 +947,9 @@ impl Scene {
             // `glow-list=0` leaves them to the paths' own rays, to compare.
             let glows = |flags: u32| flags & (FLAG_GLOWS | FLAG_HAS_LAMP) == FLAG_GLOWS && crate::path_tracing::settings::tuned("glow-list", 1.0) > 0.0;
             let flags = held.material.and_then(|id| self.materials.get(&id)).map_or(0, |h| h.flags);
-            let emitter = made.filter(|m| shape.is_some() && glows(flags) && m.moved.is_none() && m.standing().is_some());
+            // The body's copy of what the arms hold is the one that shines.
+            let arms = shape.is_some_and(|s| s.mask == MASK_ARMS);
+            let emitter = made.filter(|m| shape.is_some() && !arms && glows(flags) && m.moved.is_none() && m.standing().is_some());
             self.emitters.set(slot, emitter.map(|m| Emitter { triangles: m.source.indices / 3, to_scene: rows_of(&place) }));
             // Glass whose row is not there yet would stop the light like a wall.
             let known = shape.filter(|s| s.mask != MASK_GLASS || flags & FLAG_GLASS != 0);

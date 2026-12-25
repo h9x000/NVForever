@@ -51,11 +51,11 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let scatters = scale > 0.0;
     var under = PtScattered(v, vec3(1.0));
     if scatters {
-        under = pt_scatter(v, scale, p.kind == PT_KIND_FIRST_PERSON);
+        under = pt_scatter(v, scale);
         // A few millimetres off, most often on the same triangle.
         v.raise = under.v.raise;
         v.bsdf.round = under.v.bsdf.round;
-    } else if p.skin && p.kind != PT_KIND_FIRST_PERSON {
+    } else if p.skin {
         v = pt_skin_rounded(v);
         under.v = v;
     }
@@ -108,7 +108,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             carried /= live;
         }
         let start = pt_start(v, next.dir);
-        let hit = pt_closest(start, next.dir, 0.5 * v.lift, PT_FAR, PT_MASK_ALL & ~v.skip);
+        let hit = pt_closest(start, next.dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip));
         let missed = hit.t < 0.0;
         let way = select(hit.t, PT_FAR, missed);
         if bounce == 0u {

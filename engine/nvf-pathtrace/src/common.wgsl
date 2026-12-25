@@ -32,6 +32,13 @@ const PT_MOST_LIGHT: f32 = 8000.0;
 // nif_material.rs FIRST_PERSON_DEPTH_SHARE (first_person_depth.wesl).
 const PT_FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;
 
+// The instances a surface's rays meet: `mask` less what it says they pass (`PtVertex::skip`). Those of
+// the first person's arms and weapon pass the player's body, which stands where they are drawn, and
+// meet the arms themselves; no other ray knows of these.
+fn pt_rays(mask: u32, skip: u32) -> u32 {
+    return (mask & ~skip) | select(0u, PT_MASK_ARMS, skip == PT_MASK_PLAYER);
+}
+
 fn pt_luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -86,6 +93,10 @@ fn pt_kind(s1: vec4<f32>) -> u32 {
     return u32(round(s1.a * 3.0));
 }
 
+// The depth prepass holds the first person's depth as it is (nif_material.rs `first_person_depth` leaves a
+// view alone whose key names no projection, and a camera's prepass key names none), the main pass's is
+// squeezed: told apart by the share itself, as first_person_depth.wesl `unsqueeze` does. Taken for squeezed,
+// a depth that is not lies behind the eye.
 fn pt_unsqueezed(depth: f32, kind: u32) -> f32 {
     let squeezed = kind == PT_KIND_FIRST_PERSON && depth > 1.0 - PT_FIRST_PERSON_DEPTH_SHARE;
     return select(depth, 1.0 - (1.0 - depth) / PT_FIRST_PERSON_DEPTH_SHARE, squeezed);
@@ -94,10 +105,6 @@ fn pt_unsqueezed(depth: f32, kind: u32) -> f32 {
 fn pt_ndc(at: vec2<f32>) -> vec2<f32> {
     let uv = at / vec2<f32>(pt_frame.size);
     return vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-// The depth prepass holds the first person's depth as it is (nif_material.rs `first_person_depth` leaves a
-// view alone whose key names no projection, and a camera's prepass key names none), the main pass's is
-// squeezed: told apart by the share itself, as first_person_depth.wesl `unsqueeze` does. Taken for squeezed,
-// a depth that is not lies behind the eye.
 }
 
 // The point of a depth at a place of the picture in pixels.
