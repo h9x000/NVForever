@@ -103,6 +103,8 @@ fn range(path: &str, class: Class) -> Option<Range> {
         Class::Cloth => own(0.04, 0.60, 1.0),
         Class::Leather => own(0.03, 0.40, 1.0),
         Class::Rubber => own(0.025, 0.12, 1.0),
+        // Dirty paint, or a sheet with wood and plaster on it.
+        Class::Coated => own(0.08, 0.60, 1.0),
         // Metals have their own gain; glass, plastic, paint, paper, people and the unknown keep theirs.
         _ => None,
     }
@@ -215,7 +217,7 @@ mod tests {
 
     /// A picture of the brightness `mean`, grey but for `tint`, its luminance spread by `spread`.
     fn picture(mean: f32, tint: Vec3, spread: f32) -> TexelStats {
-        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default(), lens: false }
+        TexelStats { luminance: mean, colour: tint * (mean / luminance(tint)), spread, alpha: Mask::default(), red: Mask::default(), slopes: 0.0, lens: false }
     }
 
     fn mean_after(path: &str, class: Class, mean: f32) -> f32 {

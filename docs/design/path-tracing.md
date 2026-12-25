@@ -241,6 +241,15 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
   since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the
   Prospector Saloon's lamp plates [observed].
+- **What things are made of** (`nvf-assets/src/surface_class.rs`): the texture's name, then its folder and the
+  model's collision give each shape a class with a roughness, a reflectance and a share of metal; the normal map's
+  alpha moves between their ends by its own mean and spread. Stone, plain dirt and old wood are matt, hair and
+  skin have a broad dim highlight. Bare metal needs a name that says so: a model that merely collides as metal, or
+  lies in a folder of vehicles, is `Coated`, since its picture is often a sheet of wood, cloth and paint
+  [observed: `examples/surface_survey.rs`, which lists every shape's class and numbers]. Iron and steel are grey: a
+  coloured texel of them is wood, paint or rust and is not brightened to a metal's colour (`metal_base` in both
+  shaders), and a wholly coloured picture is no metal at all; brass and chrome are named. Stone, wood and rust get
+  relief where their normal map is flat, none where it is steep, and the steepest maps are levelled (`flatness`).
 - **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
   is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and

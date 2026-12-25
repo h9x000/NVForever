@@ -1247,10 +1247,11 @@ fn surface_shape(props: &Props, material: &NifMaterial, env_mask: Option<&str>, 
         mask: mask.unwrap_or(Mask::default()),
         class: Class::Plain,
         luminance: 1.0,
+        grey: 1.0,
         lens: false,
         // No normal map, or a flat one: the colour stands in for it.
         flat: (material.base.depth_map.is_none() && !props.decal && !matches!(material.base.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Premultiplied))
-            .then(|| props.textures.get(1).filter(|_| material.base.normal_map_texture.is_some()).and_then(|path| textures.texel_stats(path)).map_or(1.0, |s| flatness(s.red.spread))),
+            .then(|| props.textures.get(1).filter(|_| material.base.normal_map_texture.is_some()).and_then(|path| textures.texel_stats(path)).map_or(1.0, |s| flatness(s.slopes))),
         picture: false,
         glows: props.textures.get(2).is_some_and(|glow| !glow.is_empty()),
         albedo: Vec4::ZERO,
@@ -1617,6 +1618,52 @@ pub fn blend_opaque_survey(bytes: &[u8], schema: &fnv_nif::Schema, opaque: impl 
         };
         let writes_depth = !drawn_opaque && blend_writes_depth(&props, None, mode, || solid(&texture));
         out.push(BlendSurveyShape { shape: o.name.clone().unwrap_or_else(|| "?".into()), texture, drawn_opaque, tested: flags & 0x200 != 0, only_window_env, writes_depth });
+    }
+    out
+}
+
+/// The lit shapes of one model as the path tracer's classes see them (`crate::surface_class`), each with
+/// its name in the file; for the example `surface_survey`. `stats` as `texture::read_texel_stats`. What only a built
+/// material knows is taken from the file: clothing's kind is left out.
+pub fn surface_class_survey(bytes: &[u8], schema: &fnv_nif::Schema, stats: impl Fn(&str) -> Option<crate::texture::TexelStats>) -> Vec<(String, String, crate::surface_class::Shape)> {
+    use crate::surface_class::{flatness, Class, Mask, Role, Shape};
+    let Ok(file) = NifFile::parse(bytes, Some(schema)) else { return Vec::new() };
+    let dec = Decoded::new(&file, bytes, schema);
+    let objects = fnv_nif::scene::scene_objects(&file, &dec);
+    let by_block: HashMap<usize, &SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
+    let family = collision_family(&file, &dec);
+    let mut out = Vec::new();
+    for o in objects.iter().filter(|o| !o.is_node) {
+        let props = shape_props(&file, &dec, o, &by_block);
+        let Some(texture) = props.textures.first().filter(|t| !t.is_empty() && !props.unlit && props.refraction.is_none()) else { continue };
+        let role = match props.env {
+            _ if props.lod_building => Role::Distant,
+            _ if props.eye => Role::Eye,
+            _ if props.hair => Role::Hair,
+            _ if props.skin => Role::Skin,
+            Some(env) if env.window => if matches!(shape_alpha_mode(&props), AlphaMode::Blend) { Role::Window } else { Role::Pane },
+            _ => Role::Thing,
+        };
+        let normal = props.textures.get(1).filter(|t| !t.is_empty()).and_then(|t| stats(t));
+        let mut shape = Shape {
+            role,
+            family,
+            specular: props.specular,
+            glossiness: props.glossiness.unwrap_or(10.0),
+            mirrors: props.env.is_some(),
+            env_mask: false,
+            mask: normal.map_or(Mask::default(), |s| s.alpha),
+            class: Class::Plain,
+            luminance: 1.0,
+            grey: 1.0,
+            lens: false,
+            glows: props.textures.get(2).is_some_and(|glow| !glow.is_empty()),
+            flat: Some(normal.map_or(1.0, |s| flatness(s.slopes))),
+            picture: false,
+            albedo: Vec4::ZERO,
+        };
+        shape.wear(texture, stats(texture));
+        out.push((o.name.clone().unwrap_or_default(), texture.clone(), shape));
     }
     out
 }
@@ -4680,7 +4727,7 @@ mod bc5_material_tests {
             let props = Props { textures: vec![format!(r"textures\clutter\{name}.dds"), "n.dds".into()], specular: true, ..Default::default() };
             let mask = masked.then(|| Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(7), std::marker::PhantomData));
             let material = nif_material(StandardMaterial { normal_map_texture: mask.clone(), specular_texture: mask, ..default() });
-            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, colour: Vec3::splat(0.1), spread: 0.02, alpha, red: Mask::default(), lens: false }));
+            let texels = Texels(alpha.map(|alpha| TexelStats { luminance: 0.1, colour: Vec3::splat(0.1), spread: 0.02, alpha, red: Mask::default(), slopes: 0.0, lens: false }));
             surface_shape(&props, &material, None, &texels).expect("lit")
         };
         for (name, class) in [("metalbox", Class::Metal), ("bathroomtile", Class::Tile), ("curtain01", Class::Cloth), ("thing07", Class::Plain)] {

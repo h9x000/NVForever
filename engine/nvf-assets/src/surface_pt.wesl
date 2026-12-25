@@ -111,7 +111,9 @@ fn nvf_pt_look(look: vec4<f32>, mask: f32) -> vec4<f32> {
     let t = smoothstep(-1.5, 1.5, (mask - read.x) * read.y * 100.0);
     let h = 0.5 + (t - 0.5) * read.z;
     let metallic = mix(metal.x, metal.y, smoothstep(metal.z, 1.0, h));
-    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * nvf_pt_look_bytes(look.w).z);
+    // 64 more where only grey texels are bare (`metal_base`): iron and steel, not brass or chrome.
+    let gain = nvf_pt_look_bytes(look.w).z;
+    return vec4<f32>(mix(surface.x, surface.y, h), surface.z, metallic, 1.0 + 11.0 * gain + select(0.0, 64.0, gain > 0.0 && metal.x < 1.0));
 }
 
 // Whether the class is a person's skin (surface_class.rs `Class::Skin`).
@@ -243,7 +245,12 @@ fn nvf_pt_foliage(in: PbrInput, kind: u32) -> NvfPtSurface {
 
 // The base colour of a metal, lifted by its authored set's gain or its class's: nif_material.wesl
 // `nvf_metal_base`, which is compiled only in a view with a cube of its own.
+// A class's gain of 64 and up is 64 more than itself: a coloured texel of its picture is wood, paint or rust
+// and is not lifted.
 fn nvf_pt_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
-    let brightest = max(max(base.r, base.g), max(base.b, 1e-4));
-    return mix(base, base * max(min(gain, 1.0 / brightest), 1.0), metallic);
+    let most = max(base.r, max(base.g, max(base.b, 1e-4)));
+    let least = min(base.r, min(base.g, base.b));
+    let bare = select(1.0, 1.0 - smoothstep(0.35, 0.65, (most - least) / max(most, 0.01)), gain >= 64.0);
+    let own = select(gain, gain - 64.0, gain >= 64.0);
+    return mix(base, base * max(min(own, 1.0 / most), 1.0), metallic * bare);
 }

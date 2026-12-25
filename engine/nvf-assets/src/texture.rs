@@ -2699,6 +2699,9 @@ pub struct TexelStats {
     pub alpha: crate::surface_class::Mask,
     /// Of the red channel as stored (an environment mask's).
     pub red: crate::surface_class::Mask,
+    /// How far a normal map's slopes along both axes are spread: the root of the mean square of the
+    /// red's and the green's spread.
+    pub slopes: f32,
     /// It shows a lamp's lens: a bright pale patch ([`has_lens`]).
     pub lens: bool,
 }
@@ -2743,7 +2746,7 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
     let n = texels.len().max(1) as f64;
     // By alpha, and as if there were none (a colour picture whose alpha is empty has another use for it).
     let mut shown = [[0.0f64; 6]; 2];
-    let mut sums = [[0.0f64; 2]; 2];
+    let mut sums = [[0.0f64; 2]; 3];
     let mut pale = Vec::with_capacity(texels.len());
     for t in texels {
         let [r, g, b] = [t[0], t[1], t[2]].map(|v| linear[v as usize]);
@@ -2756,13 +2759,13 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
                 }
             }
         }
-        for (sum, v) in sums.iter_mut().zip([t[3], t[0]]) {
+        for (sum, v) in sums.iter_mut().zip([t[3], t[0], t[1]]) {
             let v = f64::from(v) / 255.0;
             sum[0] += v;
             sum[1] += v * v;
         }
     }
-    let [alpha, red] = sums.map(|[sum, squares]| {
+    let [alpha, red, green] = sums.map(|[sum, squares]| {
         let mean = sum / n;
         crate::surface_class::Mask { mean: mean as f32, spread: (squares / n - mean * mean).max(0.0).sqrt() as f32 }
     });
@@ -2770,7 +2773,7 @@ fn texel_stats(format: Format, w: u32, h: u32, level: &[u8]) -> Option<TexelStat
     let count = count.max(1e-9);
     let l = l / count;
     let colour = Vec3::new((r / count) as f32, (g / count) as f32, (b / count) as f32);
-    Some(TexelStats { luminance: l as f32, colour, spread: (squares / count - l * l).max(0.0).sqrt() as f32, alpha, red, lens: has_lens(&pale, w as usize) })
+    Some(TexelStats { luminance: l as f32, colour, spread: (squares / count - l * l).max(0.0).sqrt() as f32, alpha, red, slopes: ((red.spread * red.spread + green.spread * green.spread) / 2.0).sqrt(), lens: has_lens(&pale, w as usize) })
 }
 
 /// Whether the `pale` texels of a picture `w` wide lie together as a lamp's lens does, and not as the

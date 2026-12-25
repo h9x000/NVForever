@@ -425,6 +425,7 @@ fn the_picture_and_the_rays_share_the_look_of_a_class() {
     for name in ["look_bytes", "look", "look_env_mask", "albedo", "lifted"] {
         assert_eq!(body(&raster, &format!("nvf_pt_{name}")).replace("nvf_pt_", "pt_"), body(&rays, &format!("pt_{name}")), "{name}");
     }
+    assert_eq!(body(&raster, "nvf_pt_metal_base"), body(&rays, "pt_m_metal_base"), "a metal's lift");
     assert_eq!(body(&raster, "nvf_lamp_shine"), body(&rays, "pt_shine"), "a lamp's shining part");
     let mut compiler = run_compiler(true);
     for extra in [&[][..], &["NVF_OUTFIT"], &["NIF_SURFACE_BLEND"]] {

@@ -27,7 +27,8 @@ pub const TERRAIN_WORDS: usize = 14;
 pub const GLTF_WORDS: usize = 25;
 
 /// material.wgsl `pt_look`, which is surface_pt.wesl's `nvf_pt_look` too: roughness, reflectance,
-/// metalness and the gain of a metal's colour, of a class's packed look where its mask reads `mask`.
+/// metalness and the gain of a metal's colour, of a class's packed look where its mask reads `mask`; without
+/// the 64 that says that only grey texels are lifted.
 pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
     let step = |a: f32, b: f32, x: f32| {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);

@@ -45,7 +45,8 @@ pub enum Class {
     /// Bone, meat, hide.
     Organic,
     Foliage,
-    /// A weapon's picture holds its grip and its barrel: metal from the middle of the mask up.
+    /// A weapon's picture holds its grip and its barrel: metal well above the middle of the mask, and
+    /// brightened only where it is grey, since a wooden stock is often as bright there.
     Weapon,
     /// Metal armour, as a weapon.
     Armour,
@@ -56,6 +57,9 @@ pub enum Class {
     /// The wet front of an eye.
     Eye,
     Hair,
+    /// What only its model's collision or its folder calls metal: paint, dirt or a sheet of many things,
+    /// never bare.
+    Coated,
 }
 
 /// A class's numbers. Roughness runs from `matte` to `smooth` along the normalised mask; a missing
@@ -73,24 +77,24 @@ struct Row {
 const NO_METAL: (f32, f32, f32) = (0.0, 0.0, 0.0);
 
 impl Class {
-    const ALL: [Class; 24] = [
+    const ALL: [Class; 25] = [
         Class::Plain, Class::Mineral, Class::Tile, Class::Wood, Class::VarnishedWood, Class::Metal, Class::RustyMetal, Class::PaintedMetal, Class::Chrome, Class::Brass,
         Class::Glass, Class::Plastic, Class::Rubber, Class::Leather, Class::Cloth, Class::Paper, Class::Organic, Class::Foliage, Class::Weapon, Class::Armour, Class::Window,
-        Class::Skin, Class::Eye, Class::Hair,
+        Class::Skin, Class::Eye, Class::Hair, Class::Coated,
     ];
 
     fn row(self) -> Row {
         let row = |matte, smooth, f0| Row { matte, smooth, f0, metal: NO_METAL, luminance: 0.0 };
         let metal = |matte, smooth, metal, luminance| Row { matte, smooth, f0: 0.04, metal, luminance };
         match self {
-            Class::Plain => row(0.90, 0.60, 0.035),
-            Class::Mineral => row(0.95, 0.70, 0.03),
+            Class::Plain => row(0.92, 0.66, 0.035),
+            Class::Mineral => row(0.97, 0.86, 0.025),
             Class::Tile => row(0.45, 0.12, 0.045),
-            Class::Wood => row(0.88, 0.58, 0.035),
+            Class::Wood => row(0.94, 0.74, 0.03),
             Class::VarnishedWood => row(0.50, 0.20, 0.04),
             Class::Metal => metal(0.62, 0.28, (0.55, 1.0, 0.0), 0.45),
-            Class::RustyMetal => metal(0.92, 0.46, (0.0, 0.8, 0.6), 0.40),
-            Class::PaintedMetal => metal(0.68, 0.32, (0.0, 0.8, 0.7), 0.45),
+            Class::RustyMetal => metal(0.94, 0.55, (0.0, 0.7, 0.75), 0.30),
+            Class::PaintedMetal => metal(0.72, 0.40, (0.0, 0.7, 0.8), 0.30),
             Class::Chrome => metal(0.25, 0.05, (1.0, 1.0, 0.0), 0.60),
             Class::Brass => metal(0.40, 0.12, (1.0, 1.0, 0.0), 0.55),
             Class::Glass => row(0.20, 0.04, 0.04),
@@ -101,14 +105,16 @@ impl Class {
             Class::Paper => row(0.92, 0.70, 0.035),
             Class::Organic => row(0.85, 0.45, 0.035),
             Class::Foliage => row(0.85, 0.60, 0.03),
-            Class::Weapon => metal(0.60, 0.25, (0.0, 0.9, 0.5), 0.30),
+            Class::Weapon => metal(0.68, 0.28, (0.0, 0.9, 0.7), 0.30),
             Class::Armour => metal(0.70, 0.28, (0.0, 0.85, 0.5), 0.35),
             Class::Window => row(0.60, 0.04, 0.04),
-            // Measured F0: skin 0.028, tear film 0.025, a hair's cuticle 0.046; the roughness as games
-            // that trace people have it, for catch lights and a sheen without scattering [design].
-            Class::Skin => row(0.52, 0.42, 0.028),
+            // Measured F0: skin 0.028, tear film 0.025. A hair's cuticle has 0.046, but a sheet of hair has no
+            // strands that shade each other: 0.0064, as nif_material.wesl holds it. Skin and hair are as rough
+            // as they look dry [design].
+            Class::Skin => row(0.68, 0.56, 0.028),
             Class::Eye => row(0.07, 0.07, 0.025),
-            Class::Hair => row(0.45, 0.35, 0.046),
+            Class::Hair => row(0.72, 0.58, 0.0064),
+            Class::Coated => row(0.86, 0.54, 0.035),
         }
     }
 
@@ -138,7 +144,7 @@ impl Class {
     fn pales(self) -> bool {
         matches!(
             self,
-            Class::Plain | Class::Mineral | Class::Wood | Class::Metal | Class::RustyMetal | Class::PaintedMetal | Class::Plastic | Class::Leather | Class::Cloth | Class::Paper | Class::Organic
+            Class::Plain | Class::Mineral | Class::Wood | Class::Metal | Class::RustyMetal | Class::PaintedMetal | Class::Coated | Class::Plastic | Class::Leather | Class::Cloth | Class::Paper | Class::Organic
         )
     }
 }
@@ -190,11 +196,13 @@ pub struct Shape {
     pub class: Class,
     /// The colour picture's mean linear luminance (1: not known).
     pub luminance: f32,
+    /// How grey the colour picture is, 1 to 0 ([`greyness`]).
+    pub grey: f32,
     /// The colour picture shows a lamp's lens (`crate::texture::TexelStats::lens`).
     pub lens: bool,
     /// It has a glow map: its colours belong with its light.
     pub glows: bool,
-    /// How flat its normal map is, 1 for none; `None` where no relief may be added: it has heights of
+    /// How flat its normal map is ([`flatness`]), 1 for none; `None` where no relief may be added: it has heights of
     /// its own, or is laid over another surface.
     pub flat: Option<f32>,
     /// The texture is a picture of something (a sign, a poster), not a surface.
@@ -219,9 +227,22 @@ pub fn relief() -> f32 {
 
 const MOST_RELIEF: f32 = 2.0;
 
-/// [`Shape::flat`] of a normal map whose red channel is spread by `spread` (0.5 is a full slope).
-pub fn flatness(spread: f32) -> f32 {
-    1.0 - smoothstep(0.03, 0.10, spread)
+/// The most of a steep normal map that is levelled.
+const MOST_LEVELLED: f32 = 3.0 / 7.0;
+
+/// [`Shape::flat`] of a normal map whose slopes are spread by `slopes` (`TexelStats::slopes`; 0.5 is a
+/// full slope): 1 flat, 0 with a relief of its own, -1 where it is so steep that more would look molten, as
+/// the desert's boulders did, and below that by the share to level, down to the slopes of a rough wall.
+pub fn flatness(slopes: f32) -> f32 {
+    1.0 - smoothstep(0.03, 0.10, slopes) - smoothstep(0.06, 0.12, slopes) - (1.0 - 0.10 / slopes.max(0.10)).min(MOST_LEVELLED) * smoothstep(0.11, 0.13, slopes)
+}
+
+/// How far a picture of the mean colour `mean` can be of bare metal: iron, steel and aluminium are grey, and
+/// what is named after nothing but metal and has a strong colour is painted or rusted all over [design].
+/// Brass, copper and gold have names of their own.
+pub fn greyness(mean: bevy::math::Vec3) -> f32 {
+    let most = mean.max_element().max(1e-4);
+    1.0 - smoothstep(0.35, 0.65, (most - mean.min_element()) / most)
 }
 
 /// [`Shape::look`]'s flag (the second byte of its last float): the mask is the environment map's.
@@ -229,6 +250,8 @@ pub const LOOK_ENV_MASK: u32 = 1;
 
 /// The most a metal's colour is lifted.
 const MOST_GAIN: f32 = 12.0;
+/// The same where paint or rust lies on it: the picture is as dark as those are, not as the metal.
+const MOST_WORN_GAIN: f32 = 4.0;
 /// The mean from which a colour picture stands for the thing's own brightness, and the least share of
 /// the highlight below it [design]. The game's pictures are three to five times darker than paint,
 /// vinyl or plaster is, and its light makes up for that in the diffuse part. A highlight has no
@@ -258,8 +281,13 @@ impl Shape {
     /// shape's own. `stats`: the texture's texels.
     pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
+        // Where the game mirrors its surroundings in it as well, the coat is worn to the metal.
+        if self.class == Class::Coated && self.mirrors {
+            self.class = Class::PaintedMetal;
+        }
         self.picture = crate::surface_albedo::is_picture(path);
         self.luminance = stats.filter(|_| self.class.measured()).map_or(1.0, |s| s.luminance);
+        self.grey = stats.map_or(1.0, |s| greyness(s.colour));
         self.lens = stats.is_some_and(|s| s.lens);
         self.albedo = stats.filter(|_| !self.glows).map_or(bevy::math::Vec4::ZERO, |s| crate::surface_albedo::correction(path, self.class, &s));
     }
@@ -267,7 +295,10 @@ impl Shape {
     /// The look the shaders read: matte, smooth, reflectance | metal low, high, edge | the mask's
     /// mean, inverse spread, weight | class, flags, the metal colour's gain.
     pub fn look(&self) -> [f32; 4] {
-        let Row { mut matte, mut smooth, f0, metal: (low, high, mut edge), luminance } = self.class.row();
+        let Row { mut matte, mut smooth, f0, metal: (mut low, mut high, mut edge), luminance } = self.class.row();
+        if matches!(self.class, Class::Metal | Class::RustyMetal | Class::PaintedMetal) {
+            (low, high) = (low * self.grey, high * self.grey);
+        }
         if self.mirrors && !matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
             smooth -= 0.08;
             if self.class == Class::PaintedMetal {
@@ -276,7 +307,7 @@ impl Shape {
         }
         if matches!(self.class, Class::Skin | Class::Eye | Class::Hair) {
             // Their files' glossiness is no measure of them.
-        } else if self.glossiness >= 60.0 {
+        } else if self.glossiness >= 60.0 && self.class.relief() == 0.0 {
             matte -= 0.04;
             smooth -= 0.04;
         } else if self.glossiness <= 5.0 {
@@ -290,7 +321,7 @@ impl Shape {
             smooth += 0.08;
         }
         let (matte, smooth) = (matte.clamp(0.04, 0.98), smooth.clamp(0.04, 0.98));
-        let gain = if luminance > 0.0 { (luminance / self.luminance.max(1e-3)).clamp(1.0, MOST_GAIN) } else { 1.0 };
+        let gain = if luminance > 0.0 { (luminance / self.luminance.max(1e-3)).clamp(1.0, if matches!(self.class, Class::PaintedMetal | Class::RustyMetal) { MOST_WORN_GAIN } else { MOST_GAIN }) } else { 1.0 };
         // As the picture is seen, its correction with it.
         let seen = if self.albedo.w > 0.0 { self.luminance * self.albedo.truncate().dot(bevy::math::Vec3::new(0.2126, 0.7152, 0.0722)) } else { self.luminance };
         let f0 = if self.class.pales() { f0 * (seen / PALEST.0).clamp(PALEST.1, 1.0) } else { f0 };
@@ -299,12 +330,18 @@ impl Shape {
         let head = self.class as u32 as f32 / 255.0;
         // Bits 1 to 4 the relief's strength over MOST_RELIEF, 5 to 7 how much of it the colour gives; those
         // alone, how much of the normal map is levelled.
+        let rough = self.class.relief() > 0.0 && !self.picture && self.role != Role::Distant;
+        let levelled = |share: f32| ((share * relief().min(1.0) * 7.0).round() as u32) << 5;
         let relief = match self.flat {
-            Some(_) if self.class.levels() > 0.0 => ((self.class.levels() * relief().min(1.0) * 7.0).round() as u32) << 5,
-            Some(flat) if !self.picture && self.role != Role::Distant => ((self.class.relief() * relief() / MOST_RELIEF * 15.0).round() as u32) << 1 | ((flat * 7.0).round() as u32) << 5,
+            Some(_) if self.class.levels() > 0.0 => levelled(self.class.levels()),
+            Some(flat) if rough && flat < -1.0 => levelled(-1.0 - flat),
+            Some(flat) if rough => match (self.class.relief() * relief() * (1.0 + flat.min(0.0)) / MOST_RELIEF * 15.0).round() as u32 {
+                0 => 0,
+                strength => strength << 1 | ((flat.max(0.0) * 7.0).round() as u32) << 5,
+            },
             _ => 0,
         };
-        let flags = (if self.env_mask { LOOK_ENV_MASK } else { 0 } | if relief & 30 == 0 && self.class.levels() == 0.0 { 0 } else { relief }) as f32 / 255.0;
+        let flags = (if self.env_mask { LOOK_ENV_MASK } else { 0 } | relief) as f32 / 255.0;
         [
             pack([matte, smooth, (f0 / 0.16f32).sqrt()]),
             pack([low, high, edge]),
@@ -315,7 +352,8 @@ impl Shape {
 }
 
 /// The CPU mirror of the shaders' rule (`pt_look`): roughness, reflectance, metalness and the metal
-/// colour's gain of `look` where the mask reads `mask`.
+/// colour's gain of `look` where the mask reads `mask` (without the 64 that says that only grey texels
+/// are lifted, surface_pt.wesl `nvf_pt_metal_base`).
 pub fn read_look(look: [f32; 4], mask: f32) -> [f32; 4] {
     let [surface, metal, read, last] = look.map(unpack);
     let t = smoothstep(-1.5, 1.5, (mask - read[0]) * read[1] * MOST_INVERSE);
@@ -403,7 +441,10 @@ pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
     if under("plants") || under("trees") {
         return named(&file).filter(|c| *c == Class::Wood).unwrap_or(Class::Foliage);
     }
-    named(&file).or(family).or_else(|| named(&folder_words)).unwrap_or(Class::Plain)
+    // That a model collides as metal says little of its pictures (overalls, a violin, wooden doors and plaster
+    // walls do [observed: examples/surface_survey.rs]), and a folder of objects no more.
+    let folder = || last(&folder_words, OBJECTS).map(|c| if c.row().luminance > 0.0 { Class::Coated } else { c });
+    named(&file).or(family.filter(|c| *c != Class::Coated)).or_else(|| last(&folder_words, SUBSTANCES)).or(family).or_else(folder).unwrap_or(Class::Plain)
 }
 
 /// The class surface_class_overrides.txt gives the lower case path below `textures\\`, if any; its
@@ -437,7 +478,7 @@ pub fn family(materials: impl IntoIterator<Item = (u32, u32)>) -> Option<Class> 
             8 => None,
             9 | 12 => Some(Class::Wood),
             31 => Some(Class::Rubber),
-            _ => Some(Class::PaintedMetal),
+            _ => Some(Class::Coated),
         };
         all += count;
         match found.iter_mut().find(|f| f.0 == class) {
@@ -475,7 +516,7 @@ const TRAPS: &[(&str, &str)] = &[
     ("grenade", "_"), ("signal", "_"), ("design", "_"), ("highway", "_"), ("broad", "_"), ("railroad", "rail"), ("trail", "_"), ("lightning", "_"),
     ("businessman", "_"), ("busted", "_"), ("livingroom", "_"), ("mudcrab", "_"), ("milestone", "_"), ("barkeep", "_"), ("embark", "_"), ("hideout", "_"),
     ("hider", "_"), ("drugs", "_"), ("rugged", "_"), ("struggle", "_"), ("metalcan", "can"), ("american", "_"), ("mexican", "_"), ("company", "_"),
-    ("hatch", "_"), ("that", "_"), ("latin", "_"), ("platinum", "chrome"), ("testing", "_"), ("meeting", "_"), ("setting", "_"), ("marigold", "_"),
+    ("hatch", "_"), ("projectile", "_"), ("that", "_"), ("latin", "_"), ("platinum", "chrome"), ("testing", "_"), ("meeting", "_"), ("setting", "_"), ("marigold", "_"),
     ("rocket", "_"), ("content", "_"), ("powerplant", "_"), ("plantation", "_"), ("ambush", "_"), ("street", "_"), ("leaflet", "paper"), ("bookcase", "bkcase"),
     ("bookshel", "bkcase"), ("bushulk", "bus"), ("planter", "stone"),
 ];
@@ -522,7 +563,10 @@ const OBJECTS: &[(&str, Class)] = {
         ("terminal", Plastic), ("computer", Plastic), ("phone", Plastic), ("radio", Plastic), ("jukebox", Plastic), ("monitor", Plastic), ("screen", Glass),
         ("sofa", Leather), ("couch", Leather), ("chair", Leather), ("booth", Leather), ("stool", Leather), ("boot", Leather), ("glove", Leather),
         ("pan", Metal), ("pot", Metal), ("knife", Metal), ("fork", Metal), ("spoon", Metal), ("wrench", Metal), ("hammer", Metal), ("rail", Metal),
-        ("bridge", Metal), ("elevator", Metal),
+        ("bridge", Metal), ("elevator", Metal), ("chain", Metal), ("anvil", Metal), ("ibeam", RustyMetal), ("rebar", RustyMetal), ("beartrap", RustyMetal), ("engine", PaintedMetal),
+        ("scaffold", PaintedMetal), ("walkway", PaintedMetal), ("vertibird", PaintedMetal), ("helm", PaintedMetal), ("powerarmor", PaintedMetal),
+        ("dumpster", PaintedMetal), ("electricbox", PaintedMetal), ("mailbox", PaintedMetal), ("toolbox", PaintedMetal), ("bucket", PaintedMetal),
+        ("toaster", PaintedMetal), ("hydrant", PaintedMetal),
         ("bed", Cloth), ("coat", Cloth), ("shirt", Cloth), ("dress", Cloth), ("outfit", Cloth), ("suit", Cloth), ("hat", Cloth),
         ("wallpaper", Paper), ("ceiling", Mineral),
     ]
@@ -537,7 +581,7 @@ mod tests {
     }
 
     fn shape(class: Class, mask: Mask) -> Shape {
-        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, lens: false, glows: false, flat: None, picture: false, albedo: bevy::math::Vec4::ZERO }
+        Shape { role: Role::Thing, family: None, specular: true, glossiness: 10.0, mirrors: false, env_mask: false, mask, class, luminance: 0.07, grey: 1.0, lens: false, glows: false, flat: None, picture: false, albedo: bevy::math::Vec4::ZERO }
     }
 
     /// A picture of 256 by 256 that repeats, and its slopes by the shaders' rule.
@@ -582,6 +626,9 @@ mod tests {
             assert_eq!(of(class, Some(1.0), false), [0.0, 0.0], "{class:?}");
         }
         assert_eq!((of(Class::Mineral, None, false), of(Class::Mineral, Some(1.0), true)), ([0.0; 2], [0.0; 2]), "its own heights; a picture");
+        assert!(of(Class::Mineral, Some(-0.5), false)[0] < 0.6 * stone[0] && of(Class::Mineral, Some(-1.0), false) == [0.0; 2], "steep enough by itself");
+        let steep = of(Class::Mineral, Some(flatness(0.19)), false);
+        assert!((-0.9..-0.5).contains(&steep[0]) && steep[1] == 0.0 && of(Class::Tile, Some(-1.4), false) == [0.0; 2], "levelled: {steep:?}");
         // Varnish levels its grain, whatever its map is like.
         let varnish = of(Class::VarnishedWood, Some(0.0), false);
         assert!((1.0 + 0.5 * varnish[0] - 3.0 / 7.0).abs() < 1e-6 && varnish[1] == 0.0, "{varnish:?}");
@@ -590,7 +637,8 @@ mod tests {
         let env = Shape { flat: Some(1.0), env_mask: true, ..shape(Class::Mineral, Mask { mean: 0.3, spread: 0.1 }) }.look();
         assert!(reads_env_mask(env) && !reads_env_mask(without_env_mask(env)) && read_relief(without_env_mask(env)) == read_relief(env));
         set_relief(0.0);
-        assert_eq!((flatness(0.0), flatness(0.2)), (1.0, 0.0));
+        assert_eq!((flatness(0.0), flatness(1.0)), (1.0, -1.0 - MOST_LEVELLED));
+        assert!((-1.0..-0.9).contains(&flatness(0.11)) && (0.2..0.6).contains(&flatness(0.065)));
     }
 
     #[test]
@@ -653,6 +701,54 @@ mod tests {
         assert_eq!(family([(9, 1), (5, 1)]), None, "no clear one");
         assert_eq!(family([]), None);
         assert_eq!(family([(9 + 32, 1)]), Some(Class::Wood), "a stair's");
+    }
+
+    /// A cellar's posts of yellow wood on a sheet of many things, whose model collides as metal, shone
+    /// like gold; porch boards on a trailer's sheet had pale patches.
+    #[test]
+    fn what_only_collides_as_metal_is_never_bare() {
+        let steel = family([(5, 12), (9, 2)]);
+        assert_eq!(steel, Some(Class::Coated));
+        assert_eq!(thing(r"textures\vehicles\mobilehome02nv.dds"), Class::Coated, "nor by a folder's word");
+        assert_eq!(classify(r"textures\clutter\steelbox01.dds", Role::Thing, steel), Class::Metal);
+        assert_eq!(classify(r"textures\armor\metalarmor\armor_d.dds", Role::Thing, steel), Class::Metal, "a folder's substance");
+        assert_eq!(classify(r"textures\projectiles\357shell.dds", Role::Thing, steel), Class::Coated, "no tile");
+        assert_eq!(classify(r"textures\traps\chain.dds", Role::Thing, steel), Class::Metal);
+        let mut post = Shape { family: steel, ..shape(Class::Plain, Mask { mean: 0.09, spread: 0.11 }) };
+        post.wear(r"textures\dungeons\basement\basement01.dds", None);
+        for mask in [0.0, 0.1, 0.3, 1.0] {
+            let [roughness, _, metal, gain] = read_look(post.look(), mask);
+            assert!(metal == 0.0 && gain == 1.0 && roughness > 0.5, "at {mask}");
+        }
+        // The game mirrors its surroundings in it: worn paint.
+        post.mirrors = true;
+        post.wear(r"textures\dungeons\basement\basement01.dds", None);
+        assert_eq!(post.class, Class::PaintedMetal);
+    }
+
+    #[test]
+    fn a_coloured_picture_is_paint_or_rust_and_not_metal() {
+        let mask = Mask { mean: 0.1, spread: 0.08 };
+        let of = |class, grey| read_look(Shape { grey, luminance: 0.02, ..shape(class, mask) }.look(), 1.0);
+        let (steel, yellow) = (greyness(bevy::math::Vec3::new(0.10, 0.10, 0.09)), greyness(bevy::math::Vec3::new(0.30, 0.20, 0.05)));
+        assert_eq!((steel, yellow), (1.0, 0.0));
+        for class in [Class::Metal, Class::PaintedMetal, Class::RustyMetal] {
+            assert!(of(class, steel)[2] > 0.6 && of(class, yellow)[2] == 0.0, "{class:?}");
+        }
+        assert_eq!(of(Class::Brass, yellow)[2], 1.0, "a metal with a colour is named after it");
+        // Its bare spots are not brightened as a whole picture of metal is.
+        assert!(of(Class::PaintedMetal, steel)[3] < 4.1 && of(Class::Metal, steel)[3] > 11.0);
+        // A weapon's stock, a little brighter in the mask than its mean, stays wood.
+        assert!(read_look(shape(Class::Weapon, mask).look(), 0.12)[2] < 0.1);
+    }
+
+    #[test]
+    fn stone_and_old_wood_have_no_gloss() {
+        for class in [Class::Mineral, Class::Wood] {
+            let look = Shape { glossiness: 80.0, luminance: 0.3, ..shape(class, Mask { mean: 0.1, spread: 0.05 }) }.look();
+            let [roughness, reflectance, metal, _] = read_look(look, 1.0);
+            assert!(roughness > 0.7 && 0.16 * reflectance * reflectance < 0.032 && metal == 0.0, "{class:?}: {roughness}");
+        }
     }
 
     #[test]
@@ -754,7 +850,7 @@ mod tests {
             let eye = read_look(Shape { specular, mirrors, glossiness, ..shape(Class::Eye, Mask::default()) }.look(), 1.0);
             assert!((0.05..=0.10).contains(&eye[0]) && eye[2] == 0.0, "{eye:?}");
             let skin = read_look(Shape { specular, mirrors, glossiness, ..shape(Class::Skin, Mask::default()) }.look(), 1.0);
-            assert!((0.42..=0.50).contains(&skin[0]) && skin[2] == 0.0, "{skin:?}");
+            assert!((0.55..=0.68).contains(&skin[0]) && skin[2] == 0.0, "{skin:?}");
         }
     }
 

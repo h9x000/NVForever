@@ -210,9 +210,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         // 7: a two-channel normal map with y flipped; the mesh's tangent is left-handed.
         Material { normal_tex: 5, flags: FLAG_FLIP_NORMAL_Y, ..plain },
         // 8: a class of metal, its mask the normal map's alpha.
-        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.1, 0.05, 1.0], ..plain },
-        // 9: the same class with the environment map's mask, slot 1's red.
-        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], ..plain },
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: METAL, base: [0.2, 0.2, 0.1, 1.0], ..plain },
+        // 9: the same class with the environment map's mask, slot 1's red, and a strong colour.
+        Material { normal_tex: 1, flags: FLAG_SPECULAR_MASK, look: [METAL[0], METAL[1], METAL[2], METAL[3] + 256.0], spare: [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], base: [0.4, 0.1, 0.05, 1.0], ..plain },
         // 10: a class's texture corrected: factors 1.5, 1.2 and 1.1, a mean of 0.25, saturation 0.8, contrast 0.8.
         Material { look: [METAL[0], 0.0, METAL[2], 1.0], albedo: FIX, base: [0.2, 0.1, 0.05, 1.0], ..plain },
         // 11: relief of strength 1.07 from an even colour and a tilted normal map.
@@ -272,8 +272,9 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
         let look = read_look(METAL, mask);
         near([c.out[1][3], c.out[2][3], c.out[0][3]], [look[0], look[1], look[2]], "a class's roughness, reflectance and metal");
     }
-    let (dark, look) = (times([0.2, 0.1, 0.05], tint), read_look(METAL, mask));
+    let (dark, look) = (times([0.2, 0.2, 0.1], tint), read_look(METAL, mask));
     near(rgb(cases[8].out[0]), dark.map(|v| v + (v * look[3].min(10.0) - v) * look[2]), "and its colour's gain");
+    near(rgb(cases[9].out[0]), times([0.4, 0.1, 0.05], tint), "a coloured texel is not bare metal");
     let before = times([0.2, 0.1, 0.05], tint);
     let l = 0.2126 * before[0] + 0.7152 * before[1] + 0.0722 * before[2];
     let part = 204.0 / 255.0;
