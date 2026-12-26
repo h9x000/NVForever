@@ -32,7 +32,7 @@ pub(crate) fn neutral() -> TonePreset {
 /// How bright the sky is at night to the eye [design]: black but for the stars, as over a desert far from any
 /// town; what is left of it is the light in the air before it. What it sheds on the ground is lights.rs's own
 /// number.
-pub(super) const NIGHT_DOME: f32 = 0.005;
+pub(super) const NIGHT_DOME: f32 = 0.01;
 /// The sun's heights in degrees from which on the sky goes to that, and at which it is there, where twilight
 /// ends: about 20:10 and 21:25.
 const DARKENS: (f32, f32) = (-2.0, -18.0);
@@ -83,31 +83,42 @@ pub(super) fn given() -> TonePreset {
         let Some((value, (least, most))) = field_mut(&mut look, key) else { continue };
         *value = tuned(&format!("{PREFIX}{key}"), *value).clamp(least, most);
     }
+    let dome = &mut look.lighting.night.sky;
+    *dome = tuned(&format!("{PREFIX}{DOME}"), *dome).clamp(0.0, 4.0);
+    settled(look)
+}
+
+/// The design's own as the picture takes it.
+pub(crate) fn plain() -> TonePreset {
+    settled(neutral())
+}
+
+/// Its exposure counted on top of each hour's: a preset's own rule takes the hour's alone.
+pub(super) fn settled(mut look: TonePreset) -> TonePreset {
     let more = look.exposure;
     let by = &mut look.exposure_periods;
     for period in [&mut by.day, &mut by.sunset, &mut by.night, &mut by.interior].into_iter().flatten() {
         *period += more;
     }
-    let dome = &mut look.lighting.night.sky;
-    *dome = tuned(&format!("{PREFIX}{DOME}"), *dome).clamp(0.0, 4.0);
     look
 }
 
-/// The interior's exposure, in stops, keeps rooms moody at every hour; at -0.6 about a fifth of the General Store
-/// at night lies below 8 of 255 [measured].
+/// The owner's own look of 2026-12-26 [design]; the light's numbers are the constants of lights.rs, fog.rs and frame.rs.
+/// The interior's exposure, in stops, keeps rooms moody at every hour.
 fn own() -> TonePreset {
     TonePreset {
         // Its own: a file may not take the name Default.
         name: "Path tracing".into(),
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
-        exposure: 0.0,
+        // On top of each hour's (`settled`).
+        exposure: -0.2,
         exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.4) },
         // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: 1.03 already
         // sinks a dark corner to black.
-        post_saturation: 1.1,
-        // Above 1 opens the shadows: no part of the picture is to sink to black.
-        shadows: SectionGrading { gamma: 1.2, ..Default::default() },
+        post_saturation: 1.0,
+        // Above 1 opens the shadows, and closes the gap to what is lit: a little only.
+        shadows: SectionGrading { gamma: 1.05, ..Default::default() },
         bloom: BloomPreset { intensity: 1.4, halation: 0.15, ..Default::default() },
         // The game's night sky is violet; a camera sees it nearly black and grey.
         atmosphere: AtmospherePreset { night: AtmosphereOverride { sky_saturation: Some(0.4), ..AtmosphereOverride::NONE }, ..Default::default() },
@@ -126,7 +137,7 @@ mod tests {
     fn default_is_the_traced_look_only_while_path_tracing_acts() {
         let presets = TonePresets::default();
         assert_eq!(presets.effective_preset(), TonePreset::default_preset());
-        test_as(false, || assert_eq!(presets.effective_preset(), own()));
+        test_as(false, || assert_eq!(presets.effective_preset(), settled(own())));
         test_as(true, || assert_eq!(presets.effective_preset(), TonePreset::default_preset(), "refused: the raster picture's"));
     }
 

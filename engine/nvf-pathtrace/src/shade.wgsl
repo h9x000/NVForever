@@ -9,11 +9,12 @@ struct PtShade {
     mean: f32,       // of the light, as the eye takes it (by its square root)
     frames: u32,     // since the place was entered
     raise: f32,      // of the stops the darkest rises: less where daylight falls in
+    moving: u32,     // 1 while `raise` is on its way
 }
 
-// The sums of a frame: of the light's square roots, of those of what the contrast makes of it, of the cells, and
-// of the straight daylight.
-const PT_SHADE_WORDS: u32 = 4u;
+// The sums of a frame: of the light's square roots, of those of what the contrast makes of it, of the cells of both,
+// of how far each cell is a daylit one, and of all the cells.
+const PT_SHADE_WORDS: u32 = 5u;
 const PT_SHADE_UNIT: f32 = 256.0;
 
 fn pt_shade_on() -> bool {

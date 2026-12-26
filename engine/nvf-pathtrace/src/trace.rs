@@ -45,8 +45,8 @@ const CACHE_SAMPLE_WORDS: u32 = 6;
 const CACHE_BLOCK: u32 = 5;
 
 /// shade.wgsl's `PT_SHADE_WORDS`, and the words of its `PtShade`.
-const SHADE_SUM_WORDS: u32 = 4;
-const SHADE_WORDS: u32 = 4;
+const SHADE_SUM_WORDS: u32 = 5;
+const SHADE_WORDS: u32 = 5;
 
 /// The format of the traced and the denoised light.
 pub const SIGNAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -96,8 +96,8 @@ pub struct Frame {
     /// Stops the darkest is raised besides, and the brightness of light that takes half of them.
     pub shade_lift: f32,
     pub shade_dark: f32,
-    /// The straight daylight in a room, a cell of the light cache, that takes half of what daylight takes of the stops;
-    /// 0: none does. The share of them that much more of it leaves.
+    /// The share of a room's cells of the light cache lit by straight daylight that takes half of what daylight takes of
+    /// the stops; 0: none does. The share of them that much more of it leaves.
     pub shade_day: f32,
     pub shade_by_day: f32,
     /// How far the darkest light goes to grey, 0 to 1.
@@ -150,11 +150,11 @@ fn gather_text(library: &[&str]) -> String {
     kernel(&parts)
 }
 
-fn resolve_text() -> String {
+pub fn resolve_text() -> String {
     kernel(&[COMMON, AIM, CACHE, SHADE, RESOLVE])
 }
 
-fn settle_text() -> String {
+pub fn settle_text() -> String {
     kernel(&[COMMON, SHADE, SETTLE])
 }
 

@@ -145,11 +145,12 @@ fn ones_own_numbers_are_laid_aside_and_come_back() {
 fn the_looks_exposure_counts_on_top_of_each_hours() {
     alone(|| {
         let own = look::given();
-        give("look-exposure", Some(0.5));
+        give("look-exposure", Some(look::look().exposure + 0.5));
         give("look-contrast", Some(1.1));
         let more = look::given();
-        assert_eq!(more.exposure_periods.day, own.exposure_periods.day.map(|v| v + 0.5));
-        assert_eq!(more.exposure_periods.interior, own.exposure_periods.interior.map(|v| v + 0.5));
+        for (more, own) in [(more.exposure_periods.day, own.exposure_periods.day), (more.exposure_periods.interior, own.exposure_periods.interior)] {
+            assert!((more.expect("a stop") - own.expect("a stop") - 0.5).abs() < 1e-6);
+        }
         assert_eq!(more.contrast, 1.1);
     });
 }
@@ -183,6 +184,24 @@ fn asked(w: &mut Window, asks: impl IntoIterator<Item = Ask>) {
 
 const CYBERPUNK: Chosen = Chosen::Look(2);
 
+/// Neutral is the owner's look of 2026-12-26, and the others stay as they were made over the numbers before it.
+#[test]
+fn neutral_is_the_owners_look_and_the_others_stay() {
+    let owners = "look-post_saturation=1,softness=2,rays=1.8,night-sky=0.3,night-eyes=0.3,look-exposure=-0.2,sun=1.8,look-grade.shadows.gamma=1.05,ao-reach=200,ao=1.6,\
+        moonlight=0.7,look-night-dome=0.01,sky=0.3,fake-lights=1,air-indoors=2.5,air-window=5,air-panes=0.02,dust=1.4,air=1.4,air-begins=180";
+    alone(|| {
+        let own = |name: &str| all().find(|r| r.name == name).unwrap_or_else(|| panic!("a row for {name}")).own;
+        for (name, value) in pairs(owners) {
+            assert!((own(&name) - value).abs() < 1e-6, "{name}: {}", own(&name));
+        }
+        // GTA 6 has a sun and a sky of its own, and neither fog nor contact shade.
+        looks::act(5, &[]);
+        assert_eq!([own("sun"), own("sky"), own("air"), own("air-window"), own("ao"), own("ao-reach"), own("moonlight")], [1.25, 3.2, 1.0, 45.0, 1.0, 70.0, 0.25]);
+        looks::act(3, &[("night-eyes".into(), 2.0)]);
+        assert_eq!((own("night-eyes"), own("softness"), look::given().shadows.gamma, look::given().exposure), (2.0, 1.0, 1.2, 0.0));
+    });
+}
+
 #[test]
 fn neutral_changes_no_number() {
     alone(|| {
@@ -193,7 +212,7 @@ fn neutral_changes_no_number() {
         assert_ne!(look::given(), picture);
         assert_ne!(all().map(|r| (r.name, r.own)).collect::<Vec<_>>(), designed);
         asked(&mut w, [Ask::Look(Chosen::default())]);
-        assert_eq!((look::given(), look::look()), (picture.clone(), picture));
+        assert_eq!((look::given(), look::settled(look::look())), (picture.clone(), picture));
         assert_eq!(all().map(|r| (r.name, r.own)).collect::<Vec<_>>(), designed);
         assert!(merged().is_empty() && given_line().is_empty());
     });

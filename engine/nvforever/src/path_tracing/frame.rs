@@ -40,9 +40,10 @@ const CLAMP_INDIRECT: f32 = 8.0;
 /// have their shade painted in, so they are darker than the wood and plaster they show.
 pub(super) const BOUNCE_GAIN: f32 = 2.0;
 /// The tune `ao`: how strongly near surfaces darken what the seen one gets over a bounce. 1 is what the
-/// rays find by themselves, 0 twice the light close by. `ao-reach`: to how far, in units, about a metre [design].
-pub(super) const CONTACT: f32 = 1.0;
-pub(super) const CONTACT_REACH: f32 = 70.0;
+/// rays find by themselves, 0 twice the light close by. `ao-reach`: to how far, in units, about three metres [design:
+/// the owner's eye].
+pub(super) const CONTACT: f32 = 1.6;
+pub(super) const CONTACT_REACH: f32 = 200.0;
 /// The tune `shadow-contrast` (nvf-pathtrace shade.wgsl) [design]: the exponent the light keeps where neither sun nor
 /// moon shine; 1 is as light is. Its mean follows in about [`SHADE_SECONDS`]. Below [`SHADE_FOOT`] of the mean
 /// nothing rises further, and no light there passes [`SHADE_SUN`] of the sun's or moon's, or [`SHADE_MOST`] times
@@ -71,9 +72,9 @@ pub(super) const DUSK_GREY: f32 = 0.5;
 /// At 4 stops, light twice as strong is still at least 1.23 times as bright: a lamp's falloff stays.
 const SHADE_DARK: f32 = 0.03;
 /// The share of a room's stops left where daylight falls in, whose contrast with the dark is the room's look, and the
-/// light of it a cell of the light cache, on the mean, at which half of the rest is taken.
+/// share of the light cache's cells it lights at which half of the rest is taken.
 const ROOM_SHADOWS_DAY: f32 = 0.33;
-const ROOM_DAYLIGHT: f32 = 0.002;
+const ROOM_DAYLIGHT: f32 = 0.003;
 /// EV sooner the eye opens for each stop of that ([`eyes_sooner`]).
 const ROOM_EYES: f32 = 0.12;
 const DUSK_EYES: f32 = 0.3;
@@ -646,10 +647,10 @@ mod tests {
 
     /// 0 is what common.wgsl `pt_contact` gives back 1 for, bit for bit.
     #[test]
-    fn the_contact_shade_is_the_rays_own_as_designed() {
+    fn the_contact_shade_is_0_where_it_is_the_rays_own() {
         let (at, size) = (shot(Vec3::ZERO, Vec2::ZERO), UVec2::new(1280, 720));
         let f = uniform(&at, &at, Vec3::ZERO, size, 1.0);
-        assert_eq!((f.contact, f.contact_reach), (0.0, CONTACT_REACH));
+        assert_eq!((f.contact, f.contact_reach), (CONTACT - 1.0, CONTACT_REACH));
     }
 
     /// The row at 1 is 0 to shade.wgsl, which then reads nothing and changes nothing; a frame's weight in the mean is of

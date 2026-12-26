@@ -62,8 +62,8 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         // A few millimetres off, most often on the same triangle.
         v.raise = under.v.raise;
         v.bsdf.round = under.v.bsdf.round;
-    } else if p.skin {
-        v = pt_skin_rounded(v);
+    } else if p.skin || p.worn {
+        v = pt_rounded(v);
         under.v = v;
     }
     var direct = pt_direct(under.v, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 2u);

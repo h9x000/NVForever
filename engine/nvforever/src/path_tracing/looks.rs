@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) struct Look {
     pub(super) id: &'static str,
     pub(super) label: &'static str,
-    /// By `settings::tuned`'s names.
+    /// By `settings::tuned`'s names, over [`UNDER`].
     pub(super) numbers: &'static [(&'static str, f32)],
     picture: fn(&mut TonePreset),
 }
@@ -27,6 +27,36 @@ fn hours(day: f32, sunset: f32, night: f32, interior: f32) -> ExposurePeriods {
 /// The dye of the dark and of the bright parts, and how much of each.
 fn split(shadows: [f32; 3], shadows_strength: f32, highlights: [f32; 3], highlights_strength: f32) -> SplitTonePreset {
     SplitTonePreset { shadows, shadows_strength, highlights, highlights_strength, balance: 0.0 }
+}
+
+/// What the looks beside Neutral were made over by eye: the design's numbers before Neutral became the owner's look
+/// (2026-12-26), where it changed them. They stay as they were made.
+const UNDER: [(&str, f32); 20] = [
+    ("sun", 1.0),
+    ("sky", 2.8),
+    ("night-sky", 0.8),
+    ("moonlight", 0.25),
+    ("night-eyes", 0.4),
+    ("softness", 1.0),
+    ("dusk-shadows", 3.0),
+    ("dusk-dark", 0.03),
+    ("dusk-far", 0.0),
+    ("dusk-grey", 0.0),
+    ("night-shadows", 0.0),
+    ("ao", 1.0),
+    ("ao-reach", 70.0),
+    ("air", 1.0),
+    ("air-indoors", 1.0),
+    ("air-window", 45.0),
+    ("air-panes", 0.01),
+    ("air-begins", 300.0),
+    ("rays", 2.0),
+    ("dust", 1.0),
+];
+
+/// And the picture's.
+fn under(p: &mut TonePreset) {
+    (p.exposure, p.post_saturation, p.shadows.gamma, p.lighting.night.sky) = (0.0, 1.1, 1.2, 0.005);
 }
 
 pub(super) static LOOKS: [Look; 6] = [
@@ -66,9 +96,6 @@ pub(super) static LOOKS: [Look; 6] = [
             ("shadow-contrast", 1.0),
             ("room-shadows", 0.0),
             ("dusk-shadows", 0.0),
-            ("night-shadows", 0.0),
-            ("dusk-far", 0.0),
-            ("dusk-grey", 0.0),
             ("air", 0.4),
             ("dust", 0.0),
         ],
@@ -189,17 +216,27 @@ pub(super) fn acting() -> usize {
 
 /// Let the look `k` act, with `over` in place of its own numbers where it has them.
 pub(super) fn act(k: usize, over: &[(String, f32)]) {
-    let look = &LOOKS[k];
-    let mut numbers: Vec<_> = look.numbers.iter().map(|(name, v)| ((*name).to_string(), *v)).collect();
-    numbers.retain(|(name, _)| !over.iter().any(|(other, _)| other == name));
-    numbers.extend_from_slice(over);
+    let under = if k == 0 { &[][..] } else { &UNDER[..] };
+    let mut numbers = over.to_vec();
+    for (name, v) in LOOKS[k].numbers.iter().chain(under) {
+        if !numbers.iter().any(|(other, _)| other == name) {
+            numbers.push(((*name).to_string(), *v));
+        }
+    }
     ACTS.store(k, Ordering::Relaxed);
     settings::lay(numbers);
 }
 
 /// The picture of the look that acts, over the design's.
 pub(super) fn paint(preset: &mut TonePreset) {
-    (LOOKS[acting()].picture)(preset);
+    paint_as(acting(), preset);
+}
+
+fn paint_as(k: usize, preset: &mut TonePreset) {
+    if k != 0 {
+        under(preset);
+    }
+    (LOOKS[k].picture)(preset);
 }
 
 /// What the window's switcher chooses: a look, or a place with one's own.
@@ -337,7 +374,7 @@ mod tests {
     fn a_looks_numbers_are_asked_for() {
         let readers = [include_str!("lights.rs"), include_str!("fog.rs"), include_str!("materials.rs"), include_str!("settings.rs"), include_str!("frame.rs"), include_str!("window.rs")].concat();
         for look in &LOOKS {
-            for (name, value) in look.numbers {
+            for (name, value) in look.numbers.iter().chain(&UNDER) {
                 assert!(readers.contains(&format!("\"{name}\"")), "{}: {name}", look.id);
                 assert!(value.is_finite() && *value >= 0.0, "{}: {name}", look.id);
             }
@@ -346,9 +383,9 @@ mod tests {
 
     #[test]
     fn no_look_crushes_the_shadows_and_only_vanilla_has_the_games_grade() {
-        for look in &LOOKS {
+        for (k, look) in LOOKS.iter().enumerate() {
             let mut p = super::super::look::neutral();
-            (look.picture)(&mut p);
+            paint_as(k, &mut p);
             assert!(p.shadows.gamma > 1.0 && p.contrast <= 1.0, "{}", look.id);
             assert_eq!(look.numbers.iter().any(|(n, v)| *n == "grade" && *v > 0.0), look.id == "vanilla");
             // What a file cannot hold is out of the picture's range.
