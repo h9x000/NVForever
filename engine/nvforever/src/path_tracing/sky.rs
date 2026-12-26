@@ -40,6 +40,9 @@ const DECK_SUN: f32 = 0.25;
 /// The part of what the deck takes from the sun that comes down as the deck's own even light [design: by eye;
 /// the weather has dimmed the sun by itself already].
 pub(super) const DECK_LIGHT: f32 = 0.6;
+/// How many times more of the moon's it sends down at night [design]: the eye is not set for so little, and without it
+/// 99 % of the land under a closed deck was black [measured: Goodsprings, 22:00].
+const DECK_NIGHT: f32 = 2.5;
 /// By day a closed deck sends a level ground at least so much light, over pi, that nothing in its shade is
 /// crushed, half of it with the sun at the horizon; but no more than [`DECK_DIM`] times what a sky as bright as
 /// the haze before it would. Some weathers paint their sun black at noon [observed: UrbanOvercast].
@@ -98,7 +101,7 @@ impl Overhead {
         let least = level((tuned("deck-least", DECK_LEAST).max(0.0) * (1.0 - 0.5 * low)).min(DECK_DIM * self.haze));
         let most = level(tuned("deck-most", DECK_MOST).max(0.0) * self.haze);
         let held = (sent + (sent.min(most) - sent) * low).max(least);
-        held + (sent - held) * self.night
+        held + (sent * tuned("deck-night", DECK_NIGHT).max(0.0) - held) * self.night
     }
 
     /// How much the clouds count in the sky's light now.

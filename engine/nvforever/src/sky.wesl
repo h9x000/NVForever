@@ -269,17 +269,27 @@ fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: ve
 
 // The dome round sunrise and sunset while path tracing acts, the same as path_tracing/lights.rs
 // `evening_dome` (test `the_evening_dome_is_the_shader_s`): its light in colours that go from
-// yellow about the sun through orange and red to a dark violet opposite [design, by eye].
+// yellow about the sun through orange and red to a dark violet opposite [design, by eye]; and
+// from the horizon up, as the sun goes down (`evening_front`), to a deep red and a dark red.
 const EVENING_YELLOW: vec3<f32> = vec3<f32>(1.75, 0.74, 0.1);
 const EVENING_ORANGE: vec3<f32> = vec3<f32>(1.9, 0.46, 0.06);
 const EVENING_RED: vec3<f32> = vec3<f32>(1.55, 0.2, 0.1);
 const EVENING_VIOLET: vec3<f32> = vec3<f32>(0.62, 0.22, 0.36);
+const EVENING_DEEP_ORANGE: vec3<f32> = vec3<f32>(1.8, 0.22, 0.04);
+const EVENING_DEEP_RED: vec3<f32> = vec3<f32>(1.6, 0.11, 0.03);
+const EVENING_DEEP_FAR: vec3<f32> = vec3<f32>(0.9, 0.13, 0.05);
+fn evening_front(dir: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
+    let height = normalize(sun_dir).y + 0.04 * max(normalize(dir).y, 0.0);
+    return 1.0 - smoothstep(0.165, 0.225, height);
+}
 fn evening_dome(own: vec3<f32>, dir: vec3<f32>, sun_dir: vec3<f32>, share: f32) -> vec3<f32> {
     let away = acos(clamp(dot(normalize(dir), normalize(sun_dir)), -1.0, 1.0)) / 3.14159265;
-    let first = mix(EVENING_ORANGE, EVENING_YELLOW, smoothstep(0.0, 0.08, normalize(sun_dir).y));
-    var colour = mix(first, EVENING_ORANGE, smoothstep(0.03, 0.12, away));
-    colour = mix(colour, EVENING_RED, smoothstep(0.1, 0.3, away));
-    colour = mix(colour, EVENING_VIOLET, smoothstep(0.25, 0.55, away));
+    let front = evening_front(dir, sun_dir);
+    let orange = mix(EVENING_ORANGE, EVENING_DEEP_ORANGE, front);
+    let first = mix(orange, EVENING_YELLOW, smoothstep(0.0, 0.08, normalize(sun_dir).y));
+    var colour = mix(first, orange, mix(smoothstep(0.03, 0.12, away), smoothstep(0.03, 0.07, away), front));
+    colour = mix(colour, mix(EVENING_RED, EVENING_DEEP_RED, front), smoothstep(0.1, 0.3, away));
+    colour = mix(colour, mix(EVENING_VIOLET, EVENING_DEEP_FAR, front), mix(smoothstep(0.25, 0.55, away), smoothstep(0.55, 0.95, away), front));
     return mix(own, colour * dot(own, vec3<f32>(0.2126, 0.7152, 0.0722)), share);
 }
 
@@ -485,7 +495,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 phys_sky = max(vec3<f32>(luma) + (phys_sky - vec3<f32>(luma)) * sky.preset.y, vec3<f32>(0.0)) * sky.preset.x;
             }
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
-            let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
+            var weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
+            // The weather's own colours, lilac in Zion, take the deep red too; the less the more closed its sky is.
+            if sky.preset.z > 0.0 {
+                weather_sky = evening_dome(weather_sky, dir, sd, sky.preset.z * evening_front(dir, sd) * smoothstep(0.1, 0.5, clearness));
+            }
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
             let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
