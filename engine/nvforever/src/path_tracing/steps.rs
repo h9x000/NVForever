@@ -63,7 +63,7 @@ impl Steps {
     pub(super) fn step(&mut self, info: &Info, lamps: &[Lamp], glow_gain: f32, clouds: f32, eye: [f32; 3]) -> bool {
         self.frame = self.frame.wrapping_add(1);
         let (frame, first) = (self.frame, self.levels.is_empty());
-        let rest = [luma(info.sun_light), luma(info.ambient), info.sky_scale, glow_gain, 1.0 + info.sun_to[0], 1.0 + info.sun_to[1], 1.0 + info.sun_to[2], clouds];
+        let rest = [luma(info.sun_light), luma(info.ambient) + luma(info.shelter), info.sky_scale, glow_gain, 1.0 + info.sun_to[0], 1.0 + info.sun_to[1], 1.0 + info.sun_to[2], clouds];
         let rest = rest.into_iter().zip(REST..).map(|(now, key)| (key, now, true));
         let lamps = lamps.iter().map(|l| {
             let away: f32 = l.position.iter().zip(eye).map(|(a, b)| (a - b).powi(2)).sum();

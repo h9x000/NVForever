@@ -42,7 +42,7 @@ pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;
 
 /// Words of each row (contract.wgsl's struct sizes).
-pub const INFO_WORDS: usize = 16;
+pub const INFO_WORDS: usize = 20;
 pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 40;
@@ -61,6 +61,7 @@ pub struct Info {
     pub flags: u32,
     pub ambient: [f32; 3],
     pub sky_scale: f32,
+    pub shelter: [f32; 3],
 }
 
 impl Info {
@@ -69,7 +70,8 @@ impl Info {
         let [sx, sy, sz] = self.sun_to.map(f32::to_bits);
         let [lx, ly, lz] = self.sun_light.map(f32::to_bits);
         let [ax, ay, az] = self.ambient.map(f32::to_bits);
-        [ox, oy, oz, self.lamp_count, sx, sy, sz, self.sun_cos.to_bits(), lx, ly, lz, self.flags, ax, ay, az, self.sky_scale.to_bits()]
+        let [hx, hy, hz] = self.shelter.map(f32::to_bits);
+        [ox, oy, oz, self.lamp_count, sx, sy, sz, self.sun_cos.to_bits(), lx, ly, lz, self.flags, ax, ay, az, self.sky_scale.to_bits(), hx, hy, hz, 0]
     }
 }
 
