@@ -561,7 +561,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
   `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
-  `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
+  `deck-light` (what of the rest comes down again), `deck-night`
+  (how many times more of the moon's does: 2.5, or the land under a closed deck is black), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as
   drawn: they go grey with `night-grey` too, and a closed deck hides the stars); `generated-sky` (0: the
   climate's star dome), `star-size`, `star-density`, `galaxies`, `galaxy-size`, `nebulae`, `star-dust`, `nebula-filaments`, `nebula-billows`, `nebula-scale` (degrees), `sky-seed`; `glare` (the light glow in
