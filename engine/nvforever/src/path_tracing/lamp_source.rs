@@ -631,11 +631,15 @@ impl LampSources {
 }
 
 /// How much light a glowing surface gives, or none: what the tracer lists as glowing (layout.rs
-/// `FLAG_GLOWS`) and is no painted air.
+/// `FLAG_GLOWS`) and is no painted air, nor painted soot or shade: a hearth's own shape is a fire's by its name only
+/// [observed: `NVCraftsmanFireplace`, `NV_FirePitA`].
 fn glow(m: &NifMaterial, model: Option<&str>) -> Option<f32> {
     let b = &m.base;
+    if matches!(b.alpha_mode, AlphaMode::Multiply) || m.extension.shade_card.is_some() {
+        return None;
+    }
     let most = |c: LinearRgba| c.red.max(c.green).max(c.blue);
-    let through = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied | AlphaMode::Multiply);
+    let through = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied);
     let light = if b.unlit { most(b.base_color.to_linear()) } else { most(b.emissive) };
     if light < GLOWS_FROM || (through && b.unlit && model.is_some_and(|p| named(p, &NO_GLOW))) {
         return None;
@@ -989,6 +993,20 @@ mod tests {
     }
 
     const FAR: f32 = 1e9;
+
+    #[test]
+    fn a_hearths_painted_soot_is_no_flame() {
+        let sheet = |alpha_mode, shade_card| {
+            let mut m = NifMaterial::default();
+            (m.base.unlit, m.base.alpha_mode, m.base.base_color) = (true, alpha_mode, Color::WHITE);
+            m.extension.shade_card = shade_card;
+            glow(&m, Some("nvcraftsmanfireplace.nif"))
+        };
+        assert_eq!(sheet(AlphaMode::Add, None), Some(0.0), "a flame's sheet");
+        assert_eq!(sheet(AlphaMode::Blend, None), Some(0.0));
+        assert_eq!(sheet(AlphaMode::Multiply, None), None, "the soot over a hearth");
+        assert_eq!(sheet(AlphaMode::Blend, Some(1.0)), None, "the shade in a fire pit");
+    }
 
     #[test]
     fn a_light_with_a_shining_part_is_real_but_a_wide_filler_is_not() {
