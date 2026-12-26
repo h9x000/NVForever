@@ -450,7 +450,7 @@ picture until the next start.
 | `shadow-resolution` | kept | | still sizes the maps of lamps in views of their own |
 | `volumetric-clouds`, `cloud-height`, `night-sky-detail` | kept | | the sky |
 | `aerial-perspective`, `desert-haze`, `heat-haze` | kept | | fog, and the finished picture |
-| `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
+| `grade` | 0, to 1 | live | the image spaces' tint and contrast were made for the game's flat light |
 | `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
 | `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
 | `water-reflections`, `water-effects` | kept | | water is drawn after the composite, with rays of its own (Water and glass) |

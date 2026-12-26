@@ -2518,13 +2518,18 @@ impl SkyState {
     /// Whether the image space grades the picture: the Colour grade row; while path tracing acts,
     /// whose light has its own colours, only in a look that asks for it (path_tracing/looks.rs).
     pub fn graded(&self) -> bool {
-        self.grade && crate::path_tracing::settings::game_grade()
+        self.grade && crate::path_tracing::settings::game_grade() > 0.0
     }
 
     /// The image-space grade now: the base image space with the weather's adapters for
     /// the time of day, blended across a weather fade; none indoors yet [interim].
     pub fn cinematic(&self) -> Cinematic {
-        if self.graded() { self.authored_cinematic() } else { Cinematic::default() }
+        if !self.graded() {
+            return Cinematic::default();
+        }
+        let own = self.authored_cinematic();
+        let share = crate::path_tracing::settings::game_grade();
+        if share < 1.0 { Cinematic::default().lerp(&own, share) } else { own }
     }
 
     /// The image space's HDR values for what shines: the glow's strength and the Emissive Mult. As

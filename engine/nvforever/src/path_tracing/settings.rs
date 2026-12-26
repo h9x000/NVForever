@@ -83,10 +83,10 @@ pub(super) fn merged() -> Vec<(String, f32)> {
     all
 }
 
-/// Whether the game's Colour grade may work on the picture: not while path tracing acts, but for a look
-/// that asks for it.
-pub(crate) fn game_grade() -> bool {
-    !super::on() || tuned("grade", 0.0) > 0.0
+/// How far the game's Colour grade may work on the picture, 0 to 1: not at all while path tracing acts, but for a
+/// look that asks for it.
+pub(crate) fn game_grade() -> f32 {
+    if super::on() { tuned("grade", 0.0).clamp(0.0, 1.0) } else { 1.0 }
 }
 
 /// All numbers given, as [`TUNE_AID`] takes them.
