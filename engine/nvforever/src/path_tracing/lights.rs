@@ -41,6 +41,8 @@ const MOST_FIRES: usize = 32;
 /// Such a light's colour (sRGB) and strength, before a flame's own colour: the game's by its camp fires [observed:
 /// `FireBrightOrange`].
 const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
+/// The strength of the light for a painted shine without one: of the game's lamps in halls [observed: 1.25 to 1.8].
+const SHINE: f32 = 1.5;
 
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
@@ -575,6 +577,18 @@ impl Lights<'_, '_> {
 
         // Lit bulbs the game placed no light beside (shine.rs).
         let lone = super::settings::tuned("lone-bulbs", 1.0) * lamp_gain * by_day.lamps;
+        // And painted shines (lamp_source.rs).
+        if let Some(sources) = self.sources.as_ref().filter(|_| lone > 0.0) {
+            let away = |s: &super::lamp_source::LoneShine| s.at.distance_squared(eye.translation());
+            let mut shines: Vec<_> = sources.lone_shines().iter().filter(|s| s.at.is_finite()).collect();
+            shines.sort_by(|a, b| away(a).total_cmp(&away(b)));
+            for s in shines.into_iter().take(MOST_FIRES) {
+                let [r, g, b] = s.color;
+                let light = lamp_light(LinearRgba::rgb(r, g, b), crate::lights::lumens(SHINE, crate::sky::light_unit()), exposure);
+                let light = whites.lamp(light, Source::Unknown).map(|v| v * lone);
+                lamps.push(Lamp { position: s.at.to_array(), range: s.range, light, radius: LAMP_RADIUS * soft, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id: s.card.index_u32() });
+            }
+        }
         for l in self.parts.iter().flat_map(|p| p.lone()).filter(|_| lone > 0.0) {
             let s = l.stands;
             let (gain, range) = if s.cone.is_some() { (lone * hood, l.range * far) } else { (lone, l.range) };

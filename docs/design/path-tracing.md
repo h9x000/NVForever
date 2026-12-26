@@ -319,6 +319,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
   fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
   fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
+- **Painted shines without a light** (`lamp_source.rs` `LoneShine`, with `lone-bulbs`): the game's round shines on flat cards are not
+  drawn, since the lamp by them gives real light. Where no light is within 400 units, no lamp within 128 and nothing colours the
+  card from outside, it was the only light there [observed: Big MT's weather machines], and one of the card's colour takes its place.
 - **Sky and sun**: the sky lights 2.8 times as much as its cube, 0.8 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
   that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
   pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
