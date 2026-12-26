@@ -214,6 +214,12 @@ const LOW_SUN_HEIGHTS: (f32, f32) = (10.0, 30.0);
 /// They are painted blue or violet to set off the lamps, which a photograph of the room would not show.
 const INDOOR_GREY: f32 = 0.9;
 
+/// How much of its colour a room's fog keeps all the same, if it is no blue or violet one [design] (tune `air-hue`): a brown,
+/// green or teal fog is the place's own. At 2 a brown one is olive green.
+const AIR_HUE: f32 = 1.0;
+/// How far blue stands over green in a fog, of its brightest part, where it begins to count as blue, and where it does wholly.
+const BLUE_FOG: (f32, f32) = (0.1, 0.3);
+
 /// The part of a room's fog that is kept [design]: it shines by itself, whatever the lamps do.
 pub(super) const INDOOR_AIR: f32 = 0.35;
 
@@ -846,7 +852,13 @@ pub(crate) fn indoor_air(fog: [f32; 3]) -> [f32; 3] {
         return fog;
     }
     let share = super::settings::tuned("indoor-air", INDOOR_AIR);
-    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY)).map(|v| v * share)
+    let keeps = super::settings::tuned("air-hue", AIR_HUE) * (1.0 - blue_fog(fog));
+    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v * share)
+}
+
+/// How far a fog of this linear colour is a blue or a violet one, 0 to 1 ([`BLUE_FOG`]).
+fn blue_fog([r, g, b]: [f32; 3]) -> f32 {
+    fnv_world::sky::smoothstep(BLUE_FOG.0, BLUE_FOG.1, (b - g) / r.max(g).max(b).max(1e-6))
 }
 
 /// Render world: `pt_info`, `pt_lamps` and `pt_sky` (contract.wgsl group 1), written in
@@ -1136,6 +1148,23 @@ mod tests {
             assert!(air[2] / air[1] < 1.35 && violet[2] / violet[1] > 3.9);
         });
         assert_eq!(greyed(violet, 0.0), violet);
+    }
+
+    #[test]
+    fn a_rooms_fog_keeps_its_colour_unless_it_is_blue() {
+        // The fogs of the Remnants bunker, an abandoned shack and Vault 22; then of the saloon and the Sierra Madre's clinic.
+        let own = [[214, 234, 237], [72, 70, 55], [63, 70, 40]];
+        let blue = [[55, 55, 94], [15, 33, 47]];
+        crate::path_tracing::test_as(false, || {
+            for fog in own.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
+                let air = indoor_air(fog);
+                assert!((0..3).all(|i| (air[i] - INDOOR_AIR * fog[i]).abs() < 1e-6), "{fog:?}: {air:?}");
+            }
+            for fog in blue.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
+                let (air, grey) = (indoor_air(fog), greyed(fog, INDOOR_GREY).map(|v| v * INDOOR_AIR));
+                assert!((0..3).all(|i| (air[i] - grey[i]).abs() < 1e-6), "{fog:?}: {air:?}");
+            }
+        });
     }
 
     #[test]

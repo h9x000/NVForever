@@ -298,18 +298,26 @@ fn turned(was: Option<bool>, on: bool) -> bool {
 
 /// Say the start's line once the rows are read, and when it stops or starts to act mark [`Graphics`] changed (its
 /// values untouched), so what follows it by change detection reads [`effective`] again; and have the sky
-/// set a room's fog and clear colour again (lights.rs `indoor_air`).
+/// set a room's fog and clear colour again (lights.rs `indoor_air`), as it must when a number of theirs moves.
 fn follow(
     graphics: Option<ResMut<Graphics>>,
     sky: Option<ResMut<crate::sky::SkyState>>,
     lamps: Option<Res<crate::light_shadows::LightShadows>>,
     msaa: Option<Res<crate::graphics::MsaaSetting>>,
     mut was: Local<Option<bool>>,
+    mut air: Local<Option<[f32; 3]>>,
 ) {
     let Some(mut graphics) = graphics else { return };
     let on = super::on();
+    // Any fog that is not blue tells all the numbers.
+    let now = super::lights::indoor_air([0.1, 0.3, 0.2]);
+    let other = air.replace(now).is_some_and(|before| before != now);
     if turned(*was, on) {
         graphics.set_changed();
+        if let Some(mut sky) = sky {
+            sky.refresh();
+        }
+    } else if other {
         if let Some(mut sky) = sky {
             sky.refresh();
         }
