@@ -692,7 +692,8 @@ impl Whites {
     pub(super) fn lamp(&self, light: [f32; 3], from: Source) -> [f32; 3] {
         match self.balance.and_then(|balance| super::kelvin::colour(light, from, balance)) {
             Some(hot) => hot.map(|v| v * luma(light)),
-            None => greyed(light, self.grey * if self.balance.is_some() { tinted(light) } else { 1.0 }),
+            None if self.balance.is_none() || pale(light, from) => greyed(light, self.grey),
+            None => greyed(light, self.grey * tinted(light)),
         }
     }
 }
@@ -705,6 +706,13 @@ const COLOURED: (f32, f32, f32) = (0.8, 0.95, 0.25);
 /// wholly [observed: radiation's green, glowing fungus and violet lie 0.065 to 0.16 off it, tubes' green tint and Dead
 /// Money's yellow wall lamps up to 0.05].
 const HUED: (f32, f32) = (0.05, 0.065);
+
+/// Whether a light is a lamp's that shines green: an old tube or mercury lamp, whose white has a green tint, so it is
+/// whitened as any other [observed: the green wall lamps of Dead Money's Villa made its plaster neon green]. What shines
+/// green without a lamp, fungi and radiation, and red and blue lamps, alarms and signs, are coloured on purpose.
+fn pale(light: [f32; 3], from: Source) -> bool {
+    matches!(from, Source::Bulb | Source::Tube) && light[1] >= light[0].max(light[2])
+}
 
 /// The share of `lamp-white` that is for this light: less for one coloured on purpose, but not for a yellow one, which
 /// turns lemon.
@@ -1071,6 +1079,7 @@ const SAID_EVERY: u32 = 300;
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<super::lamp_source::LampSources>().add_systems(Last, super::lamp_source::judge.run_if(super::kept));
+    app.add_systems(Last, super::lamp_source::hide_cones.after(super::lamp_source::judge).run_if(super::asked));
     app.init_resource::<super::shine::Shines>().add_systems(Last, (super::shine::judge, super::shine::hang).chain().after(super::lamp_source::judge).run_if(super::on));
     app.add_systems(Last, super::shine::take_down.run_if(not(super::on)));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
@@ -1416,6 +1425,29 @@ mod tests {
         }
         // A tube's green tint is still a white lamp's.
         assert!(lacks(shown([137, 192, 155])) < 0.35, "{:?}", shown([137, 192, 155]));
+    }
+
+    #[test]
+    fn a_green_lamp_is_pale_and_green_without_a_lamp_is_not() {
+        let now = Whites { balance: Some(crate::path_tracing::kelvin::BALANCE), grey: LAMP_WHITE };
+        let lacks = |srgb: [u8; 3], from: Source| {
+            let c = Color::srgb_u8(srgb[0], srgb[1], srgb[2]).to_linear();
+            let [r, g, b] = now.lamp([c.red, c.green, c.blue], from);
+            1.0 - r.min(g).min(b) / r.max(g).max(b)
+        };
+        // The Villa's wall lamps, three of them.
+        for srgb in [[126, 255, 83], [61, 231, 31], [90, 233, 29]] {
+            for lamp in [Source::Bulb, Source::Tube] {
+                assert!(lacks(srgb, lamp) < 0.5, "{srgb:?}: {}", lacks(srgb, lamp));
+            }
+            assert!(lacks(srgb, Source::Unknown) > 0.6, "{srgb:?}: {}", lacks(srgb, Source::Unknown));
+        }
+        // Red alarms and blue lamps are no such lamps.
+        for srgb in [[255, 0, 0], [0, 155, 206]] {
+            let c = Color::srgb_u8(srgb[0], srgb[1], srgb[2]).to_linear();
+            assert!(!pale([c.red, c.green, c.blue], Source::Bulb), "{srgb:?}");
+        }
+        assert!(lacks([255, 0, 0], Source::Bulb) > 0.6, "an alarm stays red: {}", lacks([255, 0, 0], Source::Bulb));
     }
 
     #[test]

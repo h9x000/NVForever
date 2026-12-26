@@ -39,12 +39,13 @@ use crate::lights::{LightMotion, SessionLight};
 use crate::particles::{AddonEmitter, ModelEmitter, Particles};
 use crate::world::WorldData;
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::Exposure;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use fnv_phys::Key;
-use nvf_assets::room_rays::PaintedLight;
+use nvf_assets::room_rays::{painted_share, PaintedLight};
 use nvf_assets::NifMaterial;
 use nvf_play::phys::PhysState;
 use nvf_play::RefVisual;
@@ -67,6 +68,10 @@ const GLOW_REACH: f32 = 96.0;
 const FIRE_REACH: f32 = 400.0;
 /// How far over its flame's middle or its emitter a fire's light then is, clear of the bowl or the logs.
 const OVER_FLAME: f32 = 8.0;
+/// How near its lamp's model and its light a painted beam begins that is that lamp's cone. One that stands free is a thing
+/// one sees [observed, of the blue and red ones: a cone's lamp is at most 29 units off and its light 85, a hologram's and
+/// an energy beam's 99 and 114].
+const CONE: (f32, f32) = (48.0, 100.0);
 /// How large it is.
 pub(super) const FIRE_RADIUS: f32 = 10.0;
 /// How far the light of a fire without one reaches, times its flame's size, and the least and the most [observed: the
@@ -368,6 +373,9 @@ pub(super) struct LampSources {
     /// The painted shines that no outside light colours, and their own colour.
     shines: HashMap<Entity, (Stand, [f32; 3])>,
     lone_shines: Vec<LoneShine>,
+    /// The painted beams and where they begin, and those that are a lamp's cone.
+    beams: HashMap<Entity, Vec3>,
+    cones: HashSet<Entity>,
     judged: HashMap<Entity, Given>,
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
@@ -577,6 +585,10 @@ impl LampSources {
             }
         }
 
+        let lit = |at: Vec3| lamps.iter().any(|l| l.at.distance(at) <= CONE.1);
+        let hung = |at: Vec3| near(at, CONE.0).any(|(_, s)| s.kind == Kind::Fixture && s.nearest(at).distance(at) <= CONE.0);
+        self.cones = self.beams.iter().filter(|(_, at)| lit(**at) && hung(**at)).map(|(e, _)| *e).collect();
+
         for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
             let Some(stand) = self.shapes.get(fixture) else { continue };
             let off = |h: &Stand| stand.nearest(h.centre).distance(h.centre);
@@ -631,11 +643,15 @@ impl LampSources {
 }
 
 /// How much light a glowing surface gives, or none: what the tracer lists as glowing (layout.rs
-/// `FLAG_GLOWS`) and is no painted air.
+/// `FLAG_GLOWS`) and is no painted air, nor painted soot or shade: a hearth's own shape is a fire's by its name only
+/// [observed: `NVCraftsmanFireplace`, `NV_FirePitA`].
 fn glow(m: &NifMaterial, model: Option<&str>) -> Option<f32> {
     let b = &m.base;
+    if matches!(b.alpha_mode, AlphaMode::Multiply) || m.extension.shade_card.is_some() {
+        return None;
+    }
     let most = |c: LinearRgba| c.red.max(c.green).max(c.blue);
-    let through = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied | AlphaMode::Multiply);
+    let through = matches!(b.alpha_mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied);
     let light = if b.unlit { most(b.base_color.to_linear()) } else { most(b.emissive) };
     if light < GLOWS_FROM || (through && b.unlit && model.is_some_and(|p| named(p, &NO_GLOW))) {
         return None;
@@ -686,6 +702,8 @@ pub(super) fn judge(
         sources.flames.remove(&entity);
         sources.blazes.remove(&entity);
         sources.shines.remove(&entity);
+        sources.beams.remove(&entity);
+        sources.cones.remove(&entity);
     }
     sources.dirty |= gone_lamps.read().count() > 0;
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
@@ -709,6 +727,10 @@ pub(super) fn judge(
         let material = things.materials.get(&material.0);
         let shine = material.and_then(|m| m.extension.painted);
         let painted = shine.map(|p| p.kind);
+        sources.dirty |= match painted {
+            Some(PaintedLight::Beam) => sources.beams.insert(entity, at.translation()).is_none(),
+            _ => sources.beams.remove(&entity).is_some(),
+        };
         let lone = shine.filter(|p| p.kind != PaintedLight::Beam && !outside).and_then(|p| {
             let c = p.full;
             let most = c.red.max(c.green).max(c.blue);
@@ -799,6 +821,25 @@ pub(super) fn judge(
         look(sources, &mut things, kept, late && sources.again == AGAIN.len());
     }
     sources.ease(dt);
+}
+
+/// The cones of lamps are not drawn, whatever their colour, where no lit air is painted: their lamps light the air.
+pub(super) fn hide_cones(mut commands: Commands, sources: Res<LampSources>, layers: Query<Has<RenderLayers>>, mut hidden: Local<HashSet<Entity>>) {
+    let hides = super::on() && painted_share(PaintedLight::Beam) == Some(0.0);
+    let cone = |e: &Entity| hides && sources.cones.contains(e);
+    hidden.retain(|e| {
+        let stays = cone(e);
+        if let Some(mut shape) = (!stays).then(|| commands.get_entity(*e).ok()).flatten() {
+            shape.try_remove::<RenderLayers>();
+        }
+        stays
+    });
+    for &e in sources.cones.iter().filter(|e| cone(e)) {
+        if !hidden.contains(&e) && layers.get(e).is_ok_and(|other| !other) {
+            commands.entity(e).try_insert(RenderLayers::none());
+            hidden.insert(e);
+        }
+    }
 }
 
 /// What stands in a light's way: what stops a sound does, but for the game's see-through walls [observed: the gratings under
@@ -937,6 +978,20 @@ mod tests {
     }
 
     #[test]
+    fn a_hearths_painted_soot_is_no_flame() {
+        let sheet = |alpha_mode, shade_card| {
+            let mut m = NifMaterial::default();
+            (m.base.unlit, m.base.alpha_mode, m.base.base_color) = (true, alpha_mode, Color::WHITE);
+            m.extension.shade_card = shade_card;
+            glow(&m, Some("nvcraftsmanfireplace.nif"))
+        };
+        assert_eq!(sheet(AlphaMode::Add, None), Some(0.0), "a flame's sheet");
+        assert_eq!(sheet(AlphaMode::Blend, None), Some(0.0));
+        assert_eq!(sheet(AlphaMode::Multiply, None), None, "the soot over a hearth");
+        assert_eq!(sheet(AlphaMode::Blend, Some(1.0)), None, "the shade in a fire pit");
+    }
+
+    #[test]
     fn nothing_is_known_of_a_base_before_the_worlds_data_is_there() {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
@@ -1023,6 +1078,23 @@ mod tests {
         assert_eq!(r.judge(FAR).iter().map(|g| g.stage).collect::<Vec<_>>(), [false, true, false, true, false, true]);
         let places: Vec<_> = r.lamps.iter().map(|l| r.sources.fixture_of(l.entity).map(|f| f.1.x)).collect();
         assert_eq!(places, [Some(0.0), None, Some(2000.0), None, Some(4000.0), None], "each with what it shines from");
+    }
+
+    #[test]
+    fn a_beam_at_a_lamp_with_its_light_is_its_cone() {
+        let mut r = Room::new();
+        // A lamp with its light under it; a projector whose light is far off; a light by no lamp.
+        for (x, down, lamp) in [(0.0, 85.0, true), (2000.0, 114.0, true), (4000.0, 0.0, false)] {
+            if lamp {
+                r.shape(Vec3::new(x, 0.0, 0.0), 10.0, Kind::Fixture);
+            }
+            r.lamp(Vec3::new(x, -down, 0.0), 1000.0, false);
+            let beam = r.world.spawn_empty().id();
+            r.sources.beams.insert(beam, Vec3::new(x, 0.0, 0.0));
+        }
+        r.judge(FAR);
+        let cones: Vec<_> = r.sources.cones.iter().map(|e| r.sources.beams[e].x).collect();
+        assert_eq!(cones, [0.0]);
     }
 
     #[test]

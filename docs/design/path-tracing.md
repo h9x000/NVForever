@@ -193,6 +193,8 @@ Reconstruction or the upscaler.
   [design]. A narrow beam gets more light for its air, not for the floor: up to five times, by how much narrower than
   120 units to each side it is (`beam-wide`, `beam-narrow`), since a view crosses so little of it and the game's cards
   are as bright whatever their width. It goes on past the end of its card, to the floor or the wall that stops it.
+  A beam of one pure colour, blue or red, is no lit air but a thing one sees (a hologram, a laser, an energy beam)
+  and is drawn whole (`room_rays.rs` `seen_itself`) [observed: Big MT's dome and hologram halls]; not one that begins at a lamp with its light by it: that is the lamp's cone (`lamp_source.rs` `hide_cones`).
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
 - **What of the opening lets light in** is asked of the scene [design]: parallel rays look out through it along the
@@ -306,7 +308,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
   lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or toward its red end under 1750 K and by no flame (neon, coloured glass, glowing mushrooms, Vault 21's orange), keeps its own colour, `lamp-white` of the way to
-  grey (a quarter of that where the colour is strong, or 0.05 to 0.065 off the line, and not yellow: radiation's and the fungi's green), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  grey (a quarter of that where the colour is strong, or 0.05 to 0.065 off the line, and not yellow: radiation's and the fungi's green). A lamp that shines green goes all of that way: an old tube's or mercury lamp's white is a pale green,
+  and Dead Money's green wall lamps made the plaster neon green [observed]. So do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
   fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
@@ -321,7 +324,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Fires without a light** (`lamp_source.rs` `LoneFire`, "Light for fires without one", `lone-fires`): over 400 camp fires,
   torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
   fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
-  fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
+  fire); the nearest 32 shine. A hearth's painted soot and shade are no flame, though the model is called a fire's. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
 - **Painted shines without a light** (`lamp_source.rs` `LoneShine`, with `lone-bulbs`): the game's round shines on flat cards are not
   drawn, since the lamp by them gives real light. Where no light is within 400 units, no lamp within 128 and nothing colours the
   card from outside, it was the only light there [observed: Big MT's weather machines], and one of the card's colour takes its place.
