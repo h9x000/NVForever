@@ -177,7 +177,7 @@ Reconstruction or the upscaler.
   moon; more by day greyed the trees between the shafts). In the open all of it is 1 and no more air lies over the land.
   The moon's light in the air goes to a half 1,200 units off and by the square from there (`air-moon-halves`): from the air
   far off came a grey disc round the moon. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
-  (`PT_SUN_SOFT`): with hard shadows the shafts through needles flickered as the sun went on. `shafts` ("Shafts of sun and moon" in
+  (`PT_SUN_SOFT`, and wider toward the sun): with hard shadows the shafts through needles flickered as the sun went on. `shafts` ("Shafts of sun and moon" in
   the window) is the strength of both, 0: by the shadows alone. `air-sun` is the sun's part in the air, to see it apart.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.

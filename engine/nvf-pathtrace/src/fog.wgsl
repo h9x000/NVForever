@@ -70,6 +70,9 @@ const PT_SUN_AHEAD: f32 = 0.55;
 const PT_SUN_FAST: f32 = 512.0;
 // How soft its edges are, in texels to each side: the first map's 2.3 units are the real sun's after 500 units of way.
 const PT_SUN_SOFT: f32 = 1.5;
+// And toward the sun: a view there runs along its light, so all its steps ask the same few needles, and what the shafts
+// showed came and went with them.
+const PT_SUN_SOFT_TOWARD: f32 = 7.0;
 
 struct PtSunMaps {
     to: vec3<f32>, u: vec3<f32>, v: vec3<f32>,
@@ -118,6 +121,11 @@ fn pt_fog_sun(@builtin(global_invocation_id) id: vec3<u32>) {
 fn pt_sun_disc(i: u32) -> vec2<f32> {
     let turn = 2.39996323 * f32(i);
     return sqrt(fract(0.75487767 * f32(i) + 0.5)) * vec2(cos(turn), sin(turn));
+}
+
+// How soft they are for the view `view`, by how far beside the sun it goes.
+fn pt_sun_soft(m: ptr<function, PtSunMaps>, view: vec3<f32>) -> f32 {
+    return mix(PT_SUN_SOFT_TOWARD, PT_SUN_SOFT, smoothstep(0.05, 0.4, length(cross(view, (*m).to))));
 }
 
 // The share of the sun's light that gets to `p`; `pt_sun_map` is the kernel's. `aside`: so many texels beside it. The
@@ -839,8 +847,10 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     let sunny = pt_fog.sun.x > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0;
     var maps: PtSunMaps;
     var onward = 0.0;
+    var soft = 0.0;
     if sunny {
         maps = pt_sun_maps();
+        soft = pt_sun_soft(&maps, view);
         onward = pt_fog_phase(dot(maps.to, view));
     }
     var due = vec3(0.0);
@@ -919,7 +929,7 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
                 due_near += counts;
                 for (var i = 0u; i < PT_SUM_PLACES; i++) {
                     let p = pt_frame.eye + way * mix(near, far, (f32(i) + 0.5) / f32(PT_SUM_PLACES));
-                    let lit = pt_sun_gets(&maps, p, PT_SUN_SOFT * pt_sun_disc(z * PT_SUM_PLACES + i));
+                    let lit = pt_sun_gets(&maps, p, soft * pt_sun_disc(z * PT_SUM_PLACES + i));
                     let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, middle, z * PT_SUM_PLACES + i), vec2(0.0));
                     got += vec3(much * lit, counts * lit, counts * about) / f32(PT_SUM_PLACES);
                 }
@@ -970,6 +980,7 @@ fn pt_fog_rays(@builtin(global_invocation_id) id: vec3<u32>) {
         var maps = pt_sun_maps();
         let uv = (vec2<f32>(min(id.xy * 2u, pt_frame.size - 1u)) + 0.5) / vec2<f32>(pt_frame.size);
         let way = pt_fog_way(uv);
+        let soft = pt_sun_soft(&maps, normalize(way));
         let step = pt_fog_slice(pt_rays_depth_at(at)) / f32(PT_RAYS_STEPS);
         // Bayer's order of four by four.
         let x = id.x ^ id.y;
@@ -984,7 +995,7 @@ fn pt_fog_rays(@builtin(global_invocation_id) id: vec3<u32>) {
                 let depth = pt_fog_depth(slice);
                 let p = pt_frame.eye + way * depth;
                 let counts = much * pt_sun_near(depth);
-                let lit = pt_sun_gets(&maps, p, PT_SUN_SOFT * pt_sun_disc(i * 16u + order));
+                let lit = pt_sun_gets(&maps, p, soft * pt_sun_disc(i * 16u + order));
                 let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, depth, i * 16u + order), vec2(0.0));
                 out += due;
                 due_near += counts;
