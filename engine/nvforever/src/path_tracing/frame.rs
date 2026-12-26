@@ -55,17 +55,17 @@ pub(super) const SHADOW_CONTRAST: f32 = 0.6;
 /// night, milder, so that what the moon shines on stays well above it. The light that rises half as much there:
 /// `dusk-dark` and `night-dark`.
 pub(super) const ROOM_SHADOWS: f32 = 4.0;
-pub(super) const DUSK_SHADOWS: f32 = 4.0;
+pub(super) const DUSK_SHADOWS: f32 = 3.2;
 const DUSK_DARK: f32 = 0.1;
-pub(super) const NIGHT_SHADOWS: f32 = 2.0;
-const NIGHT_DARK: f32 = 0.02;
+pub(super) const NIGHT_SHADOWS: f32 = 2.8;
+const NIGHT_DARK: f32 = 0.003;
 /// The tune `dusk-shadows-early`: the share of the dusk's stops early in the evening ([`ShadeOf::Land`]), when the sun
 /// still lights much of the land and its shade came out as bright as the walls in the sun [design, at 18:45 in Goodsprings].
 /// In the morning all of them are left: a valley lies in the dark until the sun is over its hills.
-const DUSK_SHADOWS_EARLY: f32 = 0.4;
+const DUSK_SHADOWS_EARLY: f32 = 0.25;
 /// The tune `dusk-grey` [design]: how far the darkest light in that shade goes to grey, 0 to 1. The eye sees little colour
 /// in the dark, and a dark pure red is black.
-pub(super) const DUSK_GREY: f32 = 0.5;
+pub(super) const DUSK_GREY: f32 = 0.9;
 /// At 4 stops, light twice as strong is still at least 1.23 times as bright: a lamp's falloff stays.
 const SHADE_DARK: f32 = 0.03;
 /// The share of a room's stops left where daylight falls in, whose contrast with the dark is the room's look, and the
@@ -571,7 +571,7 @@ mod tests {
         assert!(night.stops == NIGHT_SHADOWS && (night.half - NIGHT_DARK).abs() < 1e-6 && night.stops < dusk.stops, "{night:?}");
         assert_eq!((night.sooner, night.grey), (0.0, 0.0));
         // Early in the evening the sun still lights much of the land, and less of it is left.
-        assert_eq!(land_shade(0.75, 1.0, 0.0).stops, 0.75 * DUSK_SHADOWS * DUSK_SHADOWS_EARLY);
+        assert!((land_shade(0.75, 1.0, 0.0).stops - 0.75 * DUSK_SHADOWS * DUSK_SHADOWS_EARLY).abs() < 1e-5);
         let mut last = dusk;
         for i in 1..=100 {
             let t = i as f32 / 100.0;

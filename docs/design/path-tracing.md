@@ -555,10 +555,10 @@ path tracing at its start; no row of the settings page. A game control bound to 
   there are changes with the paths, and the picture would breathe with them. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
   bright sky, and **Lift shade at night** more mildly under the moon; by day it is nothing (`land_shade`, frame.rs). Dim
-  light there is `DUSK_DARK` and `NIGHT_DARK`. Early in the evening, while the low sun still lights much of the land, less
-  than half of the lift is left (`DUSK_SHADOWS_EARLY`, by `early_evening`, lights.rs); in the morning all of it, as
+  light there is `DUSK_DARK` and `NIGHT_DARK`. Early in the evening, while the low sun still lights much of the land, a
+  quarter of the lift is left (`DUSK_SHADOWS_EARLY`, by `early_evening`, lights.rs); in the morning all of it, as
   valleys lie in the dark until the sun is over their hills. The light under cover does not count there, as it lies on everything
-  and would halve the stops, and the darkest light loses up to half of its colour (`dusk-grey`). In rooms and at dusk the eye (eye_adapt.rs) opens a little
+  and would halve the stops, and the darkest light loses most of its colour (`dusk-grey`). In rooms and at dusk the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
   bright enough for the eye to rest stays as it is. Not for what glows, the air, water, glass and smoke. The first
   person's arms have cells of their own that go with the eye.
