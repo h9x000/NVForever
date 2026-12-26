@@ -241,6 +241,16 @@ pub fn flatness(slopes: f32) -> f32 {
     1.0 - smoothstep(0.03, 0.10, slopes) - smoothstep(0.06, 0.12, slopes) - (1.0 - 0.10 / slopes.max(0.10)).min(MOST_LEVELLED) * smoothstep(0.11, 0.13, slopes)
 }
 
+/// Whether the picture at `path` shows a room's finished wall, floor or ceiling [design]: painted, papered or
+/// planed. What is dark on it is dirt, not depth, and what depth it has its normal map says: with more, a stain on
+/// wallpaper was a crater in wax.
+/// Not what is rough in a room too: bare concrete, brick, rubble and rock.
+fn is_finished(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    let holds = |of: &[&str]| of.iter().any(|word| path.contains(word));
+    holds(&["\\dungeons\\", "plaster", "stucco", "ceiling"]) && !holds(&["cave", "metro", "concrete", "brick", "rubb", "rock", "mine"])
+}
+
 /// How far a picture of the mean colour `mean` can be of bare metal: iron, steel and aluminium are grey, and
 /// what is named after nothing but metal and has a strong colour is painted or rusted all over [design].
 /// Brass, copper and gold have names of their own.
@@ -295,6 +305,9 @@ impl Shape {
     pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
         self.picture = crate::surface_albedo::is_picture(path);
+        if is_finished(path) {
+            self.flat = self.flat.map(|flat| flat.min(-1.0));
+        }
         // Where the game mirrors its surroundings in it as well, or its mask tells blank from dull, the coat is
         // worn to the metal.
         if self.class == Class::Coated && (self.mirrors || !self.picture && self.blank_in_places(path)) {
@@ -657,6 +670,21 @@ mod tests {
         let wavy = slopes(|u, v| 0.3 + 0.004 * (TAU * 3.0 * u).sin() * (TAU * 2.0 * v).cos());
         for line in wavy.chunks(256) {
             assert!(line.iter().map(|s| s[0]).sum::<f32>().abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_finished_wall_takes_no_more_relief() {
+        let flat = |path: &str, flat| {
+            let mut s = Shape { flat, ..shape(Class::Mineral, Mask::default()) };
+            s.wear(path, None);
+            s.flat
+        };
+        for room in [r"textures\dungeons\nv_craftsmanhomesinterior\nvcraftsmanhomes_interiorwall01.dds", r"textures\architecture\westside\nvcraftsmanintceiling.dds"] {
+            assert_eq!((flat(room, Some(0.78)), flat(room, Some(-1.2)), flat(room, None)), (Some(-1.0), Some(-1.2), None), "{room}");
+        }
+        for rough in [r"textures\dungeons\caves\cavefloor01.dds", r"textures\dungeons\utility\concretebasequad01.dds", r"textures\landscape\rocks\rock01.dds"] {
+            assert_eq!(flat(rough, Some(0.78)), Some(0.78), "{rough}");
         }
     }
 
