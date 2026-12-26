@@ -132,7 +132,9 @@ fn standard(b: &StandardMaterial, blended: Blended) -> Option<Draft> {
             | flag(b.flip_normal_map_y, FLAG_FLIP_NORMAL_Y)
             | flag(b.cull_mode == Some(Face::Back), FLAG_CULL_BACK),
         base: [c.red, c.green, c.blue, c.alpha],
-        emissive: [b.emissive.red, b.emissive.green, b.emissive.blue],
+        // The game's clips key a glow below nothing, which is none [observed: ssvendingmachine.nif, -0.45], and
+        // `pt_m_glowing` would make it a blaze.
+        emissive: [b.emissive.red, b.emissive.green, b.emissive.blue].map(|e| e.max(0.0)),
         cutoff: cutoff.unwrap_or(0.0),
         uv_x: [uv.matrix2.x_axis.x, uv.matrix2.y_axis.x, uv.translation.x],
         uv_y: [uv.matrix2.x_axis.y, uv.matrix2.y_axis.y, uv.translation.y],
@@ -147,6 +149,16 @@ fn standard(b: &StandardMaterial, blended: Blended) -> Option<Draft> {
     out.texture(Place::Glow, b.emissive_texture.as_ref(), StandIn::Black);
     out.texture(Place::Orm, b.metallic_roughness_texture.as_ref(), StandIn::Rough);
     Some(out)
+}
+
+/// How strong the glow of a lit shape without a glow map is that lightens its paint only, up to where, and from where
+/// on it is a light [observed, of the 266 such shapes placed: whisky at 0.39, computer chips, painted signs, glass shards
+/// and a vault's door below; bulbs and tubes from 0.68, but for an exit sign or two between].
+const TINT: [f32; 2] = [0.4, 0.6];
+
+/// The share of its glow such a shape gives as light: none where it is paint.
+fn lights(emissive: [f32; 3]) -> f32 {
+    ((emissive.into_iter().fold(0.0, f32::max) - TINT[0]) / (TINT[1] - TINT[0])).clamp(0.0, 1.0)
 }
 
 /// Bevy's own emission: beside the surface's colour, not times it, and none on an unlit surface.
@@ -192,6 +204,9 @@ impl Nif<'_> {
         };
         let mut out = standard(self.base, Blended(blended))?;
         let row = &mut out.row;
+        if !self.base.unlit && self.base.emissive_texture.is_none() {
+            row.emissive = row.emissive.map(|e| e * lights(row.emissive));
+        }
         if self.alpha_cut > 0.0 {
             row.flags |= FLAG_ALPHA_TEST;
             // Bevy takes an opaque surface's alpha for 1, but the cut comes before it.
@@ -449,6 +464,22 @@ mod tests {
         assert_eq!(d.row.flags, FLAG_SPECULAR_MASK | FLAG_FLIP_NORMAL_Y | FLAG_CULL_BACK);
         assert_eq!([Place::Base, Place::Normal, Place::Glow, Place::Orm].map(|p| at(&d, p)), [Some(image(1).id()), Some(image(2).id()), Some(image(3).id()), None]);
         assert_eq!(d.sampled(), Some(image(1).id()));
+    }
+
+    #[test]
+    fn a_faint_glow_lightens_paint_and_a_glow_below_nothing_is_none() {
+        let shown = |e: f32, glow_map: Option<Handle<Image>>| {
+            let b = StandardMaterial { emissive: LinearRgba::rgb(e, e, e), emissive_texture: glow_map, ..default() };
+            nif(b).draft().expect("solid").row.emissive[0]
+        };
+        // Whisky, and a bulb's glass.
+        assert_eq!(shown(0.39, None), 0.0);
+        assert_eq!(shown(0.68, None), 0.68);
+        assert!(shown(0.5, None) > 0.2 && shown(0.5, None) < 0.3);
+        // A screen's glow map says where it shines, however faintly; and its flicker's dark.
+        assert_eq!(shown(0.18, Some(image(3))), 0.18);
+        assert_eq!(shown(-0.45, Some(image(3))), 0.0);
+        assert_eq!(shown(-0.45, None), 0.0);
     }
 
     #[test]
