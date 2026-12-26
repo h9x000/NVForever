@@ -37,6 +37,11 @@ const PT_MASK_ARMS: u32 = 0x80u;     // the first person's own arms and weapon: 
 const PT_MASK_ALL: u32 = 0x3fu;      // everything that stops a ray, and water; not the arms
 const PT_MASK_LAMP: u32 = 0x37u;     // the same but fixtures
 
+// Whether the path set out from a plant (trace.wgsl). A thin one lets its own light in more freely than it
+// lets light past to the ground round it, where it needs a shadow to stand in [design].
+var<private> pt_from_plant: bool = false;
+const PT_THIN_SHADOW: f32 = 0.5;     // the share of its chance to pass that a ray from elsewhere has
+
 struct PtInfo {
     origin: vec3<f32>,
     lamp_count: u32,
@@ -94,6 +99,7 @@ const PT_FLAG_HAS_LAMP: u32 = 128u;       // a placed lamp stands for its emissi
 const PT_FLAG_GLASS: u32 = 1024u;         // light goes through it (`pt_glass`)
 const PT_FLAG_PANE: u32 = 2048u;          // of an instance: glass standing in a window
 const PT_FLAG_SKIN: u32 = 131072u;        // a person's skin: light scatters in it (scatter.wgsl)
+const PT_FLAG_THIN: u32 = 262144u;        // a small dry plant: a ray passes a card of it by the chance spare_0
 
 struct PtLamp {
     position: vec3<f32>, range: f32,

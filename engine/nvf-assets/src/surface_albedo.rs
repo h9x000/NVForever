@@ -117,7 +117,7 @@ fn range(path: &str, class: Class) -> Option<Range> {
         Class::Wood => own(0.10, 0.35, 0.70),
         Class::VarnishedWood => own(0.08, 0.35, 0.80),
         Class::Tile => own(0.15, 0.65, 0.60),
-        Class::Foliage => own(0.06, 0.24, 0.80),
+        Class::Foliage | Class::Brush => own(0.06, 0.24, 0.80),
         // Cloth, hide and rubber come in every shade: only what is darker than any goes up [design].
         Class::Cloth => own(0.04, 0.60, 1.0),
         Class::Leather => own(0.03, 0.40, 1.0),

@@ -27,7 +27,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use nvf_pathtrace::aim::{Emitter, Emitters, Listed};
-use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_ARMS, MASK_GLASS};
+use nvf_pathtrace::layout::{Instance, FLAG_ALPHA_TEST, FLAG_GLASS, FLAG_GLOWS, FLAG_HAS_LAMP, FLAG_PANE, FLAG_THIN, GEOMETRY_WORDS, INSTANCE_WORDS, MASK_ARMS, MASK_GLASS};
 use nvf_pathtrace::scene::{Deformer, Grower, Job, JobKind, Patch, DEFORMED_STRIDE, DEFORMED_WORDS, JOB_STRIDE, WHOLE_WORDS};
 use nvf_pathtrace::{SceneLayouts, MOST_SLABS, MOST_TEXTURES, SAMPLERS};
 use std::ops::Range;
@@ -66,6 +66,8 @@ struct Key {
 enum Cards {
     No,
     Leaves,
+    /// A shrub's leaves, few of which a ray meets.
+    Twigs,
     Boards,
 }
 
@@ -541,6 +543,7 @@ impl Scene {
             Stands::Grass
         } else {
             let key = Key { mesh: shape.mesh, opaque, cards: match shape.form {
+                Form::Leaves if held.flags & FLAG_THIN != 0 => Cards::Twigs,
                 Form::Leaves => Cards::Leaves,
                 Form::Boards => Cards::Boards,
                 _ => Cards::No,
@@ -567,7 +570,7 @@ impl Scene {
             if (row, flags) == (held.row, held.flags) {
                 continue;
             }
-            if (flags ^ held.flags) & FLAG_ALPHA_TEST != 0 {
+            if (flags ^ held.flags) & (FLAG_ALPHA_TEST | FLAG_THIN) != 0 {
                 again.insert(*id);
             }
             turned.insert(*id);
@@ -595,7 +598,7 @@ impl Scene {
 
     /// `mesh` came, changed or went on the device.
     fn touch(&mut self, mesh: AssetId<Mesh>) {
-        for (opaque, cards) in [true, false].into_iter().flat_map(|o| [Cards::No, Cards::Leaves, Cards::Boards].map(|c| (o, c))) {
+        for (opaque, cards) in [true, false].into_iter().flat_map(|o| [Cards::No, Cards::Leaves, Cards::Twigs, Cards::Boards].map(|c| (o, c))) {
             let key = Key { mesh, opaque, cards };
             let Some(b) = self.bottoms.get_mut(&key) else { continue };
             b.barred = None;
@@ -887,7 +890,7 @@ impl Scene {
                 Some(range) => {
                     let source = made.source;
                     let o = source.offsets;
-                    let kind = JobKind::Cards { corner_at: o.uv1, uv_at: o.uv0, color_at: o.color, upright: key.cards == Cards::Boards };
+                    let kind = JobKind::Cards { corner_at: o.uv1, uv_at: o.uv0, color_at: o.color, upright: key.cards == Cards::Boards, sparse: key.cards == Cards::Twigs };
                     self.queue(&source, kind, range, Built::Mesh(key));
                 }
                 None => self.work.builds.push(Built::Mesh(key)),
