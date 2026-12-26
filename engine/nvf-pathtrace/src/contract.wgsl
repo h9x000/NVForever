@@ -9,7 +9,8 @@
 // THE SURFACES (the opaque pass under the def NVF_PT; textures at the main texture's size, of which
 // only the drawn rectangle `pt_frame.size` holds data):
 //   main texture      fog(emissive), unlit colours, sky: finished. The composite ADDS to it.
-//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 1/3 skin, else 0
+//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 1/3 skin,
+//                     2/3 cloth, armour or hair on a body, else 0
 //   nvf_surface_1     Rgba8Unorm: r reflectance (F0 = 0.16 r^2 (1 - metallic) + base metallic),
 //                     g the share of light the fog lets through, b the transmitted share of diffuse
 //                     light (leaves, grass), a kind / 3 (PT_KIND_*)

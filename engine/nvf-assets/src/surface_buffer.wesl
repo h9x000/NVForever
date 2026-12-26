@@ -38,8 +38,10 @@
 const MARK_NONE: u32 = 0u;
 const MARK_VIEW_CUBE: u32 = 1u;
 const MARK_PROBES: u32 = 2u;
-// NVForever path tracing surfaces: the same two bits say another thing there, that the surface is skin.
+// NVForever path tracing surfaces: the same two bits say another thing there: that the surface is skin, or
+// something else that is worn or moves with a body and is shaded rounder than its triangles are.
 @if(NVF_PT) const MARK_PT_SKIN: u32 = 1u;
+@if(NVF_PT) const MARK_PT_ROUND: u32 = 2u;
 
 const KIND_NONE: u32 = 0u;
 const KIND_FOLIAGE: u32 = 1u;

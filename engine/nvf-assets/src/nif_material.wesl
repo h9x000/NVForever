@@ -113,7 +113,7 @@ import bevy_pbr::{
 @if(NVF_PT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) import nvf_assets::surface_pt::nvf_pt_look_env_mask;
 @if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_pt::nvf_pt_look_skin;
 @if(NVF_PT && !PREPASS_PIPELINE && VERTEX_COLORS && !REFRACT) import nvf_assets::surface_pt::nvf_pt_lifted;
-@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::MARK_PT_SKIN;
+@if(NVF_PT && !PREPASS_PIPELINE && !PIPBOY_SCREEN) import nvf_assets::surface_buffer::{MARK_PT_SKIN, MARK_PT_ROUND};
 // Path tracing: what is seen through is lit and mirrored by traced rays, smoke by the light in the air and,
 // under NVF_TRACED_DECAL, a mark by the light traced on the surface under it (nvf_assets
 // traced_mirror.rs; nvf-pathtrace mirror.wgsl).
@@ -1970,6 +1970,7 @@ fn nif_fragment(
             @if(DITHERED_CUT || NVF_HAIR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.2));
             let nvf_pt = nvf_pt_surface(pbr_input, nvf_pt_normal, nvf_pt_kind, 0.0, 1.0 - holes_band);
             out.nvf_surface_0 = nvf_pt.s0;
+            @if(!PIPBOY_SCREEN && (SKINNED || NVF_HAIR || DITHERED_CUT)) out.nvf_surface_0.a = f32(MARK_PT_ROUND) / 3.0;
             @if(!PIPBOY_SCREEN) if nvf_pt_look_skin(surface.pipboy_b) {
                 out.nvf_surface_0.a = f32(MARK_PT_SKIN) / 3.0;
             }
