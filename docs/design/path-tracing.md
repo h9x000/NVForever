@@ -155,6 +155,9 @@ Reconstruction or the upscaler.
 
 - **Smoke** drawn in it takes the light of the cells about it, kept over four times as many frames as the air's: one cell
   alone boils in thick smoke.
+  Outdoors it gets of a lamp's light what the ground would (`pt_fog_puff`) [design]: far off by the slant, near the lamp no
+  more than the ground under it, and of that half (`PT_FOG_PUFF`), but for what is close to a low fire. Mist far from a low torch hung bright over black ground [observed: Zion's Narrows by
+  night], and smoke by a street lamp's head was white [observed: Nipton]. The haze's halo is as it was. Not in a fog bank.
 - **Its colour is the light's.** A cell's own fog says how dusty the room is, never what colour. The sky's
   light in the air is mostly grey.
 - **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
@@ -292,7 +295,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   twice the raster's brightness indoors and four times outdoors, nearly half less coloured. Every lamp casts
   shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
   units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
-  under or inside their models.
+  under or inside their models. A light belongs to a lamp it can see: what stops a sound is in the way, but not the game's see-through
+  walls, such as the gratings under the ceiling lamps of the Divide's temple (`lamp_source.rs` `light_filter`).
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
@@ -302,7 +306,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
   lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or toward its red end under 1750 K and by no flame (neon, coloured glass, glowing mushrooms, Vault 21's orange), keeps its own colour, `lamp-white` of the way to
-  grey (a quarter of that where the colour is strong and not yellow), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  grey (a quarter of that where the colour is strong, or 0.05 to 0.065 off the line, and not yellow: radiation's and the fungi's green), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
   fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
@@ -318,6 +322,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
   fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
   fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
+- **Painted shines without a light** (`lamp_source.rs` `LoneShine`, with `lone-bulbs`): the game's round shines on flat cards are not
+  drawn, since the lamp by them gives real light. Where no light is within 400 units, no lamp within 128 and nothing colours the
+  card from outside, it was the only light there [observed: Big MT's weather machines], and one of the card's colour takes its place.
 - **Sky and sun**: the sun and the moon shine 1.8 times as strong (`SUN`), and the sky lights 0.3 times as much as its
   cube by day and by night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so that a place in the sun or the moon stands far out from
   one that has only sky and bounces [design: owner 2026-12-26]. The shade is dark at that. The sky's light is nearly grey, so that no shadow is
@@ -385,6 +392,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   deepened.
 - **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
   is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
+- **Cloth, armour and hair** on a body (the same alpha at 2/3): what the eye sees of them is lit from a point raised to
+  the round shape the vertex normals describe, as skin is (`pt_rounded`), so a low sun does not show their triangles.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
