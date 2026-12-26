@@ -43,8 +43,8 @@ struct Mirrors {
     rest: bool,
 }
 
-/// The frame's uniform, its air's sum and mean, its traced light.
-type Made = (wgpu::Buffer, Option<[wgpu::TextureView; 2]>, Option<[wgpu::TextureView; 2]>);
+/// The frame's uniform; its air's sum, mean and the rest without the sun; the sun's fine rays and its traced light.
+type Made = (wgpu::Buffer, Option<[wgpu::TextureView; 3]>, Option<[wgpu::TextureView; 2]>);
 
 pub(super) fn build(app: &mut App) {
     if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
@@ -96,7 +96,7 @@ fn prepare(mut mirrors: ResMut<Mirrors>, mut groups: ResMut<NvfPassBindGroups>, 
     groups.view = frame.zip(scene).filter(|_| super::on() && !mirrors.rest).map(|(frame, scene)| {
         // A frame that is not traced leaves the textures as an older one filled them.
         let signal = signals.filter(|_| frame.traced).map(|s| [s.denoised_diffuse.clone(), s.denoised_specular.clone()]);
-        let of: Made = (frame.uniform.clone(), air.held().map(|(air, mean)| [air.sum().clone(), mean.clone()]), signal);
+        let of: Made = (frame.uniform.clone(), air.held().map(|(air, mean)| [air.sum().clone(), air.rays().clone(), mean.clone()]), signal);
         let at = mirrors.frames.iter().position(|(held, _)| *held == of).unwrap_or_else(|| {
             let group = mirrors.mirror.frame(device.wgpu_device(), &frame.uniform, air.held(), of.2.as_ref().map(|[a, b]| [a, b]));
             // The older of two goes, and with it the textures it held.

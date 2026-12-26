@@ -478,19 +478,53 @@ impl PaintedLight {
     pub const ALL: [PaintedLight; 3] = [PaintedLight::Beam, PaintedLight::Glow, PaintedLight::Halo];
 }
 
-/// Painted light in a material: its kind, and its colour when it is drawn whole.
+/// Painted light in a material: its kind, its colour when it is drawn whole, and the colour of its picture.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Painted {
     pub kind: PaintedLight,
     pub full: LinearRgba,
+    /// The mean colour of what is painted, picture by vertices, its strongest channel 1.
+    pub tint: [f32; 3],
 }
 
 impl Painted {
     /// The colour at the kind's share now, `by` times as bright.
     pub fn color(&self, by: LinearRgba) -> Color {
-        let (c, s) = (self.full, painted_share(self.kind).unwrap_or(1.0));
+        let c = self.full;
+        let shown = [c.red * by.red * self.tint[0], c.green * by.green * self.tint[1], c.blue * by.blue * self.tint[2]];
+        let s = painted_share(self.kind).unwrap_or(1.0);
+        let s = if self.kind == PaintedLight::Beam { s.max(seen_itself(shown)) } else { s };
         Color::LinearRgba(LinearRgba::new(c.red * by.red * s, c.green * by.green * s, c.blue * by.blue * s, c.alpha))
     }
+}
+
+/// How much colour a painted beam lacks, from where on to where wholly, to be a thing one sees, and the most green it
+/// has beside its red where it is a warm lamp's.
+const SEEN_LACKS: [f32; 2] = [0.94, 0.98];
+const WARM_GREEN: [f32; 2] = [0.1, 0.2];
+
+/// How far a painted beam of this colour is a thing one sees, not a stand-in for lit air: a hologram, a laser, an
+/// energy beam. They are of one pure colour, blue or red. A window's and a lamp's are white to orange, or lack less,
+/// and a green one is a lamp's too [observed: the colours of the game's 3000 placed beams; some 50 pass, most in Big
+/// MT's crater and hologram halls; a blue lamp's cone too, which the game tells by where it stands].
+fn seen_itself(color: [f32; 3]) -> f32 {
+    let rise = |[from, to]: [f32; 2], x: f32| ((x - from) / (to - from)).clamp(0.0, 1.0);
+    let [r, g, b] = color;
+    let most = r.max(g).max(b);
+    if !(most > 0.0 && most.is_finite()) || g >= r.max(b) {
+        return 0.0;
+    }
+    let warm = if r >= g && g >= b { rise(WARM_GREEN, g / r) } else { 0.0 };
+    rise(SEEN_LACKS, 1.0 - r.min(g).min(b) / most) * (1.0 - warm)
+}
+
+/// The mean colour of a shape's painted light: its picture's by its vertices', the strongest channel 1.
+pub(crate) fn painted_tint(props: &Props, data: &Struct, picture: impl FnOnce(&str) -> Option<[f32; 3]>) -> [f32; 3] {
+    let picture = props.textures.first().filter(|t| !t.is_empty()).and_then(|t| picture(t)).unwrap_or([1.0; 3]);
+    let vertices = data.floats("vertex_colors").map_or([1.0; 3], |c| c.as_chunks::<4>().0.iter().fold([0.0; 3], |s, c| std::array::from_fn(|i| s[i] + c[i] * c[3])));
+    let tint: [f32; 3] = std::array::from_fn(|i| picture[i] * vertices[i]);
+    let most = tint.into_iter().fold(0.0, f32::max);
+    if most > 0.0 && most.is_finite() { tint.map(|v| v / most) } else { [1.0; 3] }
 }
 
 /// The share of its brightness each kind is drawn with now, as bits; [`NOT_TOLD`]: nobody asks, and no
@@ -644,6 +678,27 @@ pub(crate) fn round_shine(game: &GameData, path: &str) -> bool {
     let is = game.read(path).and_then(|b| pixels(&b)).is_some_and(|(w, h, p)| is_round_shine(w, h, &p));
     KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(path.to_owned(), is);
     is
+}
+
+/// The mean colour of an RGBA8 picture, linear, by its alpha.
+fn mean_color(rgba: &[u8]) -> [f32; 3] {
+    let sum = rgba.as_chunks::<4>().0.iter().fold([0.0f64; 3], |s, p| {
+        let c = Color::srgb_u8(p[0], p[1], p[2]).to_linear();
+        let a = f64::from(p[3]) / 255.0;
+        [s[0] + f64::from(c.red) * a, s[1] + f64::from(c.green) * a, s[2] + f64::from(c.blue) * a]
+    });
+    sum.map(|v| (v / (rgba.len() / 4).max(1) as f64) as f32)
+}
+
+/// [`mean_color`] of a texture of the game's, asked once for each.
+pub(crate) fn picture_color(game: &GameData, path: &str) -> Option<[f32; 3]> {
+    static KNOWN: Mutex<Option<HashMap<String, Option<[f32; 3]>>>> = Mutex::new(None);
+    if let Some(known) = KNOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|k| k.get(path)) {
+        return *known;
+    }
+    let color = game.read(path).and_then(|b| pixels(&b)).map(|(_, _, p)| mean_color(&p));
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(path.to_owned(), color);
+    color
 }
 
 /// A shape's vertices, triangles and drawn alphas, in its own space, as its mesh (nif_spawn) is.
@@ -942,6 +997,29 @@ mod tests {
             flickering.animated_alpha = true;
             assert_eq!(kind(&flickering, &d), None);
         }
+    }
+
+    #[test]
+    fn a_beam_of_one_pure_colour_is_seen_itself() {
+        let shown = |srgb: [u8; 3]| {
+            let c = Color::srgb_u8(srgb[0], srgb[1], srgb[2]).to_linear();
+            seen_itself([c.red, c.green, c.blue])
+        };
+        // The holograms' blue, a laser's and an energy beam's red.
+        for c in [[0, 155, 206], [255, 0, 0], [255, 20, 25]] {
+            assert_eq!(shown(c), 1.0, "{c:?}");
+        }
+        // Lamps: white, orange and an emergency's; vault yellow, a green tube, the Villa's green, a black light; and none.
+        for c in [[61, 231, 31], [255, 255, 255], [247, 185, 70], [251, 146, 40], [255, 128, 0], [208, 183, 81], [189, 234, 140], [184, 79, 219], [0, 0, 0]] {
+            assert_eq!(shown(c), 0.0, "{c:?}");
+        }
+        // The colour can be the picture's, the vertices' or a lamp's.
+        let d = shape(&square(200.0).0, &square(200.0).1, |_| [1.0, 1.0, 1.0, 0.5]);
+        let red = painted_tint(&Props::added_card("red", true, true), &d, |_| Some([0.4, 0.004, 0.008]));
+        assert!((red[0] - 1.0).abs() < 1e-6 && (red[1] - 0.01).abs() < 1e-6, "{red:?}");
+        let dim = LinearRgba::rgb(0.2, 0.2, 0.2);
+        let beam = Painted { kind: PaintedLight::Beam, full: LinearRgba::WHITE, tint: red };
+        assert_eq!(beam.color(dim).to_linear().red, 0.2, "drawn whole, whatever the share");
     }
 
     #[test]

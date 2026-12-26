@@ -2694,7 +2694,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                 let turns = std::iter::once(&shape_name).chain(&ancestors).any(|n| moved_nodes.contains(n));
                 let flame = crate::room_rays::burns_there(kind, props.external_emittance(), burns);
                 if !flame && (kind == crate::room_rays::PaintedLight::Beam || !turns) {
-                    let painted = crate::room_rays::Painted { kind, full: material.base.base_color.to_linear() };
+                    let painted = crate::room_rays::Painted {
+                        kind,
+                        full: material.base.base_color.to_linear(),
+                        tint: crate::room_rays::painted_tint(&props, data, |t| crate::room_rays::picture_color(&game, t)),
+                    };
                     material.base.base_color = painted.color(LinearRgba::WHITE);
                     material.extension.painted = Some(painted);
                     debug!("{path}: {shape_name} is painted light: {kind:?}");

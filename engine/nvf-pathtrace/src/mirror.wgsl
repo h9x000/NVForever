@@ -5,15 +5,22 @@
 // (mirror.rs). Nothing here is random, so nothing of it needs the denoiser or Ray Reconstruction.
 // Places are Bevy's world space; the functions take them to scene space.
 
-// The air's row (the first of fog_grid.wgsl `PtFog`, read for its curve and `dust.w`), its sum and the mean
-// light in its cells (fog.wgsl); the frame's traced light on the opaque surfaces.
-struct PtMirrorFog { curve: vec4<f32>, air: vec4<f32>, drift: vec4<f32>, rates: vec4<f32>, dust: vec4<f32> }
+// The air's row (the first of fog_grid.wgsl `PtFog`, read for its curve, `dust.w`, `sun.x` and `sun_far`), its sum and
+// the mean light in its cells (fog.wgsl); the frame's traced light on the opaque surfaces.
+struct PtMirrorFog {
+    curve: vec4<f32>, air: vec4<f32>, drift: vec4<f32>, rates: vec4<f32>, dust: vec4<f32>, dust_albedo: vec4<f32>,
+    flags: vec4<u32>, panes: vec4<f32>, bank: vec4<f32>, bank_light: vec4<f32>, bank_far: vec4<f32>, sun: vec4<f32>,
+    sun_far: vec4<f32>,
+}
 @group(0) @binding(1) var<uniform> pt_mirror_fog: PtMirrorFog;
 @group(0) @binding(2) var pt_mirror_air_sum: texture_3d<f32>;
 @group(0) @binding(3) var pt_mirror_air_sampler: sampler;
 @group(0) @binding(4) var pt_mirror_air_mean: texture_3d<f32>;
 @group(0) @binding(5) var pt_mirror_diffuse: texture_2d<f32>;
 @group(0) @binding(6) var pt_mirror_specular: texture_2d<f32>;
+// The air without the sun's and the moon's light, and that light pixel by pixel (composite.wgsl `pt_sun_rays`).
+@group(0) @binding(7) var pt_mirror_air_rest: texture_3d<f32>;
+@group(0) @binding(8) var pt_mirror_rays: texture_2d<f32>;
 
 const PT_MIRROR_FAR: f32 = 1.0e6;
 // The lamps a place asks its shadow rays for, its strongest: on the surface itself, and on what it mirrors.
@@ -242,8 +249,39 @@ fn pt_mirror_air(world: vec3<f32>, way: f32) -> vec4<f32> {
     let at = pt_mirror_cell(world, way);
     // A cell holds the sum up to its far side.
     let cells = f32(textureDimensions(pt_mirror_air_sum).z);
-    let sum = textureSampleLevel(pt_mirror_air_sum, pt_mirror_air_sampler, vec3(at.xy, clamp(at.z - 0.5, 0.5, cells - 0.5) / cells), 0.0);
+    let cell = vec3(at.xy, clamp(at.z - 0.5, 0.5, cells - 0.5) / cells);
+    var sum = textureSampleLevel(pt_mirror_air_sum, pt_mirror_air_sampler, cell, 0.0);
+    // The sky, its clouds and its moon lie as far off as what the picture shows there, whose shafts are known finely.
+    // With the cells' instead, every cloud brought their blocks into the moon's glow [observed: Goodsprings by night].
+    let rays = pt_mirror_rays_before(at.xy, pt_mirror_fog.curve.x * (exp(pt_mirror_fog.curve.y * at.z) - 1.0));
+    if rays.a > 0.0 {
+        let rest = textureSampleLevel(pt_mirror_air_rest, pt_mirror_air_sampler, cell, 0.0);
+        sum = mix(sum, vec4(rest.rgb + rays.rgb, rest.a), rays.a);
+    }
     return mix(vec4(0.0, 0.0, 0.0, 1.0), sum, saturate(at.z));
+}
+
+// The sun's light in the air before `depth`, of the pixels about that show something as far off; a: how surely.
+fn pt_mirror_rays_before(uv: vec2<f32>, depth: f32) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(pt_mirror_rays));
+    // Of another size in the frame that changes the picture's.
+    if pt_mirror_fog.sun.x <= 0.0 || any(size != vec2<i32>((pt_frame.size + 1u) / 2u)) {
+        return vec4(0.0);
+    }
+    let place = 0.5 * uv * vec2<f32>(pt_frame.size) - 0.25;
+    let base = floor(place);
+    let f = place - base;
+    var sum = vec3(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let step = vec2(i & 1, i >> 1u);
+        let held = textureLoad(pt_mirror_rays, clamp(vec2<i32>(base) + step, vec2(0), size - 1), 0);
+        let near = mix(1.0 - f, f, vec2<f32>(step));
+        let w = near.x * near.y * saturate(1.0 - 8.0 * abs(held.a - depth) / depth);
+        sum += w * held.rgb;
+        weight += w;
+    }
+    return vec4(sum / max(weight, 1e-6), saturate(4.0 * weight));
 }
 
 // A place in the air's grid: across the picture, and its slice (fog_grid.wgsl `pt_fog_slice`).
@@ -287,12 +325,21 @@ const PT_MIRROR_PUFF_GREY: f32 = 0.6;
 // Smoke, dust, mist and spray, drawn unlit: the colour in the light there and behind the air before it.
 // The texture is painted as the smoke was to look on the screen, so what it sends back of the light is
 // taken as that shade, not as the light the shade stands for: a middle grey is half, soot stays dark.
+// In a room it is a faint thing beside the room's fog [design]: no brighter than the game paints it, or wisps by a
+// lamp are white, and thin smoke is thinner still; a fire's or a chimney's thick one is not.
 // `adds`: the colour is added to the picture, which has that air already.
+const PT_MIRROR_THIN: vec2<f32> = vec2(0.4, 0.8);
 fn pt_mirror_smoke(world: vec3<f32>, eye: vec3<f32>, color: vec4<f32>, adds: bool) -> vec4<f32> {
     let air = pt_mirror_air(world, -1.0);
     let light = pt_mirror_puff(world, eye);
-    let lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY) * air.a;
-    return vec4(lit + select(air.rgb, vec3(0.0), adds), color.a);
+    var lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY);
+    var thick = color.a;
+    if (pt_info.flags & PT_INFO_SKY) == 0u && pt_mirror_fog.curve.z > 0.0 {
+        let room = pt_mirror_fog.sun_far;
+        lit *= min(room.z * pt_luminance(color.rgb) / max(pt_luminance(lit), 1e-6), 1.0);
+        thick *= mix(room.w, 1.0, smoothstep(PT_MIRROR_THIN.x, PT_MIRROR_THIN.y, color.a));
+    }
+    return vec4(lit * air.a + select(air.rgb, vec3(0.0), adds), thick);
 }
 
 // What is drawn over the picture and takes no light from here, for it shines or is a black card: its colour

@@ -61,7 +61,9 @@ fn pt_rays_before(position: vec2<f32>, depth: f32) -> vec3<f32> {
         let step = vec2(i & 1, i >> 1u);
         let held = textureLoad(pt_sun_rays, clamp(vec2<i32>(base) + step, vec2(0), size - 1), 0);
         let near = mix(1.0 - f, f, vec2<f32>(step));
-        let w = near.x * near.y * (1e-3 + saturate(1.0 - 8.0 * abs(held.a - depth) / depth)) + 1e-6;
+        // Where none is as far off, as at a twig, the nearest to it.
+        let off = 16.0 * abs(held.a - depth) / depth;
+        let w = (near.x * near.y + 1e-3) / (1.0 + off * off * off * off);
         sum += w * held.rgb;
         weight += w;
     }
