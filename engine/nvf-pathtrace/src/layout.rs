@@ -49,7 +49,7 @@ pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 40;
 pub const LAMP_WORDS: usize = 16;
-pub const FRAME_WORDS: usize = 96;
+pub const FRAME_WORDS: usize = 100;
 pub const CLOUD_WORDS: usize = 8;
 
 /// `PtInfo`.
@@ -64,6 +64,7 @@ pub struct Info {
     pub ambient: [f32; 3],
     pub sky_scale: f32,
     pub shelter: [f32; 3],
+    pub dusk_far: f32,
 }
 
 impl Info {
@@ -73,7 +74,7 @@ impl Info {
         let [lx, ly, lz] = self.sun_light.map(f32::to_bits);
         let [ax, ay, az] = self.ambient.map(f32::to_bits);
         let [hx, hy, hz] = self.shelter.map(f32::to_bits);
-        [ox, oy, oz, self.lamp_count, sx, sy, sz, self.sun_cos.to_bits(), lx, ly, lz, self.flags, ax, ay, az, self.sky_scale.to_bits(), hx, hy, hz, 0]
+        [ox, oy, oz, self.lamp_count, sx, sy, sz, self.sun_cos.to_bits(), lx, ly, lz, self.flags, ax, ay, az, self.sky_scale.to_bits(), hx, hy, hz, self.dusk_far.to_bits()]
     }
 }
 

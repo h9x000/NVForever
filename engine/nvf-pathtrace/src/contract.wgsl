@@ -54,7 +54,7 @@ struct PtInfo {
                                      // z: how red that grey is round sunset, below 0 with the sun down
     sky_scale: f32,                  // on the sky cube's texels
     shelter: vec3<f32>,              // outdoors: radiance a path takes from what stands before the sky
-    spare: f32,
+    dusk_far: f32,                   // outdoors: how far the sky away from a low sun has its own colour, 0 to 1
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
 const PT_LAMP_QUICK: u32 = 2u;       // it flickers, moves or has just been lit: what is averaged over frames hurries
@@ -136,9 +136,12 @@ struct PtFrame {
     shade_sun: f32, shade_most: f32,      // nothing rises. No light in shadow passes this share of the sun's, or so
                                           // many times the mean where that is more
     shade_lift: f32,                      // stops the darkest rises besides: in rooms, and under a low sun
-    shade_dark: f32,                      // light of this brightness takes half of them, light far above it none
+    shade_dark: f32,                      // light of this brightness takes half of them, light far above it none;
+                                          // outdoors without `shade_fill`, which lies on all of the land
     shade_day: f32, shade_by_day: f32,    // the share of the stops left to a room full of daylight; half way there
                                           // where this much falls into it, 0: they stay
+    shade_grey: f32,                      // how far the darkest light there goes to grey, 0 to 1
+    shade_spare_0: f32, shade_spare_1: f32, shade_spare_2: f32,
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

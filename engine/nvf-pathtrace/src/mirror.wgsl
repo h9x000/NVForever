@@ -160,7 +160,7 @@ fn pt_mirror_direct(b: PtBsdf, p: vec3<f32>, color: vec3<f32>, lift: f32, rays: 
 
 // The sky toward `dir`, or below the horizon the ground it lights.
 fn pt_mirror_around(dir: vec3<f32>) -> vec3<f32> {
-    let above = pt_miss(normalize(vec3(dir.x, max(dir.y, 0.02), dir.z)));
+    let above = pt_miss_air(normalize(vec3(dir.x, max(dir.y, 0.02), dir.z)));
     let sun = pt_info.sun_light * max(pt_info.sun_to.y, 0.0) / PT_PI;
     let ground = PT_MIRROR_GROUND * (above + sun);
     return mix(ground, above, smoothstep(-0.05, 0.05, dir.y));

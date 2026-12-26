@@ -556,8 +556,8 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
             open = hit.t < 0.0;
         }
         if open {
-            let sky = pt_miss(dir);
-            // The red of the evening stays (light.wgsl `pt_miss`).
+            let sky = pt_miss_air(dir);
+            // The red of the evening stays (light.wgsl `pt_miss_air`).
             found = mix(sky, vec3(pt_luminance(sky)), PT_FOG_SKY_GREY * (1.0 - saturate(abs(pt_info.ambient.z))));
             sky_share = pt_fog.panes.z;
         } else if !day {

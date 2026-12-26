@@ -65,6 +65,9 @@ fn pt_ambient(dir: vec3<f32>) -> vec3<f32> {
 
 // The colour of the sky's light on the land round sunrise and sunset, of luma 1 [design, by eye].
 const PT_DUSK: vec3<f32> = vec3<f32>(2.2, 0.7, 0.33);
+// And away from the sun, where the real sky is still blue and lilac: what the sun does not reach has its colour from
+// there. A red light alone left it nearly black [design, by eye].
+const PT_DUSK_FAR: vec3<f32> = vec3<f32>(1.02, 0.9, 1.9);
 
 // The sky with its clouds and without the sun's disc (sky.wgsl; that cube's z is turned, physical_ibl.rs
 // `cube_to_world`), or the interiors' ambient.
@@ -76,13 +79,25 @@ const PT_DUSK: vec3<f32> = vec3<f32>(2.2, 0.7, 0.33);
 // What the sky's light goes to is grey, and red gold by `ambient.z` round sunrise and sunset, most of all on
 // the side of the sun; below 0 the sun is under the horizon and `sun_to` is the moon's, across from it [design].
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> {
+    return pt_miss_dusk(dir, saturate(pt_info.dusk_far));
+}
+
+// As the air and the water show it: red all round, as the sky the eye sees.
+fn pt_miss_air(dir: vec3<f32>) -> vec3<f32> {
+    return pt_miss_dusk(dir, 0.0);
+}
+
+// `far`: how far the side away from the sun has its own colour, 0 to 1.
+fn pt_miss_dusk(dir: vec3<f32>, far: f32) -> vec3<f32> {
     if (pt_info.flags & PT_INFO_SKY) == 0u {
         return pt_ambient(dir);
     }
     let sky = textureSampleLevel(pt_sky, pt_sky_sampler, vec3<f32>(dir.x, dir.y, -dir.z), 0.0).rgb * pt_info.sky_scale;
     let deck = pt_info.ambient.y * vec3<f32>(1.03, 1.0, 0.93) * (1.0 + 2.0 * max(dir.y, 0.0)) / 3.0 * smoothstep(-0.1, 0.0, dir.y);
     let dusk = pt_info.ambient.z;
-    let red = abs(dusk) * (0.35 + 0.65 * (0.5 + 0.5 * dot(dir, pt_info.sun_to) * sign(dusk)));
-    let plain = dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)) * mix(vec3<f32>(1.0), PT_DUSK, saturate(red));
+    let side = 0.5 + 0.5 * dot(dir, pt_info.sun_to) * sign(dusk);
+    let red = mix(vec3<f32>(1.0), PT_DUSK, saturate(abs(dusk) * (0.35 + 0.65 * side)));
+    let sides = mix(vec3<f32>(1.0), mix(PT_DUSK_FAR, PT_DUSK, smoothstep(0.45, 1.0, side)), saturate(abs(dusk)));
+    let plain = dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)) * mix(red, sides, far);
     return mix(sky, plain, saturate(pt_info.ambient.x)) + deck;
 }

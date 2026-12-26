@@ -50,9 +50,12 @@ pub(super) const CONTACT_REACH: f32 = 70.0;
 pub(super) const SHADOW_CONTRAST: f32 = 0.6;
 /// The tunes `room-shadows` and `dusk-shadows` [design]: stops the darkest places rise besides, in a room, and outdoors
 /// while the sun is low and all the land lies in shade under a bright sky. Light as bright as
-/// [`SHADE_DARK`] rises half as much; the light under cover outdoors is 0.05.
+/// [`SHADE_DARK`] rises half as much; the light under cover outdoors, 0.05, does not count.
 pub(super) const ROOM_SHADOWS: f32 = 4.0;
 pub(super) const DUSK_SHADOWS: f32 = 3.0;
+/// The tune `dusk-grey` [design]: how far the darkest light in that shade goes to grey, 0 to 1. The eye sees little colour
+/// in the dark, and a dark pure red is black.
+pub(super) const DUSK_GREY: f32 = 0.5;
 /// At 4 stops, light twice as strong is still at least 1.23 times as bright: a lamp's falloff stays.
 const SHADE_DARK: f32 = 0.03;
 /// The share of a room's stops left where daylight falls in, whose contrast with the dark is the room's look, and the
@@ -347,6 +350,7 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         shade_dark: tuned("shadow-dark", SHADE_DARK).max(1e-4),
         shade_day: 0.0,
         shade_by_day: tuned("room-shadows-day", ROOM_SHADOWS_DAY).clamp(0.0, 1.0),
+        shade_grey: 0.0,
     }
 }
 
@@ -408,7 +412,10 @@ fn prepare(
             frame.shade_day = tuned("room-daylight", ROOM_DAYLIGHT).max(0.0);
             (fill, tuned("room-shadows", ROOM_SHADOWS).clamp(0.0, 5.0), tuned("room-eyes", ROOM_EYES))
         }
-        ShadeOf::Land { dusk, fill } => (fill, dusk * tuned("dusk-shadows", DUSK_SHADOWS).clamp(0.0, 5.0), tuned("dusk-eyes", DUSK_EYES)),
+        ShadeOf::Land { dusk, fill } => {
+            frame.shade_grey = dusk * tuned("dusk-grey", DUSK_GREY).clamp(0.0, 1.0);
+            (fill, dusk * tuned("dusk-shadows", DUSK_SHADOWS).clamp(0.0, 5.0), tuned("dusk-eyes", DUSK_EYES))
+        }
     };
     // In steps: each is a new curve.
     let sooner = (20.0 * frame.shade_lift * eyes.clamp(0.0, 1.0)).round() / 20.0;

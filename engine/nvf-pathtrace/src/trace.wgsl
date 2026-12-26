@@ -214,8 +214,11 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         diffuse += seen + bounced;
     }
-    let times = pt_shade_here(p, direct.day, first_diffuse);
-    diffuse = direct.day + (diffuse - direct.day) * times;
+    let shade = pt_shade_here(p, direct.day, first_diffuse);
+    let times = shade.x;
+    let rest = (diffuse - direct.day) * times;
+    // The eye sees little colour in the dark.
+    diffuse = direct.day + mix(rest, vec3(pt_luminance(rest)), shade.y);
     // A mirror shows other places, whose light is not this one's.
     let shine = direct.day_shine / first_weight;
     specular = shine + (specular - shine) * mix(1.0, times, smoothstep(0.15, 0.4, p.roughness));
@@ -228,25 +231,28 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Shadow contrast (shade.wgsl): how many times as bright the seen surface's light is made, but for the straight
-// daylight `day` on it. By this frame's rays, sunlit or not: their mean goes evenly over a shadow's soft edge.
-fn pt_shade_here(p: PtPrimary, day: vec3<f32>, diffuse: f32) -> f32 {
+// daylight `day` on it, and how far that light goes to grey. By this frame's rays, sunlit or not: their mean goes
+// evenly over a shadow's soft edge.
+fn pt_shade_here(p: PtPrimary, day: vec3<f32>, diffuse: f32) -> vec2<f32> {
     if !pt_shade_on() || pt_shade_of.frames == 0u {
-        return 1.0;
+        return vec2(1.0, 0.0);
     }
     pt_cache_arms = p.kind == PT_KIND_FIRST_PERSON;
     let rest = pt_cache_rest(p.position, p.ng, pt_random2(), pt_random2().x);
     pt_cache_arms = false;
     if rest < 0.0 {
-        return 1.0;
+        return vec2(1.0, 0.0);
     }
     let level = rest + pt_frame.shade_fill;
-    var times = pt_shade_times(level, pt_shade_of);
+    // Outdoors the fill lies on everything: counted, it kept half of the stops from the darkest places.
+    let dark = pt_shade_dark(select(level, rest, (pt_info.flags & PT_INFO_SKY) != 0u));
+    var times = pt_shade_times(level, dark, pt_shade_of);
     // The sun or the moon stays the brightest: light in its shadow bends toward a share of its own.
     let most = max(pt_frame.shade_sun * pt_luminance(pt_sun_light(p.position)) / PT_PI, pt_frame.shade_most * pt_shade_of.mean);
     let over = level * times / max(most, 1e-6);
     times *= pow(1.0 + over * over, -0.5 * min(2.5 * pt_frame.shade, 1.0));
     let straight = pt_luminance(day) / max(diffuse, 1e-3);
-    return mix(times, 1.0, straight / max(straight + level * times, 1e-6));
+    return vec2(mix(times, 1.0, straight / max(straight + level * times, 1e-6)), saturate(pt_frame.shade_grey) * dark);
 }
 
 // ---- the developer's views of the traced scene ----
