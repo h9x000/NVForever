@@ -162,6 +162,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("Volumetric light", "air", "All fog and dust", fog::AIR, to(6.0)),
             row("", "fog", "The game's own fog in rooms", fog::FOG, to(6.0)),
             row("", "indoor-air", "Its own light", lights::INDOOR_AIR, to(4.0)),
+            row("", "green-fog", "Greener where it is green", lights::GREEN_FOG, to(4.0)),
             row("", "air-indoors", "Dust in it", fog::AIR_INDOORS, to(8.0)),
             row("", "air-window", "Window shafts", fog::WINDOW, to(180.0)),
             row("", "air-panes", "Window shafts melt together", fog::PANE_SPREAD, to(0.2)),

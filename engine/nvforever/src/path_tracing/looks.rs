@@ -86,6 +86,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("day-white", 0.0),
             ("room-bounce", 1.0),
             ("dark-rooms", 0.0),
+            ("green-fog", 0.0),
             // Much light from nowhere, and no corner darker for it.
             ("ambient", 3.0),
             ("ao", 0.0),

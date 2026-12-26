@@ -358,7 +358,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   paints them blue. Its fog has its own colour, a quarter stronger (`air-hue` 1.25), with the tint of the room's colour grade (`air-tint`; the grade itself rests, and
   half of what makes a bunker teal is in it), except that a violet one is grey, by its hue and not by the place: the Prospector Saloon was purple.
   How bright it shines by itself (`indoor-air`, `lights.rs` `dim_gain`) falls with the colour's own brightness, 1.4 times that in a shack, 2 in a
-  dark cave and 0.7 in the pale Remnants bunker [measured at the far walls of eight rooms against the original's]. Bounces send on twice what the texture's colour
+  dark cave and 0.7 in the pale Remnants bunker [measured at the far walls of eight rooms against the original's].
+  A fog that is strongly green by the cell's own colour (`GREEN`: Vault 22, some of Zion's caves) is a step greener
+  (`green-fog`, in steps, 0: none; F11), since the whiter lamps here wash it out [the owner on Vault 22]. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
 - **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
   4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
@@ -643,7 +645,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `air-tint`, `dark-rooms`, `room-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `air-tint`, `green-fog`, `dark-rooms`, `room-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-night`
   (how many times more of the moon's does: 2.5, or the land under a closed deck is black), `deck-least` and `deck-most` (its bounds by the haze) and

@@ -448,13 +448,14 @@ impl Place<'_, '_> {
             // Dust is a part of it, not more of it.
             let dust = all * (DUST_INDOORS * tuned("air-indoors", AIR_INDOORS) * tuned("dust", DUSTY)).clamp(0.0, DUST_MOST);
             let begins = tuned("air-begins", BEGINS);
-            let color = super::lights::indoor_air(cell.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref());
+            let own_color = cell.fog_color.map(fnv_world::sky::srgb_to_linear);
+            let color = super::lights::indoor_air(own_color, sky.interior_grade.as_ref());
             let bank = Bank {
                 near,
                 extinction: all - dust,
                 light: color,
                 scatters: tuned("fog-room-lamps", ROOM_SCATTERS),
-                tints: tuned("fog-room-tint", ROOM_TINTS),
+                tints: tuned("fog-room-tint", ROOM_TINTS) + super::lights::green_tint(own_color),
                 clear: begins,
                 ..Bank::default()
             };
