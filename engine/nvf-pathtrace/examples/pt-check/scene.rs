@@ -211,7 +211,7 @@ impl Scene {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::SamplerArray(&[&sampler; layout_samplers()]) },
             ],
         });
-        let moves: Vec<u32> = plan.objects.iter().flat_map(|o| [o.speed[0], o.speed[1], o.speed[2], 0.0].map(f32::to_bits)).collect();
+        let moves: Vec<u32> = plan.objects.iter().flat_map(|o| [o.speed[0], o.speed[1], o.speed[2], f32::from(o.mask)].map(f32::to_bits)).collect();
         let moves = storage("check_moves", &moves, none);
         let glows = |m: &Material| m.flags & layout::FLAG_HAS_LAMP == 0 && m.emissive.iter().any(|e| *e > 0.0);
         let glowing = plan.objects.iter().map(|o| if glows(&o.material) { o.shape.indices.len() as u32 / 3 } else { 0 }).collect();

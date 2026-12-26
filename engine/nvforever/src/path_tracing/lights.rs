@@ -41,6 +41,8 @@ const MOST_FIRES: usize = 32;
 /// Such a light's colour (sRGB) and strength, before a flame's own colour: the game's by its camp fires [observed:
 /// `FireBrightOrange`].
 const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
+/// The strength of the light for a painted shine without one: of the game's lamps in halls [observed: 1.25 to 1.8].
+const SHINE: f32 = 1.5;
 
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
@@ -587,6 +589,18 @@ impl Lights<'_, '_> {
 
         // Lit bulbs the game placed no light beside (shine.rs).
         let lone = super::settings::tuned("lone-bulbs", 1.0) * lamp_gain * by_day.lamps;
+        // And painted shines (lamp_source.rs).
+        if let Some(sources) = self.sources.as_ref().filter(|_| lone > 0.0) {
+            let away = |s: &super::lamp_source::LoneShine| s.at.distance_squared(eye.translation());
+            let mut shines: Vec<_> = sources.lone_shines().iter().filter(|s| s.at.is_finite()).collect();
+            shines.sort_by(|a, b| away(a).total_cmp(&away(b)));
+            for s in shines.into_iter().take(MOST_FIRES) {
+                let [r, g, b] = s.color;
+                let light = lamp_light(LinearRgba::rgb(r, g, b), crate::lights::lumens(SHINE, crate::sky::light_unit()), exposure);
+                let light = whites.lamp(light, Source::Unknown).map(|v| v * lone);
+                lamps.push(Lamp { position: s.at.to_array(), range: s.range, light, radius: LAMP_RADIUS * soft, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id: s.card.index_u32() });
+            }
+        }
         for l in self.parts.iter().flat_map(|p| p.lone()).filter(|_| lone > 0.0) {
             let s = l.stands;
             let (gain, range) = if s.cone.is_some() { (lone * hood, l.range * far) } else { (lone, l.range) };
@@ -688,6 +702,10 @@ impl Whites {
 /// left for one [observed: a white lamp's light with a tint lacks up to 0.8 of its weakest channel; glowing mushrooms',
 /// Vault 21's orange and blue and red alarms lack 0.86 to 1, and were shown pink or white].
 const COLOURED: (f32, f32, f32) = (0.8, 0.95, 0.25);
+/// How far off the lamps' line (kelvin.rs `off_line`) a light is coloured on purpose, whatever it lacks: from not at all to
+/// wholly [observed: radiation's green, glowing fungus and violet lie 0.065 to 0.16 off it, tubes' green tint and Dead
+/// Money's yellow wall lamps up to 0.05].
+const HUED: (f32, f32) = (0.05, 0.065);
 
 /// The share of `lamp-white` that is for this light: less for one coloured on purpose, but not for a yellow one, which
 /// turns lemon.
@@ -699,7 +717,8 @@ fn tinted(light: [f32; 3]) -> f32 {
     };
     let lacks = 1.0 - light.into_iter().fold(most, f32::min) / most;
     let yellow = rise(0.55, 0.8, light[0].min(light[1]) / most);
-    1.0 - (1.0 - COLOURED.2) * rise(COLOURED.0, COLOURED.1, lacks) * (1.0 - yellow)
+    let coloured = rise(COLOURED.0, COLOURED.1, lacks).max(rise(HUED.0, HUED.1, super::kelvin::off_line(light)));
+    1.0 - (1.0 - COLOURED.2) * coloured * (1.0 - yellow)
 }
 
 /// `light` as bright, `share` of the way to grey.
@@ -1382,6 +1401,22 @@ mod tests {
         let flame = by_heat.lamp(warm, Source::Flame);
         assert!(flame[2] / flame[0] < lamp[2] / lamp[0], "a flame is redder: {flame:?} {lamp:?}");
         assert_eq!(by_heat.lamp([0.0; 3], Source::Unknown), [0.0; 3]);
+    }
+
+    /// Radiation's green lit a trunk grey [observed: the Lonesome Road's cave].
+    #[test]
+    fn a_light_far_off_the_lamps_line_keeps_its_hue() {
+        let now = Whites { balance: Some(3200.0), grey: 0.65 };
+        let shown = |srgb: [u8; 3]| {
+            let c = Color::srgb_u8(srgb[0], srgb[1], srgb[2]).to_linear();
+            now.lamp([c.red, c.green, c.blue], Source::Unknown)
+        };
+        let lacks = |[r, g, b]: [f32; 3]| 1.0 - r.min(g).min(b) / r.max(g).max(b);
+        for srgb in [[107, 172, 68], [44, 99, 10], [70, 58, 173], [128, 0, 128]] {
+            assert!(lacks(shown(srgb)) > 0.6, "{srgb:?}: {:?}", shown(srgb));
+        }
+        // A tube's green tint is still a white lamp's.
+        assert!(lacks(shown([137, 192, 155])) < 0.35, "{:?}", shown([137, 192, 155]));
     }
 
     #[test]
