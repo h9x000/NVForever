@@ -3240,7 +3240,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .init_resource::<world::ZeroEspClimateBackup>()
-            .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+            .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting, path_tracing::places::follow).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).
             .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)

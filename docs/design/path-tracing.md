@@ -369,7 +369,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   paints them blue. Its fog has its own colour, a quarter stronger (`air-hue` 1.25), with the tint of the room's colour grade (`air-tint`; the grade itself rests, and
   half of what makes a bunker teal is in it), except that a violet one is grey, by its hue and not by the place: the Prospector Saloon was purple.
   How bright it shines by itself (`indoor-air`, `lights.rs` `dim_gain`) falls with the colour's own brightness, 1.4 times that in a shack, 2 in a
-  dark cave and 0.7 in the pale Remnants bunker [measured at the far walls of eight rooms against the original's]. Bounces send on twice what the texture's colour
+  dark cave and 0.7 in the pale Remnants bunker [measured at the far walls of eight rooms against the original's].
+  A fog that is strongly green by the cell's own colour (`GREEN`: Vault 22, some of Zion's caves) is a step greener
+  (`green-fog`, in steps, 0: none; F11), since the whiter lamps here wash it out [the owner on Vault 22]. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
 - **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
   4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
@@ -385,7 +387,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   directed instead, through the panes along the window's painted shafts ("The air", On the floor). The lamps burn at half then. The daylight's
   colour is two fifths of the way to grey (`day-white`), or a room without lamps is all gold. A room without a window has no day. Bounced light is
   1.3 times as strong then (`room-bounce`), so that the things in a room stand in one light and not each alone in the dark. The indoor exposure is
-  -0.6 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
+  -0.6 stops at every hour (`look.rs`). A room without a window that is meant to be dark by the cell's own ambient and directional light, and whose fog is not pale (`DARK_ROOM`, `PALE_FOG`: Vault 22,
+  the prison, Big MT's hologram room; 88 of 492 at least in part) has up to a fifth less (`dark-rooms`, in stops, 0: none; F11), since
+  bounced light shows there what the original leaves in the dark [the owner on Vault 22]. The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
   at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass (a flickering one too: `shine.rs` `dark`), and the windows
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
   3840x2160 [measured: the saloon, the store]; of the surfaces a path meets later only a third ask for it
@@ -562,6 +566,13 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Save** writes the look, what F4 shows and the numbers to `path-tracing-window.txt` in NVForever's home, read at the
   next start. The numbers are also logged at each close, as the aid `..._TUNE=` below takes them.
 
+**Single places** (`path_tracing/places.rs`, `places.txt`): a room, a worldspace or one square of it that the general rules leave
+too bright, too clear or in the wrong colour has a line in the table: factors on the picture's brightness (`light`), the amount of fog
+(`fog`), smoke (`smoke`) and lamps (`lamps`), and a hue for the fog (`color`, `color-share`). A place is known by the plugin that adds it and its form
+id there, so a line whose plugin is not loaded does nothing. The settings hold with the place's first picture; between two squares they go
+over in three seconds. F11 "Settings for single places" (`places`) switches them off, and the window's foot says the present place as a line of
+the table begins. The Vanilla-like look has none.
+
 The tab **Scene** (`path_tracing/window/scene.rs`):
 
 - **My look 1 to 3** keep what is seen, the look with one's changes, and are written to the file at once.
@@ -652,11 +663,13 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   is as it was).
 - `NVF_PLAY_DEBUG_PATH_TRACING_SCENE=`: rays through the world straight to the picture, to check the scene
   (`scene/view.rs`); `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`: what the scene holds and costs, in the log.
+- `NVF_PLAY_DEBUG_PATH_TRACING_PLACES=<file>`: a file as `places.txt`, whose lines count before the table's; read again
+  whenever it is saved.
 - `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `air-tint`, `room-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `air-tint`, `green-fog`, `dark-rooms`, `room-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-night`
   (how many times more of the moon's does: 2.5, or the land under a closed deck is black), `deck-least` and `deck-most` (its bounds by the haze) and

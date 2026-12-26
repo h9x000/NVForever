@@ -263,7 +263,7 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
 /// Where a room's own fog begins and what a unit of the way takes from there on, by its cell's; none without one.
 fn room_fog(l: CellLighting) -> Option<(f32, f32)> {
     let near = l.fog_near.max(0.0);
-    crate::sky::interior_fog_active(l).then(|| (near, ROOM_DEPTH / (l.fog_far - near).max(1.0)))
+    crate::sky::interior_fog_active(l).then(|| (near, ROOM_DEPTH * crate::fog::span_t(0.0, l.fog_far - near, 1.0)))
 }
 
 /// `albedo` with this `share` of the hue of `color`, whose strongest channel stays.
@@ -279,6 +279,15 @@ fn dyed(albedo: [f32; 3], color: [f32; 3], share: f32) -> [f32; 3] {
 /// path tracing acts.
 pub(crate) fn room_share() -> f32 {
     if super::on() && tuned("air", AIR) > 0.0 && tuned("fog", FOG) > 0.0 { 1.0 } else { 0.0 }
+}
+
+/// The near and far of a weather's fog laid over the picture, nearer by as much more fog as the place has
+/// (places.rs).
+pub(crate) fn weather_range(near: f32, far: f32) -> (f32, f32) {
+    match super::places::now().fog {
+        1.0 => (near, far),
+        more => (near / more.max(1e-3), far / more.max(1e-3)),
+    }
 }
 
 /// The outdoors' by the weights of day, dusk and night, the sun's height in degrees, the weather's flags (fnv_world::sky
@@ -416,11 +425,12 @@ impl Place<'_, '_> {
         if part <= 0.0 || self.submerged.as_ref().is_some_and(|s| s.0) {
             return Bank::default();
         }
-        let depth = tuned("fog-bank", BANK_DEPTH).max(0.0) * crate::fog::share(near.max(0.0), far, power, BANK.0);
+        let here = super::places::now();
+        let depth = tuned("fog-bank", BANK_DEPTH).max(0.0) * here.fog * crate::fog::share(near.max(0.0), far, power, BANK.0);
         Bank {
             near: near.clamp(0.0, 0.5 * BANK.0),
             extinction: part * depth / BANK.0,
-            light: sky.color(fnv_world::sky::ColorType::Fog).map(|v| v.max(0.0) * tuned("fog-bank-light", BANK_LIGHT)),
+            light: here.dye(sky.color(fnv_world::sky::ColorType::Fog).map(|v| v.max(0.0) * tuned("fog-bank-light", BANK_LIGHT))),
             scatters: tuned("fog-bank-lamps", BANK_SCATTERS),
             tints: BANK_TINTS,
             height: tuned("fog-bank-height", BANK_HEIGHT),
@@ -442,22 +452,24 @@ impl Place<'_, '_> {
         // A new place, or far off: at once.
         kept.ground = if (low - kept.ground).abs() > HEIGHT { low } else { kept.ground + (low - kept.ground) * step };
         let amount = tuned("air", AIR);
-        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), smoke_room: [tuned("smoke-room-light", SMOKE_ROOM_LIGHT), tuned("smoke-room", SMOKE_ROOM)], pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
+        let here = super::places::now();
+        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), smoke_room: [tuned("smoke-room-light", SMOKE_ROOM_LIGHT), here.smoke * if sky.interior.is_some() { tuned("smoke-room", SMOKE_ROOM) } else { 1.0 }], pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             // Under water, and with the tweak that clears a room's fog, it is not there.
             let gone = self.submerged.as_ref().is_some_and(|s| s.0) || self.fog.single().is_ok_and(crate::sky::fog_is_cleared);
             let (near, own) = room_fog(cell).filter(|_| !gone).unwrap_or_default();
-            let all = own * tuned("fog", FOG).max(0.0) * amount;
+            let all = own * tuned("fog", FOG).max(0.0) * amount * here.fog;
             // Dust is a part of it, not more of it.
             let dust = all * (DUST_INDOORS * tuned("air-indoors", AIR_INDOORS) * tuned("dust", DUSTY)).clamp(0.0, DUST_MOST);
             let begins = tuned("air-begins", BEGINS);
-            let color = super::lights::indoor_air(cell.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref());
+            let own_color = cell.fog_color.map(fnv_world::sky::srgb_to_linear);
+            let color = super::lights::indoor_air(own_color, sky.interior_grade.as_ref());
             let bank = Bank {
                 near,
                 extinction: all - dust,
                 light: color,
                 scatters: tuned("fog-room-lamps", ROOM_SCATTERS),
-                tints: tuned("fog-room-tint", ROOM_TINTS),
+                tints: tuned("fog-room-tint", ROOM_TINTS) + super::lights::green_tint(own_color),
                 clear: begins,
                 ..Bank::default()
             };
@@ -468,7 +480,7 @@ impl Place<'_, '_> {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
-            let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount;
+            let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount * here.fog;
             let wind = crate::tree::wind_vector(sky);
             let part = bank_share(sky);
             let bank = self.bank(sky, part);
@@ -488,7 +500,7 @@ impl Place<'_, '_> {
                 near: tuned("shaft-near", SHAFT_NEAR),
                 far: if night > 0.0 { tuned("air-moon-halves", MOON_HALVES) / night } else { 0.0 },
             };
-            let medium = Medium { end, rays, sun: (tuned("air-sun", 1.0) * (1.0 + (tuned("air-moon", MOON_AIR) - 1.0) * night)).max(1e-4), shafts, thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount * (1.0 + (tuned("dust-low-sun", 1.0) - 1.0) * low), dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
+            let medium = Medium { end, rays, sun: (tuned("air-sun", 1.0) * (1.0 + (tuned("air-moon", MOON_AIR) - 1.0) * night)).max(1e-4), shafts, thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount * here.fog * (1.0 + (tuned("dust-low-sun", 1.0) - 1.0) * low), dust_height: tuned("dust-height", DUST_HEIGHT), dust_albedo: dyed(DUST_ALBEDO, here.color, here.color_share), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
