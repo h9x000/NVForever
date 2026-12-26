@@ -197,9 +197,10 @@ const PT_FOG_FILL_NEAR: f32 = 0.4;
 const PT_FOG_GLOWS: u32 = 4u;
 // How far the sky's light in the air goes to grey [design]: dust is no blue haze.
 const PT_FOG_SKY_GREY: f32 = 0.7;
-// Where along it, as a share of its length, the light begins to go, and where none is left [design].
-const PT_SHAFT_FADE: f32 = 0.3;
-const PT_SHAFT_GONE: f32 = 1.7;
+// Where along it, as a share of its length, the light begins to go, and where none is left [design]. Far past the
+// game's cards, which end in the air: what stops it is the floor, and by day it is seen down to its patch there.
+const PT_SHAFT_FADE: f32 = 1.0;
+const PT_SHAFT_GONE: f32 = 5.0;
 
 // ---- what of an opening lets light in ----
 //

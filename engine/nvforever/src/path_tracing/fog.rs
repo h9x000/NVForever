@@ -149,6 +149,11 @@ pub(super) const WINDOW: f32 = 45.0;
 /// hardly seen, and more dust everywhere would grey the room. No more than so many times the room's own.
 const BEAM_DUST: f32 = 5.4e-5;
 const BEAM_MOST: f32 = 2.0;
+/// The half width of a beam that shows by its light alone, and how many times more a narrower one's air gets at most
+/// [design]: the less lit air a view crosses, the less it shows, and the game's cards are as bright whatever their
+/// width. In a cave's cracks and a barn's boards, 10 to 30 units wide, nothing was left of them.
+const BEAM_WIDE: f32 = 120.0;
+const BEAM_NARROW: f32 = 5.0;
 /// The share of it at night: a window's weather can keep nearly its noon's sunlight then [observed: the
 /// saloon's, 23:00].
 const WINDOW_NIGHT: f32 = 0.1;
@@ -214,6 +219,11 @@ fn placed(beam: &RayBeam, at: &Affine3A) -> Option<Shaft> {
         light: [1.0; 3],
         falls: [0.0; 2],
     })
+}
+
+/// How many times more light the air of a beam gets for being narrow.
+fn narrow([a, b]: [f32; 2]) -> f32 {
+    (tuned("beam-wide", BEAM_WIDE) / (a * b).sqrt().max(1e-3)).clamp(1.0, tuned("beam-narrow", BEAM_NARROW).max(1.0))
 }
 
 /// A new window's shafts, its model read once.
@@ -448,7 +458,11 @@ impl Place<'_, '_> {
                 let Some(day) = emittance.daylight(sky, window.xemi).map(super::lights::window_white) else { continue };
                 let light = [day.red, day.green, day.blue].map(|v| v * gain);
                 if light.iter().any(|v| *v > 1e-3 * own) {
-                    shafts.extend(window.stand(at).map(|s| Shaft { light: std::array::from_fn(|i| light[i] * s.light[i]), falls, ..s }));
+                    // What falls on the floor stays as it is.
+                    shafts.extend(window.stand(at).map(|s| {
+                        let more = narrow(s.half_a);
+                        Shaft { light: std::array::from_fn(|i| light[i] * s.light[i] * more), falls: [falls[0] / more, falls[1]], ..s }
+                    }));
                 }
             }
             if shafts.len() > MOST_SHAFTS {
@@ -720,6 +734,13 @@ mod tests {
         assert!(dust([0.0, 0.0, 1.0], usual, 1.0, 0.0) < 0.5 * day, "night");
         assert!((day - dust(noon, usual, 1.0, 0.4 * day) - 0.4 * day).abs() < 1e-9);
         assert_eq!(dust(noon, usual, 1.0, 2.0 * day), 0.0);
+    }
+
+    #[test]
+    fn a_narrow_beam_s_air_gets_more_light_and_a_wide_one_s_none() {
+        assert_eq!(narrow([160.0, 160.0]), 1.0);
+        assert!((narrow([30.0, 30.0]) - 4.0).abs() < 1e-3);
+        assert_eq!(narrow([5.0, 5.0]), BEAM_NARROW);
     }
 
     #[test]

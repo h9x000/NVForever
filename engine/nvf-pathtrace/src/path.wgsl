@@ -104,7 +104,7 @@ fn pt_window_kept(v: PtVertex) -> PtKept {
         if share <= 1e-3 {
             continue;
         }
-        let wanted = share * pt_luminance(pt_shafts[i].light) * (0.1 + abs(faces));
+        let wanted = share * pt_luminance(pt_shafts[i].light) * pt_shafts[i].falls.x * (0.1 + abs(faces));
         kept.total += wanted;
         let chance = wanted / kept.total;
         if choose < chance {

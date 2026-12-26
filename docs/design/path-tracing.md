@@ -183,7 +183,9 @@ Reconstruction or the upscaler.
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   A shaft painted of several cards is one beam, as bright as the cards together, and at night a tenth.
   In a room cleaner than the saloon it meets up to twice the dust that the rest of the air has, so that it is seen
-  [design].
+  [design]. A narrow beam gets more light for its air, not for the floor: up to five times, by how much narrower than
+  120 units to each side it is (`beam-wide`, `beam-narrow`), since a view crosses so little of it and the game's cards
+  are as bright whatever their width. It goes on past the end of its card, to the floor or the wall that stops it.
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
 - **What of the opening lets light in** is asked of the scene [design]: parallel rays look out through it along the
@@ -597,7 +599,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `fog-bank-clear`, `fog-bank-turns`,
   `fog-bank-soft`, `air-low-halves`, `dust-low-sun`, `shafts` (0: by the shadows alone), `shaft-contrast`, `shaft-air`,
-  `air-moon-halves`,
+  `air-moon-halves`, `beam-wide`, `beam-narrow`,
   `shaft-near`, `air-sun`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
