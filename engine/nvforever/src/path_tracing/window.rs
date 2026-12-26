@@ -147,6 +147,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "dusk-shadows", "Lift shade at sunrise and sunset", frame::DUSK_SHADOWS, to(5.0)),
             row("", "softness", "Shadow softness", lights::SOFTNESS, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
+            row("", "dark-rooms", "Dark rooms darker, stops", lights::DARK_ROOMS, to(1.5)),
             row("", "room-floor", "Least fill light", 1.0, to(4.0)),
             row("", "shelter", "Fill light under cover outdoors", 1.0, to(4.0)),
             row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
