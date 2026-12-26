@@ -115,8 +115,10 @@ fn own() -> TonePreset {
         // On top of each hour's (`settled`).
         exposure: -0.2,
         exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.4) },
-        // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: it
+        // Under 1 [design, by eye]: nights and rooms are lifted out of the black, noon hardly moves. Above 1
         // would take back what opens the shadows below.
+        contrast: 0.9,
+        // AgX pales what is lit well; more dyes rooms and the Strip yellow.
         post_saturation: 1.0,
         // Above 1 opens the shadows, and closes the gap to what is lit: a little only.
         shadows: SectionGrading { gamma: 1.05, ..Default::default() },

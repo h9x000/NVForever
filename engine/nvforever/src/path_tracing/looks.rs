@@ -51,7 +51,7 @@ const UNDER: [(&str, f32); 15] = [
 
 /// And the picture's.
 fn under(p: &mut TonePreset) {
-    (p.exposure, p.post_saturation, p.shadows.gamma, p.lighting.night.sky) = (0.0, 1.1, 1.2, 0.005);
+    (p.exposure, p.contrast, p.post_saturation, p.shadows.gamma, p.lighting.night.sky) = (0.0, 1.0, 1.1, 1.2, 0.005);
 }
 
 pub(super) static LOOKS: [Look; 6] = [
