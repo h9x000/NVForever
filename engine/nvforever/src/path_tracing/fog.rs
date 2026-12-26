@@ -381,12 +381,10 @@ impl Place<'_, '_> {
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
             let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
-            let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
             let part = bank_share(sky);
             let bank = self.bank(sky, part);
-            let (_, power) = crate::fog::weather_parts(sky);
-            // What is fog is no dust storm.
-            let clear = range.map_or(1.0, |(near, far, strength)| 1.0 - storm(near, far, power) * strength.clamp(0.0, 1.0) * (1.0 - part));
+            // What stands as a bank of fog is no dust storm: the curve's strength leaves it out.
+            let clear = crate::fog::weather_curve(sky).map_or(1.0, |f| 1.0 - storm(f.near, f.far, f.power) * f.strength.clamp(0.0, 1.0));
             let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
             // Far enough with a low sun for the shadows of hills and clouds to stand in the air as rays.
             let low = dusk * smoothstep(SETTLES.0, SETTLES.1, sky.sun_elevation());
