@@ -220,7 +220,7 @@ Reconstruction or the upscaler.
   what is at hand keeps its blacks.
 - **At night** the air outdoors takes none of the sky's light (`air-night-sky`) [design]: before the black sky it
   stood as a grey veil. Lamps, signs and the moon light it as before.
-- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to three times more in a
+- **Dust** lies in the desert's air [design]: extinction by day and by the wind, up to 2.7 times more in a
   weather whose own fog stands near (the stronger of wind and storm, not both), a third of it at night; thickest at the ground, gone some 20 m up. It
   lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
   made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
@@ -300,7 +300,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   twice the raster's brightness indoors and four times outdoors, nearly half less coloured. Every lamp casts
   shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
   units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
-  under or inside their models.
+  under or inside their models. A light belongs to a lamp it can see: what stops a sound is in the way, but not the game's see-through
+  walls, such as the gratings under the ceiling lamps of the Divide's temple (`lamp_source.rs` `light_filter`).
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
@@ -310,7 +311,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
   lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or toward its red end under 1750 K and by no flame (neon, coloured glass, glowing mushrooms, Vault 21's orange), keeps its own colour, `lamp-white` of the way to
-  grey (a quarter of that where the colour is strong and not yellow), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  grey (a quarter of that where the colour is strong, or 0.05 to 0.065 off the line, and not yellow: radiation's and the fungi's green), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
   fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
@@ -326,13 +327,16 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
   fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
   fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
-- **Sky and sun**: the sky lights 2.8 times as much as its cube, 0.8 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
-  that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
-  pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
-  dyed blue. At night the dome, the clouds and the far haze are shown at 0.08 of their light (`look.rs`
+- **Painted shines without a light** (`lamp_source.rs` `LoneShine`, with `lone-bulbs`): the game's round shines on flat cards are not
+  drawn, since the lamp by them gives real light. Where no light is within 400 units, no lamp within 128 and nothing colours the
+  card from outside, it was the only light there [observed: Big MT's weather machines], and one of the card's colour takes its place.
+- **Sky and sun**: the sun and the moon shine 1.8 times as strong (`SUN`), and the sky lights 0.3 times as much as its
+  cube by day and by night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so that a place in the sun or the moon stands far out from
+  one that has only sky and bounces [design: owner 2026-12-26]. The shade is dark at that. The sky's light is nearly grey, so that no shadow is
+  dyed blue. At night the dome, the clouds and the far haze are shown at 0.01 of their light (`look.rs`
   `NIGHT_DOME`) and the stars at ten times theirs (`lights.rs` `STARS`): nearly black, as over a desert far
   from any town. What the sky sheds on the ground does not follow, so the land stays readable. The eye opens
-  by 0.4 EV at most outdoors at night (`NIGHT_EYES`, by day 2.6), and a quarter of the moon's light falls on
+  by 0.3 EV at most outdoors at night (`NIGHT_EYES`, by day 2.6), and 0.7 of the moon's light falls on
   the land (`MOONLIGHT`): either alone changes little, since the eye makes up for less light. The stars and the moon's disc are brighter by the difference
   (`night_sights`), so that they look as bright as before over a darker land.
 - **Sunrise and sunset** (`lights.rs`): below 30 degrees the sun goes to a warm white of about 3800 K, from 24 to
@@ -363,7 +367,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   directed instead, through the panes along the window's painted shafts ("The air", On the floor). The lamps burn at half then. The daylight's
   colour is two fifths of the way to grey (`day-white`), or a room without lamps is all gold. A room without a window has no day. Bounced light is
   0.85 times as strong then, for a clear step from what a window reaches to what it does not. The indoor exposure is
-  -0.4 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
+  -0.6 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
   at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass (a flickering one too: `shine.rs` `dark`), and the windows
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
   3840x2160 [measured: the saloon, the store]; of the surfaces a path meets later only a third ask for it
@@ -393,12 +397,15 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   deepened.
 - **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
   is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
+- **Cloth, armour and hair** on a body (the same alpha at 2/3): what the eye sees of them is lit from a point raised to
+  the round shape the vertex normals describe, as skin is (`pt_rounded`), so a low sun does not show their triangles.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
 
-All of this is the look **Neutral**. The window switches between it and others (`path_tracing/looks.rs`) [design:
-owner 2026-12-24]. A look is a table of numbers by `settings::tuned`'s names, laid under the player's own, and the
+All of this is the look **Neutral**: the owner's own look of 2026-12-26 is its start, and what is changed since is changed
+in it, in the constants of `lights.rs`, `fog.rs`, `frame.rs` and `look.rs`. The window switches between it and others (`path_tracing/looks.rs`) [design:
+owner 2026-12-24]. Those stay as they were made, over the numbers from before that day (`looks.rs` `UNDER`). A look is a table of numbers by `settings::tuned`'s names, laid under the player's own, and the
 picture's values; all are chosen by eye, and nothing is taken from the files of the games they are named after.
 
 - **Vanilla-like**: the original's colours and brightness on traced light: its Colour grade (`SkyState::graded`,
@@ -509,7 +516,7 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Contact shade (AO)**: the bounced light is less in a corner by itself, for the rays that would bring it meet
   something near that is dark too. The number is times that (`PtFrame::contact`, common.wgsl `pt_contact`): 1 is
   what the rays find, bit for bit, above it corners and contacts go darker, below it lighter. It acts on what the
-  first diffuse ray from the seen surface brings back from nearer than its **reach** (70 units, a metre): not on
+  first diffuse ray from the seen surface brings back from nearer than its **reach** (200 units, three metres; the strength is 1.6): not on
   lamps, sun, glowing things and the open sky, not in reflections, and not in the light cache's cells, which other
   surfaces read. Not real either. The shade painted into the game's surfaces has its rows under **Fakes**.
 - **Shadow contrast** (`shade.wgsl`) [design]: 1 is as light is. Below it, light that is not the sun's, the moon's or
@@ -521,8 +528,10 @@ path tracing at its start; no row of the settings page. A game control bound to 
   or moon's on a surface that faces them, or 6 times the mean where that is more. Below 0.03 of the mean nothing rises
   further: black stays dark. It acts outdoors. In a room nothing is lowered, since lamps and windows are its sun:
   **Lift dark places in rooms** raises the darkest by that many stops, dim light (`SHADE_DARK`) by half of them and
-  the lit places hardly. Where daylight falls into the room only a third of the stops is left, by how much of it the
-  cells hold on the mean (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. **Lift
+  the lit places hardly. Where daylight falls into the room only a third of the stops is left, by the share of the
+  cells it lights (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. That share
+  settles in the first seconds in a room and then holds still until the daylight is clearly another: which cells
+  there are changes with the paths, and the picture would breathe with them. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
   bright sky; it is nothing by day and by night. Where one of the two acts the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
@@ -638,7 +647,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
   `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
-  `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and
+  `room-daylight` (the share of a room's light cache cells lit by daylight that takes half of what daylight takes of
+  `room-shadows`; 0: none does) and
   `room-shadows-day` (the share left),
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,

@@ -41,20 +41,27 @@ const MOST_FIRES: usize = 32;
 /// Such a light's colour (sRGB) and strength, before a flame's own colour: the game's by its camp fires [observed:
 /// `FireBrightOrange`].
 const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
+/// The strength of the light for a painted shine without one: of the game's lamps in halls [observed: 1.25 to 1.8].
+const SHINE: f32 = 1.5;
 
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
 
-/// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
-/// 20 times as much as that cube does; at this a place in the sun stands out from one that has only the sky.
-pub(super) const SKY_GAIN: f32 = 2.8;
+/// How many times as bright the sun and the moon are [design: the owner's eye, 2026-12-26].
+pub(super) const SUN: f32 = 1.8;
+/// How large the lights are to their shadows, for how large they are: how soft the shadows [design: the owner's eye].
+pub(super) const SOFTNESS: f32 = 2.0;
+
+/// How many times as bright the sky is to a ray as its cube [design: the owner's eye]: the sun lights the ground some
+/// 20 times as much as that cube does; a place in the sun is to stand far out from one that has only the sky.
+pub(super) const SKY_GAIN: f32 = 0.3;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design]: the land is dark,
 /// but what the moon does not reach still shows.
-pub(super) const NIGHT_SKY_GAIN: f32 = 0.8;
+pub(super) const NIGHT_SKY_GAIN: f32 = 0.3;
 
 /// The part of the moon's light that falls on the land [design]: with [`NIGHT_EYES`] a desert night is dark.
-pub(super) const MOONLIGHT: f32 = 0.25;
+pub(super) const MOONLIGHT: f32 = 0.7;
 
 /// How many times brighter the stars are than in the game [design]: against a nearly black sky each is to
 /// be seen by itself.
@@ -340,7 +347,7 @@ pub(super) const DARK_EYES: f32 = 4.0;
 
 /// And outdoors at night, in EV [design]: a desert without lamps stays dark. Less light on the land alone does
 /// nothing, since the eye opens until it is as bright again [observed: Novac, 22:00].
-pub(super) const NIGHT_EYES: f32 = 0.4;
+pub(super) const NIGHT_EYES: f32 = 0.3;
 
 /// The most the eye opens while path tracing acts, with the sun at `degrees`; none where its own limit holds.
 pub(crate) fn dark_eyes(interior: bool, degrees: f32) -> Option<f32> {
@@ -502,7 +509,7 @@ impl Lights<'_, '_> {
         let far = super::settings::tuned("lamp-far", super::shine::FAR).max(0.1);
         let hood = super::settings::tuned("lamp-hood", super::shine::HOOD) / (far * far);
         // How much larger the sources are: how soft the shadows.
-        let soft = super::settings::tuned("softness", 1.0);
+        let soft = super::settings::tuned("softness", SOFTNESS);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
             if !shines(shown, layers) {
@@ -581,6 +588,18 @@ impl Lights<'_, '_> {
 
         // Lit bulbs the game placed no light beside (shine.rs).
         let lone = super::settings::tuned("lone-bulbs", 1.0) * lamp_gain * by_day.lamps;
+        // And painted shines (lamp_source.rs).
+        if let Some(sources) = self.sources.as_ref().filter(|_| lone > 0.0) {
+            let away = |s: &super::lamp_source::LoneShine| s.at.distance_squared(eye.translation());
+            let mut shines: Vec<_> = sources.lone_shines().iter().filter(|s| s.at.is_finite()).collect();
+            shines.sort_by(|a, b| away(a).total_cmp(&away(b)));
+            for s in shines.into_iter().take(MOST_FIRES) {
+                let [r, g, b] = s.color;
+                let light = lamp_light(LinearRgba::rgb(r, g, b), crate::lights::lumens(SHINE, crate::sky::light_unit()), exposure);
+                let light = whites.lamp(light, Source::Unknown).map(|v| v * lone);
+                lamps.push(Lamp { position: s.at.to_array(), range: s.range, light, radius: LAMP_RADIUS * soft, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id: s.card.index_u32() });
+            }
+        }
         for l in self.parts.iter().flat_map(|p| p.lone()).filter(|_| lone > 0.0) {
             let s = l.stands;
             let (gain, range) = if s.cone.is_some() { (lone * hood, l.range * far) } else { (lone, l.range) };
@@ -645,7 +664,7 @@ impl Lights<'_, '_> {
                     let (pale, deep) = (if night > 0.0 { own } else { low(own, 0.0) }, low(info.sun_light, red).map(|v| v * unfaded(height) * (1.0 + (SETTING_BRIGHT - 1.0) * low_share(height))));
                     info.sun_light = std::array::from_fn(|i| pale[i] + (deep[i] - pale[i]) * red);
                 }
-                let gain = super::settings::tuned("sun", 1.0) * (1.0 + (super::settings::tuned("moonlight", MOONLIGHT).max(0.0) - 1.0) * night);
+                let gain = super::settings::tuned("sun", SUN) * (1.0 + (super::settings::tuned("moonlight", MOONLIGHT).max(0.0) - 1.0) * night);
                 info.sun_light = info.sun_light.map(|v| v * gain);
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
@@ -682,6 +701,10 @@ impl Whites {
 /// left for one [observed: a white lamp's light with a tint lacks up to 0.8 of its weakest channel; glowing mushrooms',
 /// Vault 21's orange and blue and red alarms lack 0.86 to 1, and were shown pink or white].
 const COLOURED: (f32, f32, f32) = (0.8, 0.95, 0.25);
+/// How far off the lamps' line (kelvin.rs `off_line`) a light is coloured on purpose, whatever it lacks: from not at all to
+/// wholly [observed: radiation's green, glowing fungus and violet lie 0.065 to 0.16 off it, tubes' green tint and Dead
+/// Money's yellow wall lamps up to 0.05].
+const HUED: (f32, f32) = (0.05, 0.065);
 
 /// The share of `lamp-white` that is for this light: less for one coloured on purpose, but not for a yellow one, which
 /// turns lemon.
@@ -693,7 +716,8 @@ fn tinted(light: [f32; 3]) -> f32 {
     };
     let lacks = 1.0 - light.into_iter().fold(most, f32::min) / most;
     let yellow = rise(0.55, 0.8, light[0].min(light[1]) / most);
-    1.0 - (1.0 - COLOURED.2) * rise(COLOURED.0, COLOURED.1, lacks) * (1.0 - yellow)
+    let coloured = rise(COLOURED.0, COLOURED.1, lacks).max(rise(HUED.0, HUED.1, super::kelvin::off_line(light)));
+    1.0 - (1.0 - COLOURED.2) * coloured * (1.0 - yellow)
 }
 
 /// `light` as bright, `share` of the way to grey.
@@ -1376,6 +1400,22 @@ mod tests {
         let flame = by_heat.lamp(warm, Source::Flame);
         assert!(flame[2] / flame[0] < lamp[2] / lamp[0], "a flame is redder: {flame:?} {lamp:?}");
         assert_eq!(by_heat.lamp([0.0; 3], Source::Unknown), [0.0; 3]);
+    }
+
+    /// Radiation's green lit a trunk grey [observed: the Lonesome Road's cave].
+    #[test]
+    fn a_light_far_off_the_lamps_line_keeps_its_hue() {
+        let now = Whites { balance: Some(3200.0), grey: 0.65 };
+        let shown = |srgb: [u8; 3]| {
+            let c = Color::srgb_u8(srgb[0], srgb[1], srgb[2]).to_linear();
+            now.lamp([c.red, c.green, c.blue], Source::Unknown)
+        };
+        let lacks = |[r, g, b]: [f32; 3]| 1.0 - r.min(g).min(b) / r.max(g).max(b);
+        for srgb in [[107, 172, 68], [44, 99, 10], [70, 58, 173], [128, 0, 128]] {
+            assert!(lacks(shown(srgb)) > 0.6, "{srgb:?}: {:?}", shown(srgb));
+        }
+        // A tube's green tint is still a white lamp's.
+        assert!(lacks(shown([137, 192, 155])) < 0.35, "{:?}", shown([137, 192, 155]));
     }
 
     #[test]

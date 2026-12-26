@@ -135,6 +135,11 @@ fn read(light: [f32; 3]) -> (f32, f32) {
     (TABLE.0 + 100.0 * nearest as f32, off)
 }
 
+/// How far the game's `light` lies off the black body's line, in u'v'.
+pub(super) fn off_line(light: [f32; 3]) -> f32 {
+    read(light).1
+}
+
 /// The temperature of the hot lamp whose light is nearest to the game's `light`, for a camera balanced for
 /// `balance`; none for a coloured light.
 fn temperature(light: [f32; 3], balance: f32) -> Option<f32> {

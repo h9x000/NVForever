@@ -9,7 +9,8 @@
 // THE SURFACES (the opaque pass under the def NVF_PT; textures at the main texture's size, of which
 // only the drawn rectangle `pt_frame.size` holds data):
 //   main texture      fog(emissive), unlit colours, sky: finished. The composite ADDS to it.
-//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 1/3 skin, else 0
+//   nvf_surface_0     Rgb10a2Unorm: rg the shading normal (octahedral), b perceptual roughness, a 1/3 skin,
+//                     2/3 cloth, armour or hair on a body, else 0
 //   nvf_surface_1     Rgba8Unorm: r reflectance (F0 = 0.16 r^2 (1 - metallic) + base metallic),
 //                     g the share of light the fog lets through, b the transmitted share of diffuse
 //                     light (leaves, grass), a kind / 3 (PT_KIND_*)
@@ -138,7 +139,7 @@ struct PtFrame {
     shade_lift: f32,                      // stops the darkest rises besides: in rooms, and under a low sun
     shade_dark: f32,                      // light of this brightness takes half of them, light far above it none
     shade_day: f32, shade_by_day: f32,    // the share of the stops left to a room full of daylight; half way there
-                                          // where this much falls into it, 0: they stay
+                                          // where this share of its cells is daylit, 0: they stay
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

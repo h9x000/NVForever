@@ -90,6 +90,7 @@ struct PtPrimary {
     metallic: f32, roughness: f32, reflectance: f32,
     transmission: f32, fog: f32,
     skin: bool,
+    worn: bool,                 // cloth, armour, hair on a body
 }
 
 fn pt_kind(s1: vec4<f32>) -> u32 {
@@ -138,7 +139,8 @@ fn pt_primary(pixel: vec2<u32>, depth: f32, s0: vec4<f32>, s1: vec4<f32>, s2: ve
     p.reflectance = s1.r;
     p.transmission = s1.b;
     p.fog = s1.g;
-    p.skin = s0.a > 0.2;
+    p.skin = s0.a > 0.2 && s0.a < 0.5;
+    p.worn = s0.a >= 0.5;
     return p;
 }
 
