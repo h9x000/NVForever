@@ -17,7 +17,7 @@ const PT_CACHE_WARY: u32 = 16u;          // or so many after the light changed a
 const PT_CACHE_GROWN: u32 = 16u;         // frames with some before a cell is believed; a path goes on past
                                          // a younger one, and takes its word only where it would end anyway
 // A frame's samples (cache_gather.wgsl): words a cell, the sums' unit, the brightest one counted.
-const PT_CACHE_WORDS: u32 = 5u;
+const PT_CACHE_WORDS: u32 = 6u;
 const PT_CACHE_UNIT: f32 = 4096.0;
 const PT_CACHE_MOST: f32 = 64.0;
 const PT_CACHE_FULL: u32 = 16383u;       // samples a cell takes in a frame: more of the brightest would pass 32 bits
@@ -28,7 +28,8 @@ struct PtCached {
                                          // frames with one since it was new or the light changed (8)
     samples: u32,                        // the mean's
     late: f32, spread: f32,              // the last few samples' mean brightness; one sample's variance
-}
+    rest: f32,                           // the mean's brightness without what the sun, the moon and the
+}                                        // windows' daylight bring straight (shade.wgsl)
 
 @group(3) @binding(4) var<storage, read> pt_cache: array<PtCached>;
 
@@ -36,14 +37,18 @@ fn pt_cache_edge(at: vec3<f32>) -> f32 {
     return PT_CACHE_EDGE * exp2(clamp(floor(log2(max(distance(at, pt_frame.eye) / PT_CACHE_NEAR, 1.0))), 0.0, 12.0));
 }
 
+// The first person's arms and weapon have cells of their own, which go with the eye: for their shadow contrast alone
+// (shade.wgsl), as their rays pass the body that stands there.
+var<private> pt_cache_arms: bool = false;
+
 // Where a cell's window starts, and its key.
 fn pt_cache_key(at: vec3<f32>, normal: vec3<f32>) -> vec2<u32> {
     let edge = pt_cache_edge(at);
-    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((at + pt_info.origin) / edge)));
+    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((at + select(pt_info.origin, -pt_frame.eye, pt_cache_arms)) / edge)));
     let size = abs(normal);
     var way = select(2u, 1u, size.y >= size.z);
     way = select(way, 0u, size.x >= size.y && size.x >= size.z);
-    let last = 2u * way + u32(normal[way] < 0.0) + 8u * u32(edge / PT_CACHE_EDGE);
+    let last = 2u * way + u32(normal[way] < 0.0) + select(0u, 6u, pt_cache_arms) + 16u * u32(edge / PT_CACHE_EDGE);
     let place = pt_hash(cell.x + pt_hash(cell.y + pt_hash(cell.z + pt_hash(last))));
     let key = pt_hash(cell.z ^ pt_hash(cell.x ^ pt_hash(cell.y ^ pt_hash(last ^ 0x9e3779b9u))));
     return vec2(place & (PT_CACHE_CELLS - 1u), max(key, 1u));
@@ -80,4 +85,33 @@ fn pt_cache_light_near(at: vec3<f32>, normal: vec3<f32>, u: vec2<f32>) -> vec4<f
     let side = normalize(select(cross(normal, vec3(0.0, 1.0, 0.0)), vec3(1.0, 0.0, 0.0), abs(normal.y) > 0.99));
     let off = (u - 0.5) * pt_cache_edge(at);
     return pt_cache_light(at + side * off.x + cross(normal, side) * off.y, normal);
+}
+
+// The light at a place in the shade (`PtCached::rest`), of a cell drawn by `u` from those about it; below 0: unknown.
+// A slanted surface asks the cells of all ways it partly faces, each as often as it does: no edge where that turns.
+fn pt_cache_rest(at: vec3<f32>, normal: vec3<f32>, u: vec2<f32>, choose: f32) -> f32 {
+    if (pt_frame.flags & (PT_FRAME_CACHE | PT_FRAME_FRESH)) != PT_FRAME_CACHE {
+        return -1.0;
+    }
+    let side = normalize(select(cross(normal, vec3(0.0, 1.0, 0.0)), vec3(1.0, 0.0, 0.0), abs(normal.y) > 0.99));
+    let off = (u - 0.5) * (2.0 * pt_cache_edge(at));
+    let near = at + side * off.x + cross(normal, side) * off.y;
+    let n2 = normal * normal;
+    var way = vec3(sign(normal.x), 0.0, 0.0);
+    if choose >= n2.x + n2.y {
+        way = vec3(0.0, 0.0, sign(normal.z));
+    } else if choose >= n2.x {
+        way = vec3(0.0, sign(normal.y), 0.0);
+    }
+    var slot = pt_cache_find(pt_cache_key(near, way));
+    if slot == PT_NONE || pt_cache[slot].samples == 0u {
+        slot = pt_cache_find(pt_cache_key(near, normal));
+    }
+    if slot == PT_NONE || pt_cache[slot].samples == 0u {
+        slot = pt_cache_find(pt_cache_key(at, normal));
+    }
+    if slot == PT_NONE || pt_cache[slot].samples == 0u {
+        return -1.0;
+    }
+    return pt_cache[slot].rest;
 }

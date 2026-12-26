@@ -80,8 +80,8 @@ const BOUNCES: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
 const FAKE_LIGHTS: [&str; 3] = ["Off", "Softened", "As the game has them"];
 const CANDIDATES: [(&str, f32); 5] = [("4", 4.0), ("8", 8.0), ("16", 16.0), ("32", 32.0), ("64", 64.0)];
 /// `nvf_pathtrace::trace::VIEWS` after the picture.
-const VIEWS: [&str; 12] = [
-    "Picture", "Diffuse light, noisy", "Reflections, noisy", "Diffuse light", "Reflections", "Normals", "Surface kinds", "Base colour", "Normals to a ray", "Base colour to a ray", "Objects to a ray", "Light cache",
+const VIEWS: [&str; 13] = [
+    "Picture", "Diffuse light, noisy", "Reflections, noisy", "Diffuse light", "Reflections", "Normals", "Surface kinds", "Base colour", "Normals to a ray", "Base colour to a ray", "Objects to a ray", "Light cache", "Shadow contrast",
 ];
 
 /// The rows of a tab, their own numbers those of the look chosen.
@@ -142,9 +142,13 @@ fn designed(tab: usize) -> Vec<Row> {
         ],
         1 => vec![
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
+            row("", "shadow-contrast", "Shadow contrast", frame::SHADOW_CONTRAST, Shown::Between(0.2, 1.0)),
+            row("", "room-shadows", "Lift dark places in rooms", frame::ROOM_SHADOWS, to(5.0)),
+            row("", "dusk-shadows", "Lift shade at sunrise and sunset", frame::DUSK_SHADOWS, to(5.0)),
             row("", "softness", "Shadow softness", 1.0, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
             row("", "room-floor", "Least fill light", 1.0, to(4.0)),
+            row("", "shelter", "Fill light under cover outdoors", 1.0, to(4.0)),
             row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
             row("", "ao", "Contact shade (AO)", frame::CONTACT, to(3.0)),
             row("", "ao-reach", "Contact shade reach", frame::CONTACT_REACH, Shown::Between(10.0, 500.0)),
@@ -162,6 +166,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "air-room", "Room light in the air", fog::ROOM_LIGHT, to(4.0 * fog::ROOM_LIGHT)),
             row("", "air-sky", "Sky light in the air", fog::SKY_LIGHT, to(4.0 * fog::SKY_LIGHT)),
             row("", "rays", "Sun rays at sunset", fog::RAYS, to(4.0 * fog::RAYS)),
+            row("", "shafts", "Shafts of sun and moon", fog::SHAFTS, to(3.0 * fog::SHAFTS)),
             row("", "fog-bank", "Dense fog of the weather", fog::BANK_DEPTH, to(4.0 * fog::BANK_DEPTH)),
             row("Dust", "dust", "Dust", 1.0, to(6.0)),
             row("", "dust-patches", "Patchiness", fog::DUST_PATCHES, to(1.0)),

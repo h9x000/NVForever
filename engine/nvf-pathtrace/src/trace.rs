@@ -16,6 +16,8 @@ const PATH: &str = include_str!("path.wgsl");
 const TRACE: &str = include_str!("trace.wgsl");
 const GATHER: &str = include_str!("cache_gather.wgsl");
 const RESOLVE: &str = include_str!("cache_resolve.wgsl");
+const SHADE: &str = include_str!("shade.wgsl");
+const SETTLE: &str = include_str!("shade_settle.wgsl");
 const REFERENCE: &str = include_str!("reference.wgsl");
 
 /// Bits of `PtFrame::flags` past the contract's (common.wgsl).
@@ -30,8 +32,8 @@ pub const FRAME_WARY: u32 = 256;
 pub const WARY_FRAMES: u32 = 60;
 
 /// `PtFrame::view` by name, from 1 (common.wgsl's `PT_VIEW_*`).
-pub const VIEWS: [&str; 11] =
-    ["raw-diffuse", "raw-specular", "diffuse", "specular", "normal", "surface", "base", "traced-normal", "traced-base", "traced-instance", "light-cache"];
+pub const VIEWS: [&str; 12] =
+    ["raw-diffuse", "raw-specular", "diffuse", "specular", "normal", "surface", "base", "traced-normal", "traced-base", "traced-instance", "light-cache", "shade"];
 
 /// Whether a view shows the traced signals themselves, not the denoiser's.
 pub fn view_is_raw(view: u32) -> bool {
@@ -39,8 +41,12 @@ pub fn view_is_raw(view: u32) -> bool {
 }
 
 /// cache.wgsl's `PT_CACHE_WORDS`, cache_gather.wgsl's `PT_CACHE_BLOCK`.
-const CACHE_SAMPLE_WORDS: u32 = 5;
+const CACHE_SAMPLE_WORDS: u32 = 6;
 const CACHE_BLOCK: u32 = 5;
+
+/// shade.wgsl's `PT_SHADE_WORDS`, and the words of its `PtShade`.
+const SHADE_SUM_WORDS: u32 = 4;
+const SHADE_WORDS: u32 = 4;
 
 /// The format of the traced and the denoised light.
 pub const SIGNAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -76,6 +82,24 @@ pub struct Frame {
     pub contact: f32,
     /// To how far, in units.
     pub contact_reach: f32,
+    /// How much contrast the light that is not the sun's loses, by the exponent (shade.wgsl); 0: none.
+    pub shade: f32,
+    /// This frame's weight in the mean it is drawn to.
+    pub shade_rate: f32,
+    /// The brightness of light no cell of the cache holds.
+    pub shade_fill: f32,
+    /// The share of the mean below which nothing rises.
+    pub shade_foot: f32,
+    /// No light in shadow passes this share of the sun's, or so many times the mean where that is more.
+    pub shade_sun: f32,
+    pub shade_most: f32,
+    /// Stops the darkest is raised besides, and the brightness of light that takes half of them.
+    pub shade_lift: f32,
+    pub shade_dark: f32,
+    /// The straight daylight in a room, a cell of the light cache, that takes half of what daylight takes of the stops;
+    /// 0: none does. The share of them that much more of it leaves.
+    pub shade_day: f32,
+    pub shade_by_day: f32,
 }
 
 impl Frame {
@@ -91,7 +115,9 @@ impl Frame {
             ex, ey, ez, self.frame, px, py, pz, self.flags, self.size[0], self.size[1], self.bounces, self.candidates,
             self.clamp_indirect.to_bits(), self.pixel_cone.to_bits(), self.accumulated, self.view,
             self.bounce_gain.to_bits(), self.glow_gain.to_bits(), self.skin.to_bits(), self.shadow_leak.to_bits(),
-            self.contact.to_bits(), self.contact_reach.to_bits(), 0, 0,
+            self.contact.to_bits(), self.contact_reach.to_bits(), self.shade.to_bits(), self.shade_rate.to_bits(),
+            self.shade_fill.to_bits(), self.shade_foot.to_bits(), self.shade_sun.to_bits(), self.shade_most.to_bits(),
+            self.shade_lift.to_bits(), self.shade_dark.to_bits(), self.shade_day.to_bits(), self.shade_by_day.to_bits(),
         ]);
         out
     }
@@ -111,18 +137,22 @@ pub struct Surfaces<'a> {
 /// what stands in for them.
 pub fn trace_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, WINDOW, PATH, SCATTER, TRACE]);
+    parts.extend([COMMON, AIM, CACHE, SHADE, LAMP_RAY, SOURCE, WINDOW, PATH, SCATTER, TRACE]);
     kernel(&parts)
 }
 
 fn gather_text(library: &[&str]) -> String {
     let mut parts = library.to_vec();
-    parts.extend([COMMON, AIM, CACHE, LAMP_RAY, SOURCE, WINDOW, PATH, GATHER]);
+    parts.extend([COMMON, AIM, CACHE, SHADE, LAMP_RAY, SOURCE, WINDOW, PATH, GATHER]);
     kernel(&parts)
 }
 
 fn resolve_text() -> String {
-    kernel(&[COMMON, AIM, CACHE, RESOLVE])
+    kernel(&[COMMON, AIM, CACHE, SHADE, RESOLVE])
+}
+
+fn settle_text() -> String {
+    kernel(&[COMMON, SHADE, SETTLE])
 }
 
 pub fn reference_text() -> String {
@@ -171,6 +201,13 @@ impl Entries {
 
     pub(crate) fn volume(self) -> Entries {
         self.with(BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D3, multisampled: false })
+    }
+
+    /// A volume that is read texel by texel, at a binding of its own, the last.
+    pub(crate) fn volume_loads(mut self, binding: u32) -> Entries {
+        let ty = BindingType::Texture { sample_type: TextureSampleType::Float { filterable: false }, view_dimension: TextureViewDimension::D3, multisampled: false };
+        self.list.push(wgpu::BindGroupLayoutEntry { binding, visibility: self.stages, ty, count: None });
+        self
     }
 
     pub(crate) fn volume_output(self, format: TextureFormat) -> Entries {
@@ -295,6 +332,10 @@ pub struct Tracer {
     resolve: Kernel,
     /// The light cache's samples of a frame; the cache itself is [`Aim`]'s.
     samples: wgpu::Buffer,
+    /// The mean of the light in the shade (shade.wgsl): its kernel, a frame's sums, itself.
+    settle: Kernel,
+    shade_sums: wgpu::Buffer,
+    shade: wgpu::Buffer,
     no_windows: Windows,
 }
 
@@ -302,17 +343,18 @@ impl Tracer {
     /// `scene` and `arrays`: the layouts of [`crate::SceneLayouts`], or ones made alike. Takes
     /// seconds where the driver has not seen the kernel: on a thread of its own.
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, arrays: &wgpu::BindGroupLayout, library: &[&str], cache: Option<&wgpu::PipelineCache>) -> Result<Tracer, String> {
-        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]).read().volume().sampler();
+        let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).outputs(&[SIGNAL_FORMAT; 2]).read().volume().sampler().read();
         let aimed = aim::layout(device);
         let kernel = Kernel::new(device, "pt_trace", "pt_trace", trace_text(library), &entries, &[scene, arrays, &aimed], cache)?;
         let entries = Entries::new(ShaderStages::COMPUTE).floats(4).textures(1, TextureSampleType::Depth).buffer().read().volume().sampler();
         let gather = Kernel::new(device, "pt_cache_gather", "pt_cache_gather", gather_text(library), &entries, &[scene, arrays, &aimed], cache)?;
-        let resolve = Kernel::new(device, "pt_cache_resolve", "pt_cache_resolve", resolve_text(), &Entries::new(ShaderStages::COMPUTE).buffer().buffer(), &[], cache)?;
+        let resolve = Kernel::new(device, "pt_cache_resolve", "pt_cache_resolve", resolve_text(), &Entries::new(ShaderStages::COMPUTE).buffer().buffer().buffer(), &[], cache)?;
+        let settle = Kernel::new(device, "pt_shade_settle", "pt_shade_settle", settle_text(), &Entries::new(ShaderStages::COMPUTE).buffer().buffer(), &[], cache)?;
         let aim = Aim::new(device, scene, arrays, library, cache)?;
-        let samples = crate::scoped(device, "pt_cache_new", || {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_cache_new"), size: 4 * u64::from(CACHE_SAMPLE_WORDS * CACHE_CELLS), usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
-        })?;
-        Ok(Tracer { kernel, aim, gather, resolve, samples, no_windows: Windows::none(device) })
+        let buffer = |label, words: u32| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 4 * u64::from(words), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let samples = crate::scoped(device, "pt_cache_new", || buffer("pt_cache_new", CACHE_SAMPLE_WORDS * CACHE_CELLS))?;
+        let (shade_sums, shade) = crate::scoped(device, "pt_shade", || (buffer("pt_shade_sums", SHADE_SUM_WORDS), buffer("pt_shade", SHADE_WORDS)))?;
+        Ok(Tracer { kernel, aim, gather, resolve, samples, settle, shade_sums, shade, no_windows: Windows::none(device) })
     }
 
     /// Group 3's maker: its tables are the frame's once [`Self::record`] has run.
@@ -336,8 +378,10 @@ impl Tracer {
         own.extend(scene.windows.unwrap_or(&self.no_windows).resources());
         let own = group(device, "pt_cache_gather", &self.gather.layout, own);
         self.gather.run(encoder, &[&own, scene.groups[0], scene.groups[1], &aimed], out.size.map(|s| s.div_ceil(CACHE_BLOCK)));
-        let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding()]);
+        let own = group(device, "pt_cache_resolve", &self.resolve.layout, vec![frame.as_entire_binding(), self.samples.as_entire_binding(), self.aim.cache().as_entire_binding(), self.shade_sums.as_entire_binding()]);
         self.resolve.dispatch(encoder, &[&own], [CACHE_CELLS.div_ceil(64), 1, 1]);
+        let own = group(device, "pt_shade_settle", &self.settle.layout, vec![frame.as_entire_binding(), self.shade_sums.as_entire_binding(), self.shade.as_entire_binding()]);
+        self.settle.dispatch(encoder, &[&own], [1, 1, 1]);
         aimed
     }
 
@@ -347,6 +391,7 @@ impl Tracer {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &&out.diffuse, &&out.specular]).map(|v| wgpu::BindingResource::TextureView(v)));
         own.extend(scene.windows.unwrap_or(&self.no_windows).resources());
+        own.push(self.shade.as_entire_binding());
         let own = group(device, "pt_trace", &self.kernel.layout, own);
         self.kernel.run(encoder, &[&own, scene.groups[0], scene.groups[1], aimed], out.size);
     }
@@ -407,6 +452,7 @@ struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
 fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> { return vec3(1.0); }
+fn pt_first(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> f32 { return -1.0; }
 fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
 fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
@@ -431,6 +477,7 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
     fn the_kernels_are_valid() {
         validated("trace", &trace_text(&[EMPTY_LIBRARY]));
         validated("the cache's paths", &gather_text(&[EMPTY_LIBRARY]));
+        validated("the mean of the shade", &settle_text());
         validated("reference", &reference_text());
     }
 
@@ -463,9 +510,19 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             shadow_leak: 20.0,
             contact: 21.0,
             contact_reach: 22.0,
+            shade: 23.0,
+            shade_rate: 24.0,
+            shade_fill: 25.0,
+            shade_foot: 26.0,
+            shade_sun: 27.0,
+            shade_most: 28.0,
+            shade_lift: 29.0,
+            shade_dark: 30.0,
+            shade_day: 31.0,
+            shade_by_day: 32.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0), ("shade", 23.0), ("shade_rate", 24.0), ("shade_fill", 25.0), ("shade_foot", 26.0), ("shade_sun", 27.0), ("shade_most", 28.0), ("shade_lift", 29.0), ("shade_dark", 30.0), ("shade_day", 31.0), ("shade_by_day", 32.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {
@@ -513,7 +570,10 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
         let naga::TypeInner::Struct { span, .. } = cell.inner else { panic!("PtCached is no struct") };
         assert_eq!(span, 4 * aim::CACHE_CELL_WORDS);
         assert!(CACHE_CELLS.is_power_of_two());
-        for (text, name, value) in [(CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
+        let state = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("PtShade")).expect("PtShade").1;
+        let naga::TypeInner::Struct { span, .. } = state.inner else { panic!("PtShade is no struct") };
+        assert_eq!(span, 4 * SHADE_WORDS);
+        for (text, name, value) in [(SHADE, "PT_SHADE_WORDS", SHADE_SUM_WORDS), (CACHE, "PT_CACHE_CELLS", CACHE_CELLS), (CACHE, "PT_CACHE_WORDS", CACHE_SAMPLE_WORDS), (GATHER, "PT_CACHE_BLOCK", CACHE_BLOCK)] {
             assert!(text.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
     }

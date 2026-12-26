@@ -33,7 +33,7 @@ use fnv_world::lighting::CellLighting;
 use fnv_world::sky::smoothstep;
 use nvf_assets::room_rays::{painted_share, ray_shapes, set_painted_share, PaintedLight, RayBeam};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::fog::{Air, Bank, Fog, Medium, Shaft, Windows, MOST_SHAFTS};
+use nvf_pathtrace::fog::{Air, Bank, Fog, Medium, Shaft, Shafts as SunShafts, Windows, MOST_SHAFTS};
 use std::collections::HashMap;
 
 use super::frame::{surfaces, Frame, Work};
@@ -99,9 +99,22 @@ const LOW_SKY_LIGHT: f32 = 0.33;
 /// behind [design, by eye]: the sky's glow round the sun lies behind every shadow in the air, and at 1 the rays
 /// between them are hardly seen.
 pub(super) const RAYS: f32 = 2.0;
+/// How much the sun's and the moon's shafts stand out from the air about them [design, by eye], 0: by the shadows alone.
+/// A post's shadow is a tenth of the way one looks along, and as much darker it is not seen.
+pub(super) const SHAFTS: f32 = 1.0;
+/// That as a power; and how many times more air they are seen by where trees, roofs or hills break the light: by day,
+/// with a low sun and at night. The open land has no more of it. By day the shafts stand out by the first: more air
+/// greyed the trees between them.
+const SHAFT_CONTRAST: [f32; 3] = [5.0, 3.0, 3.0];
+const SHAFT_AIR: [f32; 3] = [0.5, 0.5, 1.3];
+/// Over how far the moon's light in the air goes to a half [design]: its shafts stand among the trees at hand, and
+/// from there on it only made a grey disc of a third of the sky.
+const MOON_HALVES: f32 = 1200.0;
+/// How far from the eye they are told, half as much there.
+const SHAFT_NEAR: f32 = 2500.0;
 /// Over how far the low sun's air thins to a half, and on from there [design]: the rays that are seen stand within some
 /// thousand units, while over the whole way to the hills as much of it hid four fifths of the land under a high place.
-pub(super) const LOW_HALVES: f32 = 6000.0;
+pub(super) const LOW_HALVES: f32 = 1700.0;
 /// How far onward the air throws the low sun's light, and its even share: wider than by day, or all of it lies
 /// round the sun as a white glow and none is left for the rays.
 const LOW_FORWARD: f32 = 0.6;
@@ -136,6 +149,11 @@ pub(super) const WINDOW: f32 = 45.0;
 /// hardly seen, and more dust everywhere would grey the room. No more than so many times the room's own.
 const BEAM_DUST: f32 = 5.4e-5;
 const BEAM_MOST: f32 = 2.0;
+/// The half width of a beam that shows by its light alone, and how many times more a narrower one's air gets at most
+/// [design]: the less lit air a view crosses, the less it shows, and the game's cards are as bright whatever their
+/// width. In a cave's cracks and a barn's boards, 10 to 30 units wide, nothing was left of them.
+const BEAM_WIDE: f32 = 120.0;
+const BEAM_NARROW: f32 = 5.0;
 /// The share of it at night: a window's weather can keep nearly its noon's sunlight then [observed: the
 /// saloon's, 23:00].
 const WINDOW_NIGHT: f32 = 0.1;
@@ -201,6 +219,11 @@ fn placed(beam: &RayBeam, at: &Affine3A) -> Option<Shaft> {
         light: [1.0; 3],
         falls: [0.0; 2],
     })
+}
+
+/// How many times more light the air of a beam gets for being narrow.
+fn narrow([a, b]: [f32; 2]) -> f32 {
+    (tuned("beam-wide", BEAM_WIDE) / (a * b).sqrt().max(1e-3)).clamp(1.0, tuned("beam-narrow", BEAM_NARROW).max(1.0))
 }
 
 /// A new window's shafts, its model read once.
@@ -276,6 +299,18 @@ const BANK_LIGHT: f32 = 0.4;
 /// The share of the lamps' light it scatters on, and the height over which it thins by e [design].
 const BANK_SCATTERS: f32 = 0.12;
 const BANK_HEIGHT: f32 = 3000.0;
+/// Over how far from the eye it comes to its density, and how near a lamp in it is no brighter the nearer [design]: what
+/// stands at hand is clear, and a lamp glows and is no ball.
+const BANK_CLEAR: f32 = 300.0;
+const BANK_SOFT: f32 = 150.0;
+
+/// By which power of the way a weather's fog goes on hiding past [`BANK`]'s distance: its own curve is steep there and
+/// flat further off, and evenly dense it hid the houses across the square, which the game shows faintly.
+fn goes_on(near: f32, far: f32, power: f32) -> f32 {
+    let depth = |times: f32| -(1.0 - crate::fog::share(near, far, power, BANK.0 * times).min(0.99)).ln();
+    let (here, there) = (depth(1.0), depth(3.0));
+    if here > 0.0 { ((there / here).ln() / 3f32.ln()).clamp(0.0, 1.0) } else { 1.0 }
+}
 
 /// How much of a fog bank a weather's fog makes (its day's and night's near and far, and their powers), 0 to 1.
 fn banked([day_near, day_far, night_near, night_far, day_power, night_power]: [f32; 6]) -> f32 {
@@ -340,6 +375,7 @@ struct Place<'w, 's> {
     fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, crate::fly::WorldCamera>,
     time: Res<'w, Time>,
     submerged: Option<Res<'w, crate::underwater::CameraSubmerged>>,
+    land: Option<Res<'w, nvf_play::phys::PhysState>>,
 }
 
 impl Place<'_, '_> {
@@ -357,6 +393,10 @@ impl Place<'_, '_> {
             light: sky.color(fnv_world::sky::ColorType::Fog).map(|v| v.max(0.0) * tuned("fog-bank-light", BANK_LIGHT)),
             scatters: tuned("fog-bank-lamps", BANK_SCATTERS),
             height: tuned("fog-bank-height", BANK_HEIGHT),
+            clear: tuned("fog-bank-clear", BANK_CLEAR),
+            turns: tuned("fog-bank-turns", BANK.0),
+            goes_on: goes_on(near.max(0.0), far, power),
+            soft: tuned("fog-bank-soft", BANK_SOFT),
         }
     }
 
@@ -365,8 +405,11 @@ impl Place<'_, '_> {
         let eye = self.camera.single().ok()?.translation();
         let feet = eye.y - EYE;
         let step = (self.time.delta_secs() / FOLLOWS).clamp(0.0, 1.0);
+        // The land under a tower or a bridge, not its floor: from up there the eye stands above the thick of it.
+        let land = self.land.as_ref().and_then(|l| l.terrain_z(eye.x, -eye.z));
+        let low = land.map_or(feet, |z| z.min(feet));
         // A new place, or far off: at once.
-        kept.ground = if (feet - kept.ground).abs() > HEIGHT { feet } else { kept.ground + (feet - kept.ground) * step };
+        kept.ground = if (low - kept.ground).abs() > HEIGHT { low } else { kept.ground + (low - kept.ground) * step };
         let amount = tuned("air", 1.0);
         let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
@@ -381,19 +424,25 @@ impl Place<'_, '_> {
             let strip = world.and_then(|w| w.index.worldspaces.get(&w.world)?.edid.as_deref()).is_some_and(|e| e.to_ascii_lowercase().contains("strip"));
             let extinction = outdoors([day, dusk, night], sky.sun_elevation(), sky.weather.classification, strip) * amount;
             let wind = crate::tree::wind_vector(sky);
-            let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
             let part = bank_share(sky);
             let bank = self.bank(sky, part);
-            let (_, power) = crate::fog::weather_parts(sky);
-            // What is fog is no dust storm.
-            let clear = range.map_or(1.0, |(near, far, strength)| 1.0 - storm(near, far, power) * strength.clamp(0.0, 1.0) * (1.0 - part));
+            // What stands as a bank of fog is no dust storm: the curve's strength leaves it out.
+            let clear = crate::fog::weather_curve(sky).map_or(1.0, |f| 1.0 - storm(f.near, f.far, f.power) * f.strength.clamp(0.0, 1.0));
             let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
             // Far enough with a low sun for the shadows of hills and clouds to stand in the air as rays.
             let low = dusk * smoothstep(SETTLES.0, SETTLES.1, sky.sun_elevation());
             let end = tuned("air-reach", REACH);
             // Of the sky's light it scatters no more.
             let rays = 1.0 + (tuned("rays", RAYS).max(0.0) - 1.0) * low;
-            let medium = Medium { end, albedo: common.albedo * rays, dust_albedo: common.dust_albedo.map(|v| v * rays), thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount, dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
+            let strong = tuned("shafts", SHAFTS).max(0.0);
+            let now = |[by_day, at_dusk, by_night]: [f32; 3]| by_day * day + at_dusk * dusk + by_night * night;
+            let shafts = SunShafts {
+                contrast: strong * tuned("shaft-contrast", now(SHAFT_CONTRAST)),
+                more: strong * tuned("shaft-air", now(SHAFT_AIR)),
+                near: tuned("shaft-near", SHAFT_NEAR),
+                far: if night > 0.0 { tuned("air-moon-halves", MOON_HALVES) / night } else { 0.0 },
+            };
+            let medium = Medium { end, rays, sun: tuned("air-sun", 1.0).max(1e-4), shafts, thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount * (1.0 + (tuned("dust-low-sun", 1.0) - 1.0) * low), dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.
@@ -409,7 +458,11 @@ impl Place<'_, '_> {
                 let Some(day) = emittance.daylight(sky, window.xemi).map(super::lights::window_white) else { continue };
                 let light = [day.red, day.green, day.blue].map(|v| v * gain);
                 if light.iter().any(|v| *v > 1e-3 * own) {
-                    shafts.extend(window.stand(at).map(|s| Shaft { light: std::array::from_fn(|i| light[i] * s.light[i]), falls, ..s }));
+                    // What falls on the floor stays as it is.
+                    shafts.extend(window.stand(at).map(|s| {
+                        let more = narrow(s.half_a);
+                        Shaft { light: std::array::from_fn(|i| light[i] * s.light[i] * more), falls: [falls[0] / more, falls[1]], ..s }
+                    }));
                 }
             }
             if shafts.len() > MOST_SHAFTS {
@@ -424,7 +477,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0 }, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 }, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], rays: 1.0, sun: 0.0, shafts: SunShafts { contrast: 0.0, more: 0.0, near: 1.0, far: 0.0 }, pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -504,6 +557,10 @@ fn record(
     mut ctx: RenderContext,
 ) {
     let (entity, buffer, prepass) = view.into_inner();
+    if frame.is_none() {
+        // Nothing is traced: the grid's memory is given back.
+        *air = AirWork::default();
+    }
     let Some(frame) = frame.filter(|f| f.view == entity && f.traced) else { return };
     let Some(medium) = seen.medium else {
         (air.fog, air.of) = (None, None);
@@ -520,7 +577,7 @@ fn record(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_path_fog");
-    fogger.record(device, ctx.command_encoder(), &frame.uniform, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], (surfaces.depth, windows.as_ref()), fog);
+    fogger.record(device, ctx.command_encoder(), &frame.uniform, [&bindings.scene, &bindings.arrays, &tracer.aim().group(device, &emitters.0)], (surfaces.depth, frame.size.to_array(), windows.as_ref()), fog);
     span.end(ctx.command_encoder());
     *of = Some((frame.number, seen.place));
 }
@@ -610,6 +667,16 @@ mod tests {
         assert_eq!(storm(0.0, 6000.0, 1.0), 1.0);
     }
 
+    /// A straight curve hides as an even fog does, by the way; a bent one is steep at hand and flat further off.
+    #[test]
+    fn a_fog_bank_goes_on_as_its_weather_s_curve_does() {
+        assert!((goes_on(0.0, 1.0e6, 1.0) - 1.0).abs() < 0.01);
+        assert!((goes_on(0.0, 1.0e6, 0.5) - 0.5).abs() < 0.05);
+        // Nothing hidden at its distance yet, or all of it: evenly, and never less than not at all.
+        assert_eq!(goes_on(10.0 * BANK.0, 20.0 * BANK.0, 1.0), 1.0);
+        assert_eq!(goes_on(0.0, 0.5 * BANK.0, 1.0), 0.0);
+    }
+
     #[test]
     fn a_fog_bank_is_dense_by_day_and_by_night() {
         // Day near and far, night near and far, their powers [observed].
@@ -671,6 +738,13 @@ mod tests {
         assert!(dust([0.0, 0.0, 1.0], usual, 1.0, 0.0) < 0.5 * day, "night");
         assert!((day - dust(noon, usual, 1.0, 0.4 * day) - 0.4 * day).abs() < 1e-9);
         assert_eq!(dust(noon, usual, 1.0, 2.0 * day), 0.0);
+    }
+
+    #[test]
+    fn a_narrow_beam_s_air_gets_more_light_and_a_wide_one_s_none() {
+        assert_eq!(narrow([160.0, 160.0]), 1.0);
+        assert!((narrow([30.0, 30.0]) - 4.0).abs() < 1e-3);
+        assert_eq!(narrow([5.0, 5.0]), BEAM_NARROW);
     }
 
     #[test]

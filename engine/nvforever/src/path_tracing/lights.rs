@@ -323,6 +323,11 @@ pub(super) const AMBIENT_SHARE: f32 = 0.4;
 /// own is a quarter of it; Doc Mitchell's house has just this]: a place without a lamp is dark, never black.
 pub(super) const AMBIENT_FLOOR: f32 = 0.003;
 
+/// The light that reaches a surface outdoors from where it sees no sky [design]: under a roof or a wreck the paths
+/// alone find next to nothing at night, and it is black. The same at every hour, so that it is lost in a day's
+/// shadows and the moon's light stays far above it; a grey just warmer than neutral.
+const SHELTER: [f32; 3] = [0.053, 0.05, 0.045];
+
 /// The most the eye opens in a dark room, in EV [design]; 2.6 without path tracing (eye_adapt.rs
 /// `PHYSICAL_MAX_LIFT`), whose fill is brighter.
 pub(super) const DARK_EYES: f32 = 4.0;
@@ -618,6 +623,7 @@ impl Lights<'_, '_> {
                 let grey = super::settings::tuned("night-grey", NIGHT_GREY);
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
+                info.shelter = SHELTER.map(|v| v * super::settings::tuned("shelter", 1.0));
                 let height = sky.sun_elevation();
                 let red = sunset();
                 let dusk = dusk_share(height) * (1.0 - deck);
@@ -735,22 +741,44 @@ pub(crate) fn evening_share(degrees: f32) -> f32 {
 /// The dome's colours round sunrise and sunset, by how far from the sun: about it, then on to opposite it,
 /// where the sky is dark [design, by eye, after The Witcher 3's]. Linear, times the clear sky's own luma.
 const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.62, 0.22, 0.36]];
+/// The last three once the red has come ([`evening_front`]): the lilac was most of the sky away from the sun, a
+/// mustard yellow most of it toward the sun.
+const EVENING_DEEP: [[f32; 3]; 3] = [[1.8, 0.22, 0.04], [1.6, 0.11, 0.03], [0.9, 0.13, 0.05]];
 /// The first goes to the second as the sun, at this height (the sine), sinks to the horizon: a dark yellow is olive.
 const EVENING_YELLOW_FROM: f32 = 0.08;
 /// Where each of them goes to the next, in half turns from the sun.
 const EVENING_TURNS: [(f32, f32); 3] = [(0.03, 0.12), (0.1, 0.3), (0.25, 0.55)];
+/// The first and the last of these then: the yellow only close about the sun.
+const EVENING_DEEP_TURNS: [(f32, f32); 2] = [(0.03, 0.07), (0.55, 0.95)];
+/// That red rises from the horizon as the sun sinks from the second of these heights (the sines, 13 and 9.5 degrees) to
+/// the first, and at the zenith with the sun so much lower: with the red of the light on the land, not before it.
+const EVENING_COMES: (f32, f32) = (0.165, 0.225);
+const EVENING_LATER: f32 = 0.04;
+
+/// How far that red has come toward `dir` (sky.wesl `evening_front`, number for number).
+pub(crate) fn evening_front(dir: bevy::math::Vec3, sun: bevy::math::Vec3) -> f32 {
+    let height = sun.normalize().y + EVENING_LATER * dir.normalize().y.max(0.0);
+    1.0 - fnv_world::sky::smoothstep(EVENING_COMES.0, EVENING_COMES.1, height)
+}
 
 /// The clear sky's light `own` toward `dir` with `share` of those colours (sky.wesl `evening_dome`, number
 /// for number).
 pub(crate) fn evening_dome(own: bevy::math::Vec3, dir: bevy::math::Vec3, sun: bevy::math::Vec3, share: f32) -> bevy::math::Vec3 {
+    use fnv_world::sky::smoothstep;
     if share <= 0.0 {
         return own;
     }
     let sun = sun.normalize();
     let away = dir.normalize().dot(sun).clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
-    let [first, rest @ ..] = EVENING_DOME.map(bevy::math::Vec3::from_array);
-    let first = rest[0].lerp(first, fnv_world::sky::smoothstep(0.0, EVENING_YELLOW_FROM, sun.y));
-    let colour = rest.into_iter().zip(EVENING_TURNS).fold(first, |c, (next, (from, to))| c.lerp(next, fnv_world::sky::smoothstep(from, to, away)));
+    let front = evening_front(dir, sun);
+    let [yellow, orange, red, far] = EVENING_DOME.map(bevy::math::Vec3::from_array);
+    let [deep_orange, deep_red, deep_far] = EVENING_DEEP.map(bevy::math::Vec3::from_array);
+    let (orange, red, far) = (orange.lerp(deep_orange, front), red.lerp(deep_red, front), far.lerp(deep_far, front));
+    let [first_turn, turn, last] = EVENING_TURNS.map(|(from, to)| smoothstep(from, to, away));
+    let [deep_first, deep_last] = EVENING_DEEP_TURNS.map(|(from, to)| smoothstep(from, to, away));
+    let (first_turn, last) = (first_turn + (deep_first - first_turn) * front, last + (deep_last - last) * front);
+    let first = orange.lerp(yellow, smoothstep(0.0, EVENING_YELLOW_FROM, sun.y));
+    let colour = first.lerp(orange, first_turn).lerp(red, turn).lerp(far, last);
     own.lerp(colour * luma(own.to_array()), share)
 }
 
@@ -841,7 +869,33 @@ struct Made {
     sky: Option<(TextureView, Sampler)>,
 }
 
+/// How much of a room's ambient light reaches a place in it, and outdoors of the light under cover, about: the light
+/// cache's cells are without both.
+const AMBIENT_TAKEN: f32 = 0.7;
+const SHELTER_TAKEN: f32 = 0.5;
+
+/// See [`LightTable::shade_of`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ShadeOf {
+    /// `fill`: the brightness of the light no cell of the light cache holds.
+    Room { fill: f32 },
+    /// `dusk`: how much it is sunrise or sunset, 0 to 1.
+    Land { dusk: f32, fill: f32 },
+}
+
 impl LightTable {
+    /// What shadow contrast goes by in this place.
+    pub(super) fn shade_of(&self) -> ShadeOf {
+        let word = |i: usize| self.info_words.get(i).copied();
+        let ambient = [12, 13, 14].map(|i| f32::from_bits(word(i).unwrap_or(0)));
+        match word(11) {
+            Some(flags) if flags & INFO_SKY == 0 => ShadeOf::Room { fill: AMBIENT_TAKEN * luma(ambient) },
+            // Outdoors the third word is the dusk's share, less than nothing after sunset (`Info::ambient`). Its first
+            // half is the late afternoon, whose sun still lights the land.
+            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(3), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
+        }
+    }
+
     pub(crate) fn info(&self) -> Option<&Buffer> {
         self.made.as_ref().map(|m| &m.info)
     }
@@ -1122,18 +1176,26 @@ mod tests {
     #[test]
     fn the_evening_dome_is_the_shader_s() {
         let shader: String = include_str!("../sky.wesl").split_whitespace().collect();
-        for (name, c) in ["YELLOW", "ORANGE", "RED", "VIOLET"].into_iter().zip(EVENING_DOME) {
+        for (name, c) in ["YELLOW", "ORANGE", "RED", "VIOLET", "DEEP_ORANGE", "DEEP_RED", "DEEP_FAR"].into_iter().zip(EVENING_DOME.into_iter().chain(EVENING_DEEP)) {
             let line = format!("constEVENING_{name}:vec3<f32>=vec3<f32>({},{},{});", c[0], c[1], c[2]);
             assert!(shader.contains(&line), "{line}");
         }
         let air: String = include_str!("../physical_aerial_lut.wesl").split_whitespace().collect();
-        let sinks = format!("smoothstep(0.0,{EVENING_YELLOW_FROM:?},");
-        assert!(shader.contains(&sinks) && air.contains(&sinks), "{sinks}");
+        let steps = [
+            format!("smoothstep(0.0,{EVENING_YELLOW_FROM:?},"),
+            format!("+{EVENING_LATER:?}*max("),
+            format!("smoothstep({:?},{:?},height)", EVENING_COMES.0, EVENING_COMES.1),
+            format!("smoothstep({:?},{:?},away),front)", EVENING_DEEP_TURNS[0].0, EVENING_DEEP_TURNS[0].1),
+            format!("smoothstep({:?},{:?},away),front)", EVENING_DEEP_TURNS[1].0, EVENING_DEEP_TURNS[1].1),
+        ];
+        for step in steps {
+            assert!(shader.contains(&step) && air.contains(&step), "{step}");
+        }
         for (from, to) in EVENING_TURNS {
             assert!(shader.contains(&format!("smoothstep({from:?},{to:?},away)")), "{from} {to}");
             assert!(air.contains(&format!("smoothstep({from:?},{to:?},away)")), "the air's: {from} {to}");
         }
-        for c in EVENING_DOME {
+        for c in EVENING_DOME.into_iter().chain(EVENING_DEEP) {
             assert!(air.contains(&format!("vec3<f32>({},{},{})", c[0], c[1], c[2])), "the air's: {c:?}");
         }
     }
@@ -1151,7 +1213,52 @@ mod tests {
             assert!(set.y < 0.3 * set.x, "red where it went down {set}");
             assert!(near.y > 0.4 * near.x && near.z < 0.1 * near.x, "yellow {near}");
             assert!(side.y < 0.3 * side.x && side.z < 0.3 * side.x, "red {side}");
-            assert!(far.z > far.y && far.x > far.z && luma(far.to_array()) < 0.4 * luma(near.to_array()), "dark violet {far}");
+            assert!(far.x > 5.0 * far.y.max(far.z) && luma(far.to_array()) < 0.4 * luma(near.to_array()), "dark red {far}");
+            // From 19:15 on no lilac and no pink: green is never clearly the least of the three. Before, the violet stays.
+            for dir in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::new(0.5, 0.2, 0.8)] {
+                for height in 0..8 {
+                    let (y, x) = (height as f32).to_radians().sin_cos();
+                    let sky = evening_dome(Vec3::new(0.24, 0.3, 0.42), dir, Vec3::new(x, y, 0.0), 1.0);
+                    assert!(sky.y > sky.z, "{height} {dir}: {sky}");
+                }
+                assert_eq!(evening_front(dir, Vec3::new(1.0, 0.24, 0.0)), 0.0);
+            }
+        });
+    }
+
+    #[test]
+    fn the_evening_sky_goes_from_blue_to_red_over_rose_not_over_green() {
+        use bevy::math::Vec3;
+        crate::path_tracing::test_as(false, || {
+            // Half a degree is two minutes: 18:30 to 20:15, and 5:45 to 7:30 the other way round.
+            for half in -10..=38 {
+                let degrees = half as f32 / 2.0;
+                let (y, x) = degrees.to_radians().sin_cos();
+                let sun = Vec3::new(x, y, 0.0);
+                for up in [0.05, 0.2, 0.5, 0.9_f32] {
+                    for turn in 0..9 {
+                        let (s, c) = (turn as f32 * std::f32::consts::PI / 8.0).sin_cos();
+                        let flat = (1.0 - up * up).sqrt();
+                        let dir = Vec3::new(c * flat, up, s * flat);
+                        let clear = crate::sky::eval_physical_sky(dir, sun, 1.0);
+                        // The clear sky, and a weather's lilac one.
+                        for own in [clear, Vec3::new(0.3, 0.24, 0.33) * luma(clear.to_array())] {
+                            let sky = evening_dome(own, dir, sun, evening_share(degrees));
+                            // But for what is nearly white, as the day's haze right below the sun.
+                            assert!(sky.y < sky.x.max(sky.z) || sky.y < 1.1 * sky.min_element(), "{degrees} {dir}: {sky} green the strongest");
+                            // Nor olive: with little blue, red is far above green but about the sun.
+                            if dir.angle_between(sun) > 0.35 * std::f32::consts::PI && sky.z < 0.5 * sky.x {
+                                assert!(sky.y < 0.5 * sky.x, "{degrees} {dir}: {sky} olive");
+                            }
+                            // Toward the sun too once the red has come, but for the yellow close about it, no mustard: a hue
+                            // of 12 degrees at most, a fifth of the way from red to yellow (linear).
+                            if evening_front(dir, sun) >= 1.0 && dir.angle_between(sun) > 0.07 * std::f32::consts::PI {
+                                assert!(sky.y - sky.z < 0.2 * (sky.x - sky.min_element()), "{degrees} {dir}: {sky} mustard");
+                            }
+                        }
+                    }
+                }
+            }
         });
     }
 

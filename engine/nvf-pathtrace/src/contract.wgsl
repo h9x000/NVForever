@@ -37,6 +37,11 @@ const PT_MASK_ARMS: u32 = 0x80u;     // the first person's own arms and weapon: 
 const PT_MASK_ALL: u32 = 0x3fu;      // everything that stops a ray, and water; not the arms
 const PT_MASK_LAMP: u32 = 0x37u;     // the same but fixtures
 
+// Whether the path set out from a plant (trace.wgsl). A thin one lets its own light in more freely than it
+// lets light past to the ground round it, where it needs a shadow to stand in [design].
+var<private> pt_from_plant: bool = false;
+const PT_THIN_SHADOW: f32 = 0.5;     // the share of its chance to pass that a ray from elsewhere has
+
 struct PtInfo {
     origin: vec3<f32>,
     lamp_count: u32,
@@ -48,6 +53,8 @@ struct PtInfo {
                                      // far the sky's colour goes to grey, y: a cloud deck's light overhead,
                                      // z: how red that grey is round sunset, below 0 with the sun down
     sky_scale: f32,                  // on the sky cube's texels
+    shelter: vec3<f32>,              // outdoors: radiance a path takes from what stands before the sky
+    spare: f32,
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
 const PT_LAMP_QUICK: u32 = 2u;       // it flickers, moves or has just been lit: what is averaged over frames hurries
@@ -94,6 +101,7 @@ const PT_FLAG_HAS_LAMP: u32 = 128u;       // a placed lamp stands for its emissi
 const PT_FLAG_GLASS: u32 = 1024u;         // light goes through it (`pt_glass`)
 const PT_FLAG_PANE: u32 = 2048u;          // of an instance: glass standing in a window
 const PT_FLAG_SKIN: u32 = 131072u;        // a person's skin: light scatters in it (scatter.wgsl)
+const PT_FLAG_THIN: u32 = 262144u;        // a small dry plant: a ray passes a card of it by the chance spare_0
 
 struct PtLamp {
     position: vec3<f32>, range: f32,
@@ -121,7 +129,16 @@ struct PtFrame {
     skin: f32,                            // units a millimetre of skin is to light in it; 0: no scattering
     shadow_leak: f32,                     // the share of a source's light a shadow lets through; 0: none
     contact: f32, contact_reach: f32,     // how much more a near surface darkens the seen one, and to how
-    spare_0: f32, spare_1: f32,           // far (units); 0: as light is, -1: twice the light close by
+                                          // far (units); 0: as light is, -1: twice the light close by
+    shade: f32, shade_rate: f32,          // how much contrast the light in shadow loses (shade.wgsl), 0: none; a frame's
+                                          // weight in its mean
+    shade_fill: f32, shade_foot: f32,     // light no cell holds (a room's ambient); below this share of the mean
+    shade_sun: f32, shade_most: f32,      // nothing rises. No light in shadow passes this share of the sun's, or so
+                                          // many times the mean where that is more
+    shade_lift: f32,                      // stops the darkest rises besides: in rooms, and under a low sun
+    shade_dark: f32,                      // light of this brightness takes half of them, light far above it none
+    shade_day: f32, shade_by_day: f32,    // the share of the stops left to a room full of daylight; half way there
+                                          // where this much falls into it, 0: they stay
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut
@@ -155,6 +172,7 @@ struct PtWords { words: array<u32> }
 //     fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit
 //     fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool
 //     fn pt_light_through(the same) -> vec3<f32>          // pt_visible, times what glass lets through
+//     fn pt_first(the same) -> f32                        // how far off what stops pt_visible stands; < 0: nothing
 //     (alpha-tested candidates are held against their cutoff in both)
 //   material.wgsl
 //     struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>,

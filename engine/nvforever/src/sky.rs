@@ -2816,9 +2816,11 @@ impl SkyState {
         let day_vis = smoothstep(-0.04, 0.25, sun_dir.y);
         let scale = self.sky_scale().max(1e-6);
         let level = 0.45 + (1.35 - 0.45) * day_vis;
-        let weather = Vec3::from_array(weather) * level;
+        let evening = crate::path_tracing::lights::evening_share(self.sun_elevation());
+        let reddened = evening * crate::path_tracing::lights::evening_front(dir, sun_dir) * smoothstep(0.1, 0.5, clearness);
+        let weather = crate::path_tracing::lights::evening_dome(Vec3::from_array(weather) * level, dir, sun_dir, reddened);
         let phys = eval_physical_sky(dir, sun_dir, clearness) + twilight_glow(dir, sun_dir, clearness, self.twilight_colours());
-        let phys = crate::path_tracing::lights::evening_dome(phys, dir, sun_dir, crate::path_tracing::lights::evening_share(self.sun_elevation()));
+        let phys = crate::path_tracing::lights::evening_dome(phys, dir, sun_dir, evening);
         weather.lerp(phys / scale, phys_weight).to_array()
     }
 
@@ -2925,11 +2927,14 @@ impl SkyState {
         let sun_dir = self.sun_dir().normalize_or(Vec3::Y);
         let clearness = self.physical_sky_clearness();
         let phys_weight = smoothstep(0.10, 0.85, clearness);
+        let evening = crate::path_tracing::lights::evening_share(self.sun_elevation());
         let perp = Vec3::new(-sun_dir.z, 0.0, sun_dir.x).normalize_or(Vec3::X);
         let horizon_ray = (perp * 0.9975 + Vec3::Y * 0.07).normalize();
         let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness) + twilight_glow(horizon_ray, sun_dir, clearness, self.twilight_colours());
-        let phys_horizon = crate::path_tracing::lights::evening_dome(phys_horizon, horizon_ray, sun_dir, crate::path_tracing::lights::evening_share(self.sun_elevation()));
+        let phys_horizon = crate::path_tracing::lights::evening_dome(phys_horizon, horizon_ray, sun_dir, evening);
         let weather_fog = Vec3::from_array(self.color(ColorType::Fog));
+        let reddened = evening * crate::path_tracing::lights::evening_front(horizon_ray, sun_dir) * smoothstep(0.1, 0.5, clearness);
+        let weather_fog = crate::path_tracing::lights::evening_dome(weather_fog, horizon_ray, sun_dir, reddened);
         let mut col = weather_fog.lerp(phys_horizon, phys_weight);
         match SkySteps::get() {
             // Before #8403: the night's floor switched on at once at a sun height of -0.05.

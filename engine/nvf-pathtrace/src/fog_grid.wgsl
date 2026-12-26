@@ -9,7 +9,8 @@ struct PtFog {
     rates: vec4<f32>,    // the new frame's share, and near a changing light; lamps tried; shafts
     dust: vec4<f32>,     // the dust's extinction a unit; how fast it thins with height; how patchy, 0 to 1;
                          // w (mirror.wgsl): how bright smoke drawn in the air is
-    dust_albedo: vec4<f32>,   // rgb: the share of light met that dust scatters on
+    dust_albedo: vec4<f32>,   // rgb: the share of light met that dust scatters on; w: how many times brighter air and
+                         // dust are for it than they hide, near the eye, and by as much less as they thin (bank_light.w)
     flags: u32, wisps: f32, even: f32, room: f32,
     panes: vec4<f32>,    // how far a window's light spreads a unit of its way; how far off the air begins;
                          // z: the share of `room` that the sky's own light has;
@@ -18,6 +19,12 @@ struct PtFog {
                          // how fast it thins with height; how much of the lamps' light it scatters on
     bank_light: vec4<f32>,    // rgb: the light it shines with by itself; w: over how far the air (not the bank) thins to
                          // a half, 0: nowhere
+    bank_far: vec4<f32>, // over how far from the eye the bank becomes itself; from where on it goes on by another power of
+                         // the way, and that power; how near a lamp in it is no brighter the nearer
+    sun: vec4<f32>,      // x: how bright its light in the air is, 0: no sun or moon (`pt_sun_map`, fog.wgsl);
+                         // y: how much its shafts stand out from the air about them (a power, 0: by the shadows alone);
+                         // z: how many times more air they are seen by; w: how far from the eye (`pt_sun_shows`)
+    sun_far: vec4<f32>,  // x: over how far from the eye that light goes to a half, 0: nowhere
     // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
     // light of sky, room and glowing surfaces it takes
 }

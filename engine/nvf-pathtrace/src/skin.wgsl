@@ -20,10 +20,13 @@ struct Job {
     out_at: u32,             // words into `deformed`
     uv_at: u32,              // cards: NONE: 0
     color_at: u32,           // cards: NONE: white
-    upright: u32,            // cards: 1: they do not lean
+    stands: u32,             // cards: bit 0: they do not lean; bit 1: most are left out
 }
 
 const NONE: u32 = 0xffffffffu;
+// The share of a shrub's cards that rays meet [design]: its crown has two thousand of them, nearly all air, and
+// each a ray tries costs it. These few stop more of the light instead (materials/translate.rs `TWIGS_PASS`).
+const TWIGS_KEPT: f32 = 0.125;
 
 @group(0) @binding(0) var<uniform> job: Job;
 @group(0) @binding(1) var<storage, read> vertices: array<u32>;
@@ -91,11 +94,15 @@ fn cards(@builtin(global_invocation_id) id: vec3<u32>) {
     // Every corner of a card stands at the same point, so all of them take the same plane.
     let p = words3_of(vertex, 0u);
     let turn = fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547) * 6.2831853;
-    let lean = select(1.0, 0.0, job.upright == 1u) * (fract(sin(dot(p, vec3<f32>(39.346, 11.135, 83.155))) * 24634.635) - 0.5) * 1.2;
+    let lean = select(1.0, 0.0, (job.stands & 1u) != 0u) * (fract(sin(dot(p, vec3<f32>(39.346, 11.135, 83.155))) * 24634.635) - 0.5) * 1.2;
     let right = vec3<f32>(cos(turn), sin(turn), 0.0);
     // The game's z is up.
     let up = vec3<f32>(-sin(turn) * sin(lean), cos(turn) * sin(lean), cos(lean));
-    let corner = vec2<f32>(word_of(vertex, job.corner_at), word_of(vertex, job.corner_at + 1u));
+    var corner = vec2<f32>(word_of(vertex, job.corner_at), word_of(vertex, job.corner_at + 1u));
+    if (job.stands & 2u) != 0u && fract(sin(dot(p, vec3<f32>(63.726, 10.873, 45.164))) * 31415.927) >= TWIGS_KEPT {
+        // All its corners in one point, which no ray meets.
+        corner = vec2<f32>(0.0);
+    }
     let n = normal_of(vertex);
     let at = p + right * corner.x + up * corner.y;
     var uv = vec2<f32>(0.0);

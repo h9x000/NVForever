@@ -604,6 +604,10 @@ fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
     if (m.flags & PT_FLAG_ALPHA_TEST) == 0u {
         return true;
     }
+    // First, as it spares most of what a ray tries the rest.
+    if (m.flags & PT_FLAG_THIN) != 0u && !pt_thin_stops(m.spare_0 * select(PT_THIN_SHADOW, 1.0, pt_from_plant), primitive, bary) {
+        return false;
+    }
     let v = pt_m_vertices(instance, primitive, bary);
     let at = v.geometry.uv0_at;
     let uv0 = pt_m_uv(v, at, 0u) * v.weight.x + pt_m_uv(v, at, 1u) * v.weight.y + pt_m_uv(v, at, 2u) * v.weight.z;
@@ -615,6 +619,17 @@ fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
         alpha *= textureSampleLevel(pt_textures[m.base_tex], pt_samplers[m.sampler_at], pt_m_uv_of(m, uv0), 0.0).a;
     }
     return alpha >= m.cutoff;
+}
+
+// A shrub's card is a flat picture of a tangle of twigs with air between them, and stands for all of it: as a
+// solid sheet a few of them leave no light in the middle [design]. By chance, not by a share, so that no ray
+// carries more; the number is of the place met, so a candidate offered twice gets one answer, and rays that
+// are spread, as all but a mirror's are, get many.
+fn pt_thin_stops(passes: f32, primitive: u32, bary: vec2<f32>) -> bool {
+    var h = (bitcast<u32>(bary.x) * 747796405u) ^ (bitcast<u32>(bary.y) * 2891336453u) ^ (primitive * 277803737u);
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return f32((h ^ (h >> 16u)) >> 8u) * (1.0 / 16777216.0) >= passes;
 }
 
 // What one glass surface does to the light that passes it [design]: it keeps its alpha's share, at least

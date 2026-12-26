@@ -1,6 +1,8 @@
 //! What a frame of the tracer is: the view in scene space, its history's validity, and the textures
 //! the passes hand to one another.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::{core_3d::NvfSurfaceBuffer, prepass::ViewPrepassTextures};
 use bevy::diagnostic::FrameCount;
@@ -17,6 +19,7 @@ use nvf_pathtrace::denoise::History;
 use nvf_pathtrace::layout::{bytes, FRAME_REFERENCE, FRAME_RESET, FRAME_WORDS};
 use nvf_pathtrace::trace::{self, Raw, Sums, Surfaces, FRAME_CACHE, FRAME_FRESH, FRAME_HURRY, FRAME_NO_MOTION, FRAME_UNTRACED, FRAME_WARY, FRAME_WHITE_NOISE, VIEWS, WARY_FRAMES};
 
+use super::lights::ShadeOf;
 use super::scene::{SceneBindings, SceneOrigin};
 use super::settings::{tuned, version};
 use super::trace::Kernels;
@@ -40,6 +43,29 @@ pub(super) const BOUNCE_GAIN: f32 = 2.0;
 /// rays find by themselves, 0 twice the light close by. `ao-reach`: to how far, in units, about a metre [design].
 pub(super) const CONTACT: f32 = 1.0;
 pub(super) const CONTACT_REACH: f32 = 70.0;
+/// The tune `shadow-contrast` (nvf-pathtrace shade.wgsl) [design]: the exponent the light keeps where neither sun nor
+/// moon shine; 1 is as light is. Its mean follows in about [`SHADE_SECONDS`]. Below [`SHADE_FOOT`] of the mean
+/// nothing rises further, and no light there passes [`SHADE_SUN`] of the sun's or moon's, or [`SHADE_MOST`] times
+/// the mean where that is more.
+pub(super) const SHADOW_CONTRAST: f32 = 0.6;
+/// The tunes `room-shadows` and `dusk-shadows` [design]: stops the darkest places rise besides, in a room, and outdoors
+/// while the sun is low and all the land lies in shade under a bright sky. Light as bright as
+/// [`SHADE_DARK`] rises half as much; the light under cover outdoors is 0.05.
+pub(super) const ROOM_SHADOWS: f32 = 4.0;
+pub(super) const DUSK_SHADOWS: f32 = 3.0;
+/// At 4 stops, light twice as strong is still at least 1.23 times as bright: a lamp's falloff stays.
+const SHADE_DARK: f32 = 0.03;
+/// The share of a room's stops left where daylight falls in, whose contrast with the dark is the room's look, and the
+/// light of it a cell of the light cache, on the mean, at which half of the rest is taken.
+const ROOM_SHADOWS_DAY: f32 = 0.33;
+const ROOM_DAYLIGHT: f32 = 0.002;
+/// EV sooner the eye opens for each stop of that ([`eyes_sooner`]).
+const ROOM_EYES: f32 = 0.12;
+const DUSK_EYES: f32 = 0.3;
+const SHADE_SECONDS: f32 = 3.0;
+const SHADE_FOOT: f32 = 0.03;
+const SHADE_SUN: f32 = 0.7;
+const SHADE_MOST: f32 = 6.0;
 /// Game units a millimetre of skin is to the light in it (scatter.wgsl); the tune `skin`, a strength from 0 to 2, is times this.
 const SKIN: f32 = 1.0 / nvf_assets::skin_curvature::MM_PER_UNIT;
 /// The reference's: every lamp of any cell.
@@ -270,6 +296,21 @@ fn cut(past: Option<&Past>, view: Entity, camera: &UpscaleCamera, size: UVec2) -
     past.is_none_or(|past| past.view != view || past.size != size || camera.cut_from(&past.camera))
 }
 
+/// [`eyes_sooner`] as last drawn, its bits.
+static EYES_SOONER: AtomicU32 = AtomicU32::new(0);
+
+/// How many EV sooner the eye opens (eye_adapt.rs) while the shade is raised here [design]: it opens less for the brighter
+/// shade, and what lamps, windows and the low sun light would sink with that. A picture bright enough for the eye
+/// to rest takes nothing from it.
+pub(crate) fn eyes_sooner() -> f32 {
+    if super::on() { f32::from_bits(EYES_SOONER.load(Ordering::Relaxed)) } else { 0.0 }
+}
+
+/// The weight of a frame of so many milliseconds in the mean the shade's light is drawn to.
+fn shade_rate(ms: f32) -> f32 {
+    1.0 - (-ms / (1000.0 * SHADE_SECONDS)).exp()
+}
+
 /// The `PtFrame` of a shot. `past`: the shot its history is of, the same one where it has none.
 fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -> trace::Frame {
     let (world_from_clip, clip_from_world) = now.matrices(origin);
@@ -296,6 +337,16 @@ fn uniform(now: &Shot, past: &Shot, origin: Vec3, size: UVec2, glow_gain: f32) -
         shadow_leak: 1.0 - tuned("shadow", 1.0).min(1.0),
         contact: tuned("ao", CONTACT) - 1.0,
         contact_reach: tuned("ao-reach", CONTACT_REACH).max(1.0),
+        shade: 1.0 - tuned("shadow-contrast", SHADOW_CONTRAST).clamp(0.2, 1.0),
+        shade_rate: 0.0,
+        shade_fill: 0.0,
+        shade_foot: tuned("shadow-foot", SHADE_FOOT).max(1e-4),
+        shade_sun: tuned("shadow-sun", SHADE_SUN).max(0.0),
+        shade_most: tuned("shadow-most", SHADE_MOST).max(1.0),
+        shade_lift: 0.0,
+        shade_dark: tuned("shadow-dark", SHADE_DARK).max(1e-4),
+        shade_day: 0.0,
+        shade_by_day: tuned("room-shadows-day", ROOM_SHADOWS_DAY).clamp(0.0, 1.0),
     }
 }
 
@@ -346,7 +397,22 @@ fn prepare(
     work.accumulated = if goes_on { work.accumulated + 1 } else { 0 };
 
     let mut frame = uniform(&shot, past.as_ref().map_or(&shot, |p| &p.shot), origin, size, lights.glow_gain());
-    frame.bounce_gain *= lights.bounce();
+    // The shaders read 0 as not given, and a row at 0 asks for none.
+    frame.bounce_gain = (frame.bounce_gain * lights.bounce()).max(1e-3);
+    frame.shade_rate = shade_rate(camera.delta_ms);
+    let eyes;
+    (frame.shade_fill, frame.shade_lift, eyes) = match lights.shade_of() {
+        ShadeOf::Room { fill } => {
+            // A room's lamps are its sun: nothing of theirs is lowered, the dark is raised alone.
+            frame.shade = 1.0 - tuned("room-contrast", 1.0).clamp(0.2, 1.0);
+            frame.shade_day = tuned("room-daylight", ROOM_DAYLIGHT).max(0.0);
+            (fill, tuned("room-shadows", ROOM_SHADOWS).clamp(0.0, 5.0), tuned("room-eyes", ROOM_EYES))
+        }
+        ShadeOf::Land { dusk, fill } => (fill, dusk * tuned("dusk-shadows", DUSK_SHADOWS).clamp(0.0, 5.0), tuned("dusk-eyes", DUSK_EYES)),
+    };
+    // In steps: each is a new curve.
+    let sooner = (20.0 * frame.shade_lift * eyes.clamp(0.0, 1.0)).round() / 20.0;
+    EYES_SOONER.store(sooner.to_bits(), Ordering::Relaxed);
     // The denoiser's own history is its last frame's, or none.
     let forgets = reset || work.denoised_of != Some(before);
     frame.frame = camera.frame;
@@ -503,6 +569,18 @@ mod tests {
         let (at, size) = (shot(Vec3::ZERO, Vec2::ZERO), UVec2::new(1280, 720));
         let f = uniform(&at, &at, Vec3::ZERO, size, 1.0);
         assert_eq!((f.contact, f.contact_reach), (0.0, CONTACT_REACH));
+    }
+
+    /// The row at 1 is 0 to shade.wgsl, which then reads nothing and changes nothing; a frame's weight in the mean is of
+    /// its time, not of their number.
+    #[test]
+    fn shadow_contrast_at_one_is_none() {
+        let taken = |contrast: f32| 1.0 - contrast.clamp(0.2, 1.0);
+        assert_eq!((taken(1.0), taken(0.0)), (0.0, 0.8));
+        let (at, size) = (shot(Vec3::ZERO, Vec2::ZERO), UVec2::new(1280, 720));
+        assert_eq!(uniform(&at, &at, Vec3::ZERO, size, 1.0).shade, taken(SHADOW_CONTRAST));
+        let left = |ms: f32, frames: i32| (1.0 - shade_rate(ms)).powi(frames);
+        assert!((left(8.0, 100) - left(32.0, 25)).abs() < 1e-3);
     }
 
     #[test]

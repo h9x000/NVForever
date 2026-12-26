@@ -76,13 +76,32 @@ const MAX_PAIRS: i32 = 48;
 // The blurred picture of the depth of field has this blur radius [hypothesis, §8.5].
 const DOF_BLUR_RADIUS: f32 = 3.0;
 
-// How much of the picture at `uv` goes into the blur of a point whose own ramp is `own`: none of
-// what is sharp itself, or a lit head would glow into the wall behind it. `own` 0: all of it.
-fn dof_takes(uv: vec2<f32>, own: f32) -> f32 {
+// The ramp at `uv` for a point whose own is `own`; 1, unread, for one that asks for none (`own` 0).
+fn dof_there(uv: vec2<f32>, own: f32) -> f32 {
     if own <= 0.0 {
         return 1.0;
     }
-    return min(dof_ramp(view_distance(uv)) / own, 1.0);
+    return dof_ramp(view_distance(uv));
+}
+
+// How much of two pixels in a row goes into the blur of a point whose own ramp is `own`, by their
+// ramps and those of the pixels before and after them: none of what is sharp itself, or a lit head
+// would glow into the wall behind it, nor of the pixel beside it, which has some of its colour.
+// `own` 0: all of it.
+fn dof_takes(ramps: vec4<f32>, own: f32) -> f32 {
+    if own <= 0.0 {
+        return 1.0;
+    }
+    return min(min(min(ramps.x, ramps.y), min(ramps.z, ramps.w)) / own, 1.0);
+}
+
+// How much a point is blurred itself, by the sharpest pixel beside it: an outline's last pixel is
+// part head, part wall, and keeps its colour, or the outline would be a stair.
+fn dof_outline(uv: vec2<f32>, own: f32) -> f32 {
+    let texel = 1.0 / vec2<f32>(textureDimensions(screen));
+    let x = vec2(texel.x, 0.0);
+    let y = vec2(0.0, texel.y);
+    return dof_takes(vec4(dof_there(uv - x, own), dof_there(uv + x, own), dof_there(uv - y, own), dof_there(uv + y, own)), own);
 }
 
 // A Gaussian blur of `radius` (blur radius units) along `dir`; `centre` is the point's
@@ -98,6 +117,10 @@ fn gauss(uv: vec2<f32>, dir: vec2<f32>, radius: f32, centre: vec4<f32>, own: f32
     let pairs = min(i32(ceil(1.25 * sigma)), MAX_PAIRS);
     var acc = centre.rgb;
     var total = 1.0;
+    // The ramps of the pixels before and at the next pair, to each side.
+    let texel = dir / dims;
+    var ahead = vec2(own, dof_there(uv + texel, own));
+    var behind = vec2(own, dof_there(uv - texel, own));
     // Pixels 1 and 2, 3 and 4, ... to each side, each pair read as one filtered sample
     // between them.
     for (var p = 0; p < pairs; p++) {
@@ -106,12 +129,13 @@ fn gauss(uv: vec2<f32>, dir: vec2<f32>, radius: f32, centre: vec4<f32>, own: f32
         let wb = exp(k * (a + 1.0) * (a + 1.0));
         let w = wa + wb;
         let off = dir * ((a * wa + (a + 1.0) * wb) / w) / dims;
-        // A sample lies between two pixels: it counts as the sharper of them does.
-        let one = dir * a / dims;
-        let two = dir * (a + 1.0) / dims;
+        let next = vec2(dof_there(uv + texel * (a + 1.0), own), dof_there(uv + texel * (a + 2.0), own));
+        let last = vec2(dof_there(uv - texel * (a + 1.0), own), dof_there(uv - texel * (a + 2.0), own));
         // What is near is left out of the blur behind it.
-        let wp = select(w, 0.0, near(uv + off)) * min(dof_takes(uv + one, own), dof_takes(uv + two, own));
-        let wm = select(w, 0.0, near(uv - off)) * min(dof_takes(uv - one, own), dof_takes(uv - two, own));
+        let wp = select(w, 0.0, near(uv + off)) * dof_takes(vec4(ahead, next), own);
+        let wm = select(w, 0.0, near(uv - off)) * dof_takes(vec4(behind, last), own);
+        ahead = next;
+        behind = last;
         acc += wp * textureSampleLevel(screen, screen_sampler, uv + off, 0.0).rgb + wm * textureSampleLevel(screen, screen_sampler, uv - off, 0.0).rgb;
         total += wp + wm;
     }
@@ -171,12 +195,13 @@ fn blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
         return base;
     }
     let ramp = dof_ramp(view_distance(uv));
-    let w = grade.dof.x * ramp;
+    let own = select(0.0, ramp, grade.dof_mode.w > 0.5);
+    let w = grade.dof.x * ramp * dof_outline(uv, own);
     if w == 0.0 {
         return base;
     }
     // Not clamped: past 1 the mix goes beyond the blur (§8.5).
-    let blurred = gauss(uv, dir, max(DOF_BLUR_RADIUS, grade.blur), centre, select(0.0, ramp, grade.dof_mode.w > 0.5));
+    let blurred = gauss(uv, dir, max(DOF_BLUR_RADIUS, grade.blur), centre, own);
     return vec4(max(mix(base.rgb, blurred.rgb, w), vec3(0.0)), centre.a);
 }
 

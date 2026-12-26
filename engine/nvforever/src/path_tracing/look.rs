@@ -49,6 +49,10 @@ pub(super) const KEYS: [&str; 9] = ["exposure", "contrast", "grade.shadows.gamma
 /// pales a bright red, and more colour in the picture [design, by eye].
 const EVENING_DARKER: f32 = 1.0;
 const EVENING_COLOUR: f32 = 0.12;
+/// And so much more of it once all of the sky is red, below these heights of the sun in degrees: without it the red is
+/// a salmon pink. Not before, or the blue that is left of the sky and the land are too much.
+const EVENING_DEEP: f32 = 0.23;
+const EVENING_DEEPENS: (f32, f32) = (9.0, 13.0);
 
 /// How the evening changes the picture's exposure, in stops, and its colour: not at all by day or night, in a
 /// room, or unless path tracing acts.
@@ -57,7 +61,8 @@ pub(crate) fn evening(interior: bool, degrees: f32) -> (f32, f32) {
         return (0.0, 0.0);
     }
     let share = super::lights::dusk_share(degrees);
-    (-EVENING_DARKER * share, EVENING_COLOUR * share)
+    let deep = 1.0 - fnv_world::sky::smoothstep(EVENING_DEEPENS.0, EVENING_DEEPENS.1, degrees);
+    (-EVENING_DARKER * share, (EVENING_COLOUR + EVENING_DEEP * deep) * share)
 }
 
 /// The sky the eye sees with the sun at `degrees`, for a look's by day and dusk and by night: evenly in stops, so
