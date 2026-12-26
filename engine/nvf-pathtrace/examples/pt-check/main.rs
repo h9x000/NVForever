@@ -12,7 +12,7 @@ mod rig;
 mod scene;
 
 use nvf_pathtrace::fog::{Bank, Medium, Shaft, Shafts};
-use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_FIXTURE, Material};
+use nvf_pathtrace::layout::{FLAG_CULL_BACK, FLAG_HAS_LAMP, FLAG_SKIN, FLAG_UNLIT, INFO_SKY, Info, MASK_ACTOR, MASK_FIXTURE, MASK_WORLD, Material};
 use nvf_pathtrace::trace::{FRAME_HURRY, FRAME_WARY, WARY_FRAMES};
 use rig::{CACHED, Camera, GAME, Light, Picture, Rig, Run, TRUTH, Way, along, halton};
 use scene::{Object, Plan, Scene, Shape, V3, lamp, metal, object, paint};
@@ -862,15 +862,15 @@ fn scattering(rig: &Rig, checks: &mut Checks) {
     checks.say(ear[0] > 0.05 && ear[0] < 0.5 && ear[0] > ear[1] && ear[1] > ear[2] && thicker[0] < ear[0] && block == [0.0; 3], format!("skin, the sun behind 3 mm, 6 mm and 200 mm (the lit side has 1): {ear:.3?}, {thicker:.3?}, {block:.3?}"));
     // A coarse ball in a low sun against a fine one: no triangle dark that should be lit. With a bar
     // before it, whose shadow stays. Without the skin's mark the fault is there to be seen.
-    let ball = |rings, material: Material, bar: bool| Plan {
-        objects: std::iter::once(object(Shape::default().ball([0.0; 3], 7.0, rings), material)).chain(bar.then(|| object(Shape::default().cuboid([1.5, -9.0, 7.3], [2.3, 9.0, 7.5]), paint([0.0; 3], 1.0)))).collect(),
+    let ball = |rings, material: Material, mask: u8, bar: bool| Plan {
+        objects: std::iter::once(Object { mask, ..object(Shape::default().ball([0.0; 3], 7.0, rings), material) }).chain(bar.then(|| object(Shape::default().cuboid([1.5, -9.0, 7.3], [2.3, 9.0, 7.5]), paint([0.0; 3], 1.0)))).collect(),
         lamps: vec![],
         info: sun([1.0, 0.15, 0.35]),
         sky: [[0.0; 3]; 6],
     };
     let camera = Camera { eye: [0.0, 0.0, 42.0], to: [0.0; 3], fov: 0.4 };
-    let mut look = |rings, material, bar, name: &str| {
-        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &ball(rings, material, bar));
+    let mut look = |rings, material, mask, bar, name: &str| {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &ball(rings, material, mask, bar));
         mean_of(&mut run, &mut scene, camera, plain(direct), 256);
         let p = run.mean_diffuse();
         p.write(name);
@@ -882,12 +882,15 @@ fn scattering(rig: &Rig, checks: &mut Checks) {
         let all: Vec<(f32, f32)> = fine.texels.iter().zip(&p.texels).enumerate().filter(|(i, (f, _))| ((i % 256) as f32 - 127.5).hypot((i / 256) as f32 - 127.5) < 95.0 && here(f[0])).map(|(_, (f, t))| (f[0], t[0])).collect();
         all.iter().filter(|(f, t)| bad(*f, *t)).count() as f64 / all.len().max(1) as f64
     };
-    let fine = look(192, skin([1.0; 3]), false, "ball-fine.ppm");
-    let [dark, dark_plain] = [(skin([1.0; 3]), "ball-skin.ppm"), (unmarked, "ball-plain.ppm")].map(|(m, name)| share(&fine, &look(14, m, false, name), &|f| f > 0.1, &|f, t| t < 0.75 * f));
+    let fine = look(192, skin([1.0; 3]), MASK_WORLD, false, "ball-fine.ppm");
+    let [dark, worn, dark_plain] = [(skin([1.0; 3]), MASK_WORLD, "ball-skin.ppm"), (unmarked, MASK_ACTOR, "ball-worn.ppm"), (unmarked, MASK_WORLD, "ball-plain.ppm")].map(|(m, mask, name)| share(&fine, &look(14, m, mask, false, name), &|f| f > 0.1, &|f, t| t < 0.75 * f));
     checks.say(dark < 0.01 && dark_plain > 2.0 * dark && dark_plain > 0.01, format!("skin, a coarse ball in a low sun: {:.2} % of it a quarter too dark or more ({:.2} % without the mark)", dark * 100.0, dark_plain * 100.0));
-    let fine = look(192, skin([1.0; 3]), true, "ball-bar-fine.ppm");
-    let leaks = share(&fine, &look(14, skin([1.0; 3]), true, "ball-bar-skin.ppm"), &|f| f < 1e-4, &|_, t| t > 0.1);
-    checks.say(leaks < 0.03, format!("skin, a bar before it: {:.2} % of the shade wrongly lit", leaks * 100.0));
+    checks.say(worn < 0.01, format!("cloth, the same ball: {:.2} %", worn * 100.0));
+    let fine = look(192, skin([1.0; 3]), MASK_WORLD, true, "ball-bar-fine.ppm");
+    for (name, m, mask) in [("skin", skin([1.0; 3]), MASK_WORLD), ("cloth", unmarked, MASK_ACTOR)] {
+        let leaks = share(&fine, &look(14, m, mask, true, &format!("ball-bar-{name}.ppm")), &|f| f < 1e-4, &|_, t| t > 0.1);
+        checks.say(leaks < 0.03, format!("{name}, a bar before it: {:.2} % of the shade wrongly lit", leaks * 100.0));
+    }
     // Nothing else changes: to the last bit.
     let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &cornell([0.0; 3]));
     let [with, without] = [GAME, plain(GAME)].map(|way| {

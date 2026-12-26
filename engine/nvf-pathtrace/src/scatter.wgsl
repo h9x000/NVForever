@@ -130,9 +130,9 @@ fn pt_skin_raise(hit: PtHit, at: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
 // differ by, short of an ear's other side.
 const PT_SKIN_NEAR: f32 = 0.1;
 
-// The same for a pixel's own surface where nothing scatters: a short ray finds its triangle. None
-// there: as it is.
-fn pt_skin_rounded(v: PtVertex) -> PtVertex {
+// The same for a pixel's own surface where nothing scatters, skin far away and what a body wears: a short
+// ray finds its triangle, the nearest. None there: as it is.
+fn pt_rounded(v: PtVertex) -> PtVertex {
     let high = PT_SKIN_NEAR + v.lift;
     let from_p = v.position + v.bsdf.ng * high;
     var hit: PtHit;
@@ -142,7 +142,7 @@ fn pt_skin_rounded(v: PtVertex) -> PtVertex {
     rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, pt_rays(PT_MASK_ALL, v.skip), 0.0, 2.0 * high, from_p, -v.bsdf.ng));
     while rayQueryProceed(&query) {
         let seen = rayQueryGetCandidateIntersection(&query);
-        if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (pt_instances[seen.instance_custom_data].flags & PT_FLAG_SKIN) != 0u && abs(seen.t - high) < nearest {
+        if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && abs(seen.t - high) < nearest {
             nearest = abs(seen.t - high);
             hit = PtHit(seen.t, seen.instance_custom_data, seen.primitive_index, seen.barycentrics, true, seen.object_to_world, seen.world_to_object, vec3(1.0));
         }
