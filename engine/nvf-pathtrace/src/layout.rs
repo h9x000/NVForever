@@ -47,7 +47,7 @@ pub const INSTANCE_WORDS: usize = 4;
 pub const GEOMETRY_WORDS: usize = 12;
 pub const MATERIAL_WORDS: usize = 40;
 pub const LAMP_WORDS: usize = 16;
-pub const FRAME_WORDS: usize = 88;
+pub const FRAME_WORDS: usize = 96;
 pub const CLOUD_WORDS: usize = 8;
 
 /// `PtInfo`.

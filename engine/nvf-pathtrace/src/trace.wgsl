@@ -14,6 +14,7 @@
 @group(0) @binding(8) var<storage, read> pt_shafts: array<PtShaft>;
 @group(0) @binding(9) var pt_light_panes: texture_3d<f32>;
 @group(0) @binding(10) var pt_light_sampler: sampler;
+@group(0) @binding(11) var<storage, read> pt_shade_of: PtShade;
 
 @compute @workgroup_size(8, 8)
 fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -24,7 +25,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = vec2<i32>(pixel);
     let depth = textureLoad(pt_depth, at, 0);
     let p = pt_primary(pixel, depth, textureLoad(pt_surface_0, at, 0), textureLoad(pt_surface_1, at, 0), textureLoad(pt_surface_2, at, 0), textureLoad(pt_surface_3, at, 0));
-    if pt_frame.view >= PT_VIEW_TRACED_NORMAL {
+    if pt_frame.view >= PT_VIEW_TRACED_NORMAL && pt_frame.view != PT_VIEW_SHADE {
         textureStore(pt_out_diffuse, at, vec4(pt_traced_view(pixel), 0.0));
         textureStore(pt_out_specular, at, vec4(0.0));
         return;
@@ -70,10 +71,12 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         shine.diffuse_color = vec3(0.0);
         shine.bsdf.diffuse = 0.0;
         let here = pt_direct(shine, chance, pt_frame.bounces > 0u, pt_frame.candidates, points, 1u);
-        direct = PtDirect(direct.diffuse * under.weight, here.specular, here.reach);
+        direct = PtDirect(direct.diffuse * under.weight, here.specular, here.reach, direct.day * under.weight, here.day_shine);
     }
     var diffuse = direct.diffuse;
     var specular = direct.specular / v.bsdf.weight;
+    let first_weight = v.bsdf.weight;
+    let first_diffuse = v.bsdf.diffuse;
 
     // The path. `carried`: what light found now becomes in the first lobe's signal.
     var carried = vec3(1.0);
@@ -210,8 +213,39 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         diffuse += seen + bounced;
     }
+    let times = pt_shade_here(p, direct.day, first_diffuse);
+    diffuse = direct.day + (diffuse - direct.day) * times;
+    // A mirror shows other places, whose light is not this one's.
+    let shine = direct.day_shine / first_weight;
+    specular = shine + (specular - shine) * mix(1.0, times, smoothstep(0.15, 0.4, p.roughness));
+    if pt_frame.view == PT_VIEW_SHADE {
+        diffuse = vec3(0.25 * times);
+        specular = vec3(0.0);
+    }
     textureStore(pt_out_diffuse, at, vec4(pt_scrub(diffuse), select(first_distance, 0.0, first_specular)));
     textureStore(pt_out_specular, at, vec4(pt_scrub(specular), reach));
+}
+
+// Shadow contrast (shade.wgsl): how many times as bright the seen surface's light is made, but for the straight
+// daylight `day` on it. By this frame's rays, sunlit or not: their mean goes evenly over a shadow's soft edge.
+fn pt_shade_here(p: PtPrimary, day: vec3<f32>, diffuse: f32) -> f32 {
+    if !pt_shade_on() || pt_shade_of.frames == 0u {
+        return 1.0;
+    }
+    pt_cache_arms = p.kind == PT_KIND_FIRST_PERSON;
+    let rest = pt_cache_rest(p.position, p.ng, pt_random2(), pt_random2().x);
+    pt_cache_arms = false;
+    if rest < 0.0 {
+        return 1.0;
+    }
+    let level = rest + pt_frame.shade_fill;
+    var times = pt_shade_times(level, pt_shade_of);
+    // The sun or the moon stays the brightest: light in its shadow bends toward a share of its own.
+    let most = max(pt_frame.shade_sun * pt_luminance(pt_sun_light(p.position)) / PT_PI, pt_frame.shade_most * pt_shade_of.mean);
+    let over = level * times / max(most, 1e-6);
+    times *= pow(1.0 + over * over, -0.5 * min(2.5 * pt_frame.shade, 1.0));
+    let straight = pt_luminance(day) / max(diffuse, 1e-3);
+    return mix(times, 1.0, straight / max(straight + level * times, 1e-6));
 }
 
 // ---- the developer's views of the traced scene ----

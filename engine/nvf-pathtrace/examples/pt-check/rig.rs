@@ -59,12 +59,13 @@ pub struct Way {
     pub flags: u32,
     /// Units a millimetre is to light in skin.
     pub skin: f32,
+    pub shade: f32,
 }
 
-pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0, skin: 1.0 / 14.3 };
+pub const GAME: Way = Way { bounces: 3, candidates: 16, reference: false, clamp: 8.0, flags: 0, skin: 1.0 / 14.3, shade: 0.0 };
 /// With the light cache, and no clamp, whose loss is not its own.
 pub const CACHED: Way = Way { flags: FRAME_CACHE, clamp: 1e9, ..GAME };
-pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0, skin: 1.0 / 14.3 };
+pub const TRUTH: Way = Way { bounces: 3, candidates: 4096, reference: true, clamp: 0.0, flags: 0, skin: 1.0 / 14.3, shade: 0.0 };
 
 pub struct Rig {
     pub gpu: Gpu,
@@ -281,6 +282,16 @@ impl Run<'_> {
             shadow_leak: 0.0,
             contact: 0.0,
             contact_reach: 0.0,
+            shade: way.shade,
+            shade_rate: 0.02,
+            shade_fill: 0.0,
+            shade_foot: 0.03,
+            shade_sun: 0.8,
+            shade_most: 6.0,
+            shade_lift: 0.0,
+            shade_dark: 0.03,
+            shade_day: 0.0,
+            shade_by_day: 1.0,
         }
         .words();
         self.last = Some((camera, jitter));

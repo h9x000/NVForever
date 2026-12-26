@@ -123,7 +123,16 @@ struct PtFrame {
     skin: f32,                            // units a millimetre of skin is to light in it; 0: no scattering
     shadow_leak: f32,                     // the share of a source's light a shadow lets through; 0: none
     contact: f32, contact_reach: f32,     // how much more a near surface darkens the seen one, and to how
-    spare_0: f32, spare_1: f32,           // far (units); 0: as light is, -1: twice the light close by
+                                          // far (units); 0: as light is, -1: twice the light close by
+    shade: f32, shade_rate: f32,          // how much contrast the light in shadow loses (shade.wgsl), 0: none; a frame's
+                                          // weight in its mean
+    shade_fill: f32, shade_foot: f32,     // light no cell holds (a room's ambient); below this share of the mean
+    shade_sun: f32, shade_most: f32,      // nothing rises. No light in shadow passes this share of the sun's, or so
+                                          // many times the mean where that is more
+    shade_lift: f32,                      // stops the darkest rises besides: in rooms, and under a low sun
+    shade_dark: f32,                      // light of this brightness takes half of them, light far above it none
+    shade_day: f32, shade_by_day: f32,    // the share of the stops left to a room full of daylight; half way there
+                                          // where this much falls into it, 0: they stay
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut

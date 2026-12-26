@@ -54,8 +54,9 @@ fn pt_start(v: PtVertex, dir: vec3<f32>) -> vec3<f32> {
 }
 
 // Light arriving straight from lamps and the sun: `diffuse` before the surface's colour, `specular`
-// with its weight, and how far the brightest of the specular light came.
-struct PtDirect { diffuse: vec3<f32>, specular: vec3<f32>, reach: f32 }
+// with its weight, and how far the brightest of the specular light came. `day`, `day_shine`: what of the two is the
+// sun's, the moon's or the windows' daylight.
+struct PtDirect { diffuse: vec3<f32>, specular: vec3<f32>, reach: f32, day: vec3<f32>, day_shine: vec3<f32> }
 
 // Whether specular rays share a light with the direct ones, and the direct one's part of it.
 fn pt_shares(alpha: f32) -> bool {
@@ -140,7 +141,7 @@ fn pt_window_kept(v: PtVertex) -> PtKept {
 // `traced`: the path goes on from here, so its rays find a part of the light. `points`: how many of the
 // prepared points of the glowing surfaces are tried; `rays`, 1 or 2: how many sources are kept.
 fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u32, rays: u32) -> PtDirect {
-    var out = PtDirect(vec3(0.0), vec3(0.0), 0.0);
+    var out = PtDirect(vec3(0.0), vec3(0.0), 0.0, vec3(0.0), vec3(0.0));
     let specular_chance = select(0.0, chance, traced);
     let shares = pt_shares(v.bsdf.alpha) && specular_chance > 0.0;
 
@@ -241,10 +242,12 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
             if to > 0.5 * v.lift {
                 through *= pt_light_through(pt_start(v, window.dir), window.dir, 0.5 * v.lift, to, pt_rays(PT_MASK_ALL, v.skip));
             }
-            out.diffuse += window.diffuse * through;
+            out.day = window.diffuse * through;
+            out.diffuse += out.day;
             let shine = window.specular * through;
             out.reach = select(out.reach, window.reach, pt_luminance(shine) > pt_luminance(out.specular));
             out.specular += shine;
+            out.day_shine = shine;
         }
     }
 
@@ -260,6 +263,8 @@ fn pt_direct(v: PtVertex, chance: f32, traced: bool, candidates: u32, points: u3
             if any(through > vec3(0.0)) {
                 let light = pt_sun_light(v.position) * (through * 2.0 / (1.0 + pt_info.sun_cos));
                 out.diffuse += light * diffuse;
+                out.day += light * diffuse;
+                out.day_shine += light * specular;
                 out.reach = select(out.reach, PT_FAR_HIT, pt_luminance(light * specular) > pt_luminance(out.specular));
                 out.specular += light * specular;
             }

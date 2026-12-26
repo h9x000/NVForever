@@ -722,6 +722,75 @@ fn sunlit(rig: &Rig, checks: &mut Checks) {
     }
 }
 
+/// Shadow contrast: a yard in a low sun, half of it behind a wall, there a lamp and a dark shed.
+fn shade(rig: &Rig, checks: &mut Checks) {
+    const DRAWN: f32 = 0.4;
+    let grey = |c: f32| Material { reflectance: 0.0, ..paint([c; 3], 1.0) };
+    let mut objects = vec![object(Shape::default().quad([-3000.0, 0.0, 3000.0], [6000.0, 0.0, 0.0], [0.0, 0.0, -6000.0]), grey(0.5))];
+    objects.push(object(Shape::default().cuboid([-20.0, 0.0, -600.0], [0.0, 400.0, 600.0]), grey(0.5)));
+    // Open toward the yard.
+    for (least, most) in [([-300.0, 150.0, -400.0], [-100.0, 160.0, -200.0]), ([-300.0, 0.0, -400.0], [-290.0, 150.0, -200.0]), ([-300.0, 0.0, -400.0], [-100.0, 150.0, -390.0]), ([-110.0, 0.0, -400.0], [-100.0, 150.0, -200.0])] {
+        objects.push(object(Shape::default().cuboid(least, most), grey(0.5)));
+    }
+    let info = Info { flags: INFO_SKY, sky_scale: 1.0, sun_to: scene::normalize([1.0, 0.8, 0.0]), sun_cos: 0.0047f32.cos(), sun_light: [8.0; 3], ..Info::default() };
+    let plan = Plan { objects, lamps: vec![lamp([-150.0, 60.0, 0.0], [2.5; 3], 600.0, 4.0)], info, sky: [[0.05; 3]; 6] };
+    let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &plan);
+    let camera = Camera { eye: [-500.0, 520.0, 700.0], to: [-120.0, 40.0, -120.0], fov: 1.1 };
+    let mut run = Run::new(rig, [480, 270]);
+    let dark = Plan { lamps: vec![], info: Info { flags: 0, ..plan.info }, ..plan };
+    let mut only_sun = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &dark);
+    let sun = mean_of(&mut run, &mut only_sun, camera, Way { bounces: 0, ..TRUTH }, 64).coarse();
+    let way = |shade| Way { shade, ..CACHED };
+    let mut settled = |camera, shade| {
+        run.restart();
+        for _ in 0..200 {
+            run.frame(&mut scene, camera, [0.0; 2], way(shade), Light::Raw);
+        }
+        // A mean of frames whose cells and whose mean are settled.
+        let mut sum: Option<Picture> = None;
+        for _ in 0..400 {
+            run.frame(&mut scene, camera, [0.0; 2], way(shade), Light::Raw);
+            let p = run.picture(&run.main);
+            match &mut sum {
+                None => sum = Some(p),
+                Some(s) => s.texels.iter_mut().zip(&p.texels).for_each(|(s, p)| (0..4).for_each(|k| s[k] += p[k])),
+            }
+        }
+        let mut sum = sum.expect("frames");
+        sum.texels.iter_mut().for_each(|t| t.iter_mut().for_each(|c| *c /= 400.0));
+        sum
+    };
+    let (was, now) = (settled(camera, 0.0), settled(camera, DRAWN));
+    was.write("shade-was.ppm");
+    now.write("shade-now.ppm");
+    let (was, now) = (was.coarse(), now.coarse());
+    let most_sun = sun.texels.iter().map(rig::luminance).fold(0.0, f64::max);
+    let of = |lit: bool| -> Vec<(f64, f64)> {
+        let here = |s: f64| if lit { s > 0.6 * most_sun } else { s == 0.0 };
+        // Not the sky, which nothing lights.
+        was.texels.iter().zip(&now.texels).zip(&sun.texels).filter(|((a, _), s)| rig::luminance(a) > 0.0 && here(rig::luminance(s))).map(|((a, b), _)| (rig::luminance(a), rig::luminance(b))).collect()
+    };
+    let (lit, mut shaded) = (of(true), of(false));
+    let mean = |v: &[(f64, f64)], f: &dyn Fn(&(f64, f64)) -> f64| v.iter().map(f).sum::<f64>() / v.len().max(1) as f64;
+    checks.near("shadow contrast, what the sun shines on", mean(&lit, &|v| v.1), mean(&lit, &|v| v.0), 0.02);
+    shaded.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let tenth = shaded.len() / 10;
+    let (low, high) = (&shaded[..tenth], &shaded[shaded.len() - tenth..]);
+    let [low_was, low_now, high_was, high_now] = [mean(low, &|v| v.0), mean(low, &|v| v.1), mean(high, &|v| v.0), mean(high, &|v| v.1)];
+    checks.say(low_now > 1.1 * low_was && high_now < 0.9 * high_was, format!("shadow contrast, in the shade: the darkest tenth {low_was:.4} to {low_now:.4}, the brightest {high_was:.4} to {high_now:.4}"));
+    checks.near("shadow contrast, in the shade: the mean to the eye", mean(&shaded, &|v| v.1.max(0.0).sqrt()), mean(&shaded, &|v| v.0.max(0.0).sqrt()), 0.25);
+    let brightest = shaded.iter().map(|v| v.1).fold(0.0, f64::max);
+    checks.say(brightest < mean(&lit, &|v| v.0), format!("shadow contrast, the brightest in the shade {brightest:.4}, in the sun {:.4}", mean(&lit, &|v| v.0)));
+    // Seen from elsewhere, the same place is as bright: looking down at the ground by the shed, near and with all of the yard.
+    let spot = |p: &Picture| p.mean(|u, v| (u - 0.5).abs() < 0.03 && (v - 0.5).abs() < 0.03);
+    let views = [[-250.0, 300.0, 120.0], [-700.0, 600.0, 500.0], [-900.0, 200.0, 0.0]].map(|eye| {
+        let camera = Camera { eye, to: [-250.0, 0.0, 100.0], fov: if eye[1] == 300.0 { 0.5 } else { 1.1 } };
+        spot(&settled(camera, DRAWN)) / spot(&settled(camera, 0.0))
+    });
+    let (least, most) = (views.iter().copied().fold(f64::MAX, f64::min), views.iter().copied().fold(0.0, f64::max));
+    checks.say(most < 1.2 * least, format!("shadow contrast, one place from three sides becomes {views:.3?} times as bright"));
+}
+
 const SKIN: V3 = [0.75, 0.55, 0.45];
 
 fn skin(base: V3) -> Material {
@@ -970,8 +1039,8 @@ fn young(rig: &Rig, checks: &mut Checks) {
 }
 
 fn times(rig: &Rig) {
-    for way in [GAME, CACHED] {
-        println!("pt-check: {} the light cache", if way.flags == 0 { "without" } else { "with" });
+    for way in [GAME, CACHED, Way { shade: 0.4, ..CACHED }] {
+        println!("pt-check: {} the light cache{}", if way.flags == 0 { "without" } else { "with" }, if way.shade > 0.0 { " and shadow contrast" } else { "" });
         times_of(rig, way);
     }
 }
@@ -1051,6 +1120,9 @@ fn main() {
     if wants("shafts") {
         shafts(&rig, &mut checks);
         sunlit(&rig, &mut checks);
+    }
+    if wants("shade") {
+        shade(&rig, &mut checks);
     }
     if wants("skin") {
         scattering(&rig, &mut checks);
