@@ -7,7 +7,7 @@
 
 // The air's row (the first of fog_grid.wgsl `PtFog`, read for its curve and `dust.w`), its sum and the mean
 // light in its cells (fog.wgsl); the frame's traced light on the opaque surfaces.
-struct PtMirrorFog { curve: vec4<f32>, air: vec4<f32>, drift: vec4<f32>, rates: vec4<f32>, dust: vec4<f32> }
+struct PtMirrorFog { curve: vec4<f32>, air: vec4<f32>, drift: vec4<f32>, rates: vec4<f32>, dust: vec4<f32>, rest: array<vec4<f32>, 8> }
 @group(0) @binding(1) var<uniform> pt_mirror_fog: PtMirrorFog;
 @group(0) @binding(2) var pt_mirror_air_sum: texture_3d<f32>;
 @group(0) @binding(3) var pt_mirror_air_sampler: sampler;
@@ -287,12 +287,21 @@ const PT_MIRROR_PUFF_GREY: f32 = 0.6;
 // Smoke, dust, mist and spray, drawn unlit: the colour in the light there and behind the air before it.
 // The texture is painted as the smoke was to look on the screen, so what it sends back of the light is
 // taken as that shade, not as the light the shade stands for: a middle grey is half, soot stays dark.
+// In a room it is a faint thing beside the room's fog [design]: no brighter than the game paints it, or wisps by a
+// lamp are white, and thin smoke is thinner still; a fire's or a chimney's thick one is not.
 // `adds`: the colour is added to the picture, which has that air already.
+const PT_MIRROR_THIN: vec2<f32> = vec2(0.4, 0.8);
 fn pt_mirror_smoke(world: vec3<f32>, eye: vec3<f32>, color: vec4<f32>, adds: bool) -> vec4<f32> {
     let air = pt_mirror_air(world, -1.0);
     let light = pt_mirror_puff(world, eye);
-    let lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY) * air.a;
-    return vec4(lit + select(air.rgb, vec3(0.0), adds), color.a);
+    var lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY);
+    var thick = color.a;
+    if (pt_info.flags & PT_INFO_SKY) == 0u && pt_mirror_fog.curve.z > 0.0 {
+        let room = pt_mirror_fog.rest[7];
+        lit *= min(room.z * pt_luminance(color.rgb) / max(pt_luminance(lit), 1e-6), 1.0);
+        thick *= mix(room.w, 1.0, smoothstep(PT_MIRROR_THIN.x, PT_MIRROR_THIN.y, color.a));
+    }
+    return vec4(lit * air.a + select(air.rgb, vec3(0.0), adds), thick);
 }
 
 // What is drawn over the picture and takes no light from here, for it shines or is a black card: its colour

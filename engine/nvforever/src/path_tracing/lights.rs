@@ -214,19 +214,29 @@ const CLOUD_LOW_BRIGHT: f32 = 0.6;
 const CLOUD_DARK: f32 = -8.0;
 const LOW_SUN_HEIGHTS: (f32, f32) = (10.0, 30.0);
 
-/// How far a room's own light goes to grey: its ambient, its directional light and its fog [design].
+/// How far a room's own light goes to grey, its ambient and its directional light, and its fog if that is violet [design].
 /// They are painted blue or violet to set off the lamps, which a photograph of the room would not show.
 const INDOOR_GREY: f32 = 0.9;
 
-/// How much of its colour a room's fog keeps all the same, if it is no blue or violet one [design] (tune `air-hue`): a brown,
-/// green or teal fog is the place's own. At 2 a brown one is olive green.
-const AIR_HUE: f32 = 1.0;
-/// How far blue stands over green in a fog, of its brightest part, where it begins to count as blue, and where it does wholly.
-const BLUE_FOG: (f32, f32) = (0.1, 0.3);
+/// How much of its colour a room's fog has all the same, if it is no violet one [design; the owner: heavily coloured, as in the
+/// original] (tune `air-hue`): a brown, green, teal or blue fog is the place's own. Over 1, since the lamps' light and the
+/// walls behind it are less coloured here than there [chosen by the owner in eight rooms].
+const AIR_HUE: f32 = 1.25;
+/// And the room's own light, if it is neither blue nor violet (tune `room-hue`): Vault 22's walls are green by it.
+const ROOM_HUE: f32 = 0.6;
+/// How far blue stands over green in a light, of its brightest part, where it begins to count as blue, and where it does wholly.
+const BLUE: (f32, f32) = (0.1, 0.3);
+/// Where green stands between red and blue in a blue fog that is violet, and in one that is not [observed: 0 in the saloon and
+/// the Gala's cellar, 0.2 in the Divide's office, 0.8 in the Remnants bunker].
+const VIOLET: (f32, f32) = (0.05, 0.35);
 
-/// The part of a room fog's brightness that is kept [design, by eye in four rooms]: it shines by itself, whatever the lamps
-/// do. At 1 a dark shack is grey all over; at 0.35 its fog swallowed the far wall and gave nothing back.
-pub(super) const INDOOR_AIR: f32 = 0.7;
+/// How bright a room's fog is, times its colour: it shines by itself, whatever the lamps do. The first for a fog of this luma,
+/// a darker one more and a brighter one less, by this power of how much and in these bounds: the film curve takes from the
+/// dark what it leaves the bright [measured at the far walls of eight rooms against the original's: 0.7 in the Remnants
+/// bunker, 1.4 in a shack, 2 in the Lonesome Road's cave].
+pub(super) const INDOOR_AIR: f32 = 1.4;
+const DIM_FOG: (f32, f32) = (0.06, 0.27);
+const INDOOR_AIR_BOUNDS: (f32, f32) = (0.5, 1.6);
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
@@ -283,10 +293,10 @@ pub(crate) fn window_white(day: LinearRgba) -> LinearRgba {
 /// The luma of the daylight from which on a room has all of its day.
 const FULL_DAY: f32 = 0.4;
 
-/// How strong bounced light is in a room by day, a share of `BOUNCE_GAIN` (frame.rs) [design]: a clear step from
-/// what a window or a lamp reaches to what it does not. At night and without a window all of it stays, or dark
-/// corners sink to black [measured: of the store at 23:00, 14 % below 8 of 255 with it, 11 % without].
-pub(super) const ROOM_BOUNCE: f32 = 0.85;
+/// How strong bounced light is in a room by day, times `BOUNCE_GAIN` (frame.rs) [design]: what a window throws on the
+/// floor lights the rest of the room, so that its things stand in one light. At 0.85 each stood alone in the dark
+/// [measured: of the general store at noon 6.1 % below 8 of 255, and 4.0 % with 1.3]. At night and without a window: 1.
+pub(super) const ROOM_BOUNCE: f32 = 1.3;
 
 /// How much day a room has, 0 to 1, by the luma of its windows' daylight and how much night it is outside.
 fn day_of(daylight: f32, night: f32) -> f32 {
@@ -633,8 +643,10 @@ impl Lights<'_, '_> {
                 let daylight = self.emittance.as_ref().map_or(0.0, |e| e.weather_daylight_luma);
                 if let IblParams::Indoors { ambient, .. } = IblParams::from_sky_with_daylight(sky, daylight) {
                     let grey = super::settings::tuned("indoor-grey", INDOOR_GREY);
-                    info.sun_light = greyed(info.sun_light, grey);
-                    let ambient = Vec3::from(greyed(ambient.to_array(), grey));
+                    let hue = super::settings::tuned("room-hue", ROOM_HUE);
+                    let own = |light: [f32; 3]| greyed(light, grey.min(1.0 - hue * (1.0 - blue(light))));
+                    info.sun_light = own(info.sun_light);
+                    let ambient = Vec3::from(own(ambient.to_array()));
                     let ambient = ambient * (INDOOR_IBL_SCALE * AMBIENT_MEAN * preset * super::settings::tuned("ambient", AMBIENT_SHARE));
                     info.ambient = floored(ambient, AMBIENT_FLOOR * super::settings::tuned("room-floor", 1.0)).to_array();
                 }
@@ -867,19 +879,54 @@ pub(crate) fn unset_noon(weather: &fnv_world::sky::Weather, layer: usize, given:
     })
 }
 
-/// The linear colour of a room's fog: `fog` itself unless path tracing acts.
-pub(crate) fn indoor_air(fog: [f32; 3]) -> [f32; 3] {
+/// The linear colour of a room's fog, the cell's colour grade `grade`: `fog` itself unless path tracing acts. The grade rests
+/// then, but its tint is a part of what the room's air looks like, so the fog has it.
+pub(crate) fn indoor_air(fog: [f32; 3], grade: Option<&fnv_world::imagespace::Cinematic>) -> [f32; 3] {
     if !super::on() {
         return fog;
     }
-    let share = super::settings::tuned("indoor-air", INDOOR_AIR);
-    let keeps = super::settings::tuned("air-hue", AIR_HUE) * (1.0 - blue_fog(fog));
-    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v * share)
+    let share = super::settings::tuned("indoor-air", INDOOR_AIR) * dim_gain(fog);
+    let tint = if super::settings::game_grade() { 0.0 } else { super::settings::tuned("air-tint", 1.0) };
+    let fog = grade.map_or(fog, |g| in_grade(fog, g, tint));
+    let keeps = super::settings::tuned("air-hue", AIR_HUE) * (1.0 - violet(fog));
+    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share)
 }
 
-/// How far a fog of this linear colour is a blue or a violet one, 0 to 1 ([`BLUE_FOG`]).
-fn blue_fog([r, g, b]: [f32; 3]) -> f32 {
-    fnv_world::sky::smoothstep(BLUE_FOG.0, BLUE_FOG.1, (b - g) / r.max(g).max(b).max(1e-6))
+/// How many times [`INDOOR_AIR`] a room's fog of this linear colour shines ([`DIM_FOG`]).
+fn dim_gain(fog: [f32; 3]) -> f32 {
+    (DIM_FOG.0 / luma(fog).max(1e-6)).powf(DIM_FOG.1).clamp(INDOOR_AIR_BOUNDS.0, INDOOR_AIR_BOUNDS.1)
+}
+
+/// A linear colour in the hue a colour grade gives it (imagespace.wesl: saturation and tint, on display values), as bright as
+/// before; `share` of it.
+fn in_grade(color: [f32; 3], grade: &fnv_world::imagespace::Cinematic, share: f32) -> [f32; 3] {
+    let shown = Srgba::from(LinearRgba::rgb(color[0], color[1], color[2]));
+    let shown = [shown.red, shown.green, shown.blue];
+    let l = luma(shown);
+    let [r, g, b]: [f32; 3] = std::array::from_fn(|i| {
+        let v = (l + (shown[i] - l) * grade.saturation).max(0.0);
+        v + (l * grade.tint[i] - v) * grade.tint_amount.clamp(0.0, 1.0)
+    });
+    let graded = LinearRgba::from(Srgba::rgb(r, g, b));
+    let graded = [graded.red, graded.green, graded.blue];
+    let bright = luma(graded);
+    if bright <= 1e-7 {
+        return color;
+    }
+    let gain = luma(color) / bright;
+    std::array::from_fn(|i| color[i] + (graded[i] * gain - color[i]) * share)
+}
+
+/// How far a light of this linear colour is a blue or a violet one, 0 to 1 ([`BLUE`]).
+fn blue([r, g, b]: [f32; 3]) -> f32 {
+    fnv_world::sky::smoothstep(BLUE.0, BLUE.1, (b - g) / r.max(g).max(b).max(1e-6))
+}
+
+/// How far it is a violet one, 0 to 1 ([`VIOLET`]).
+pub(super) fn violet(light: [f32; 3]) -> f32 {
+    let [r, g, b] = light;
+    let between = if b > r { (g - r) / (b - r) } else { 0.0 };
+    blue(light) * (1.0 - fnv_world::sky::smoothstep(VIOLET.0, VIOLET.1, between))
 }
 
 /// Render world: `pt_info`, `pt_lamps` and `pt_sky` (contract.wgsl group 1), written in
@@ -1162,29 +1209,51 @@ mod tests {
     #[test]
     fn a_rooms_air_is_nearly_grey_and_thin_only_with_path_tracing() {
         let violet = [0.02, 0.015, 0.06];
-        assert_eq!(indoor_air(violet), violet, "off: the cell's own");
+        assert_eq!(indoor_air(violet, None), violet, "off: the cell's own");
         crate::path_tracing::test_as(false, || {
-            let air = indoor_air(violet);
-            assert!((luma(air) - INDOOR_AIR * luma(violet)).abs() < 1e-6);
+            let air = indoor_air(violet, None);
+            assert!((luma(air) - INDOOR_AIR * dim_gain(violet) * luma(violet)).abs() < 1e-6);
             assert!(air[2] / air[1] < 1.35 && violet[2] / violet[1] > 3.9);
         });
         assert_eq!(greyed(violet, 0.0), violet);
     }
 
     #[test]
-    fn a_rooms_fog_keeps_its_colour_unless_it_is_blue() {
-        // The fogs of the Remnants bunker, an abandoned shack and Vault 22; then of the saloon and the Sierra Madre's clinic.
-        let own = [[214, 234, 237], [72, 70, 55], [63, 70, 40]];
-        let blue = [[55, 55, 94], [15, 33, 47]];
+    fn a_rooms_fog_keeps_its_colour_unless_it_is_violet() {
+        // The fogs of the Remnants bunker, an abandoned shack, Vault 22 and the Sierra Madre's clinic; then of the saloon and
+        // the Gala's cellar.
+        let own = [[214, 234, 237], [72, 70, 55], [63, 70, 40], [15, 33, 47]];
+        let violet = [[55, 55, 94], [40, 40, 53]];
         crate::path_tracing::test_as(false, || {
             for fog in own.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
-                let air = indoor_air(fog);
-                assert!((0..3).all(|i| (air[i] - INDOOR_AIR * fog[i]).abs() < 1e-6), "{fog:?}: {air:?}");
+                let (air, own) = (indoor_air(fog, None), greyed(fog, 1.0 - AIR_HUE).map(|v| v.max(0.0) * INDOOR_AIR * dim_gain(fog)));
+                assert!((0..3).all(|i| (air[i] - own[i]).abs() < 1e-6), "{fog:?}: {air:?}");
+                assert!(air[2].max(air[1]).max(air[0]) / luma(air) >= fog[2].max(fog[1]).max(fog[0]) / luma(fog), "{fog:?}: {air:?}");
             }
-            for fog in blue.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
-                let (air, grey) = (indoor_air(fog), greyed(fog, INDOOR_GREY).map(|v| v * INDOOR_AIR));
+            for fog in violet.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
+                let (air, grey) = (indoor_air(fog, None), greyed(fog, INDOOR_GREY).map(|v| v * INDOOR_AIR * dim_gain(fog)));
                 assert!((0..3).all(|i| (air[i] - grey[i]).abs() < 1e-6), "{fog:?}: {air:?}");
             }
+        });
+    }
+
+    #[test]
+    fn a_dark_fog_shines_more_of_itself_than_a_bright_one() {
+        // The Lonesome Road's cave, a shack and the Remnants bunker.
+        let [cave, shack, bunker] = [[32, 36, 28], [72, 70, 55], [214, 234, 237]].map(|c| INDOOR_AIR * dim_gain(c.map(fnv_world::sky::srgb_to_linear)));
+        assert!(cave > 1.8 && (shack - 1.4).abs() < 0.05 && (bunker - 0.7).abs() < 0.05, "{cave} {shack} {bunker}");
+        assert!(dim_gain([0.0; 3]).is_finite());
+    }
+
+    #[test]
+    fn a_rooms_fog_has_the_tint_of_its_grade_and_is_as_bright() {
+        let fog = [54, 73, 73].map(fnv_world::sky::srgb_to_linear);
+        let grade = fnv_world::imagespace::Cinematic { saturation: 1.45, tint: [0.35, 0.46, 0.49], tint_amount: 0.6, ..Default::default() };
+        assert_eq!(indoor_air(fog, Some(&grade)), fog, "off: the cell's own");
+        crate::path_tracing::test_as(false, || {
+            let (air, plain) = (indoor_air(fog, Some(&grade)), indoor_air(fog, None));
+            assert!((luma(air) / luma(plain) - 1.0).abs() < 1e-3 && air[2] / air[0] > 1.1 * plain[2] / plain[0], "{air:?} {plain:?}");
+            assert_eq!(indoor_air(fog, Some(&Default::default())).map(|v| (v * 1e5).round()), plain.map(|v| (v * 1e5).round()), "a grade that changes nothing");
         });
     }
 

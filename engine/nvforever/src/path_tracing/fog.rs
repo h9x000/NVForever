@@ -45,14 +45,16 @@ use super::PtPass;
 /// The share of their brightness the painted beams, glows and halos keep.
 pub(super) const PAINTED: f32 = 0.0;
 
-/// How much of the game's own fog a room has, 1: as thick as there [design, by eye in the general store, the Remnants
-/// bunker, an abandoned shack and Vault 22]: near the eye it is clear, unlike there, so it makes up for that further off.
-pub(super) const FOG: f32 = 1.5;
+/// How much of the game's own fog a room has, 1: as thick as there [design, against the original in eight rooms; the owner:
+/// heavy and in its own colour]: near the eye it is clear, unlike there, so it makes up for that further off.
+pub(super) const FOG: f32 = 1.8;
 /// The optical depth of a room's fog from its near to its far: the game's hides half of what stands midway between
 /// them, and so does this much (ln 4), which has no wall of fog at the end.
 const ROOM_DEPTH: f32 = 1.386_294_4;
-/// How much of the lamps' and the windows' light it scatters on.
-const ROOM_SCATTERS: f32 = 0.95;
+/// How much of the lamps' and the windows' light it scatters on: at 0.95 a lamp's glow hid the fog's own colour.
+const ROOM_SCATTERS: f32 = 0.5;
+/// How much of the fog's hue the dust in it takes, or the lamps' light on it is white in a green fog.
+const ROOM_DUST_TINT: f32 = 0.7;
 /// How far a room's fog is followed at least, and at most.
 const ROOM_END: (f32, f32) = (4000.0, 10_000.0);
 /// Ten metres, for the log.
@@ -87,6 +89,10 @@ pub(super) const EVEN: f32 = 0.15;
 /// How bright smoke and dust are drawn, against a white puff in the light there [design]: at 1 the game's
 /// thin smoke is hardly seen.
 pub(super) const SMOKE: f32 = 2.0;
+/// In a room it is no brighter than this many times what the game paints it, and thin smoke keeps this share of its opacity
+/// [design, the owner's eye: the fog of the room is seen, its smoke hardly].
+const SMOKE_ROOM_LIGHT: f32 = 1.0;
+pub(super) const SMOKE_ROOM: f32 = 0.6;
 
 /// The share taken of what comes from every side, in a room and outdoors: the glowing windows are lit up
 /// for the rays (materials.rs `GLOW`), and all of it would lie over a room as an even veil.
@@ -257,6 +263,15 @@ fn room_fog(l: CellLighting) -> Option<(f32, f32)> {
     crate::sky::interior_fog_active(l).then(|| (near, ROOM_DEPTH / (l.fog_far - near).max(1.0)))
 }
 
+/// `albedo` with this `share` of the hue of `color`, whose strongest channel stays.
+fn dyed(albedo: [f32; 3], color: [f32; 3], share: f32) -> [f32; 3] {
+    let most = color[0].max(color[1]).max(color[2]);
+    if most <= 0.0 {
+        return albedo;
+    }
+    std::array::from_fn(|i| albedo[i] * (1.0 + (color[i] / most - 1.0) * share))
+}
+
 /// The share of a room's fog that stands in the traced air, 0 or 1: the rest is laid over the picture. None unless
 /// path tracing acts.
 pub(crate) fn room_share() -> f32 {
@@ -308,6 +323,9 @@ const BANK_LIGHT: f32 = 0.4;
 /// The share of the lamps' light it scatters on, and the height over which it thins by e [design].
 const BANK_SCATTERS: f32 = 0.12;
 const BANK_HEIGHT: f32 = 3000.0;
+/// How much of the fog's own hue the lamps' light takes in it, and in a room's fog.
+const BANK_TINTS: f32 = 0.6;
+const ROOM_TINTS: f32 = 1.0;
 /// Over how far from the eye it comes to its density, and how near a lamp in it is no brighter the nearer [design]: what
 /// stands at hand is clear, and a lamp glows and is no ball.
 const BANK_CLEAR: f32 = 300.0;
@@ -401,6 +419,7 @@ impl Place<'_, '_> {
             extinction: part * depth / BANK.0,
             light: sky.color(fnv_world::sky::ColorType::Fog).map(|v| v.max(0.0) * tuned("fog-bank-light", BANK_LIGHT)),
             scatters: tuned("fog-bank-lamps", BANK_SCATTERS),
+            tints: BANK_TINTS,
             height: tuned("fog-bank-height", BANK_HEIGHT),
             clear: tuned("fog-bank-clear", BANK_CLEAR),
             turns: tuned("fog-bank-turns", BANK.0),
@@ -420,7 +439,7 @@ impl Place<'_, '_> {
         // A new place, or far off: at once.
         kept.ground = if (low - kept.ground).abs() > HEIGHT { low } else { kept.ground + (low - kept.ground) * step };
         let amount = tuned("air", AIR);
-        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
+        let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), smoke_room: [tuned("smoke-room-light", SMOKE_ROOM_LIGHT), tuned("smoke-room", SMOKE_ROOM)], pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             // Under water, and with the tweak that clears a room's fog, it is not there.
             let gone = self.submerged.as_ref().is_some_and(|s| s.0) || self.fog.single().is_ok_and(crate::sky::fog_is_cleared);
@@ -429,16 +448,19 @@ impl Place<'_, '_> {
             // Dust is a part of it, not more of it.
             let dust = all * (DUST_INDOORS * tuned("air-indoors", AIR_INDOORS) * tuned("dust", DUSTY)).clamp(0.0, DUST_MOST);
             let begins = tuned("air-begins", BEGINS);
+            let color = super::lights::indoor_air(cell.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref());
             let bank = Bank {
                 near,
                 extinction: all - dust,
-                light: super::lights::indoor_air(cell.fog_color.map(fnv_world::sky::srgb_to_linear)),
+                light: color,
                 scatters: tuned("fog-room-lamps", ROOM_SCATTERS),
+                tints: tuned("fog-room-tint", ROOM_TINTS),
                 clear: begins,
                 ..Bank::default()
             };
             let end = cell.fog_far.clamp(ROOM_END.0, ROOM_END.1);
-            (Medium { end, thins: end, near: 300.0, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), dust, begins, beams: (BEAM_DUST / all.max(1e-9)).clamp(1.0, BEAM_MOST), bank, ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
+            let dust_albedo = dyed(DUST_ALBEDO, color, tuned("dust-room-tint", ROOM_DUST_TINT).clamp(0.0, 1.0));
+            (Medium { end, thins: end, near: 300.0, phase: tuned("air-forward-indoors", FORWARD_INDOORS), room: tuned("air-room", ROOM_LIGHT), dust, begins, beams: (BEAM_DUST / all.max(1e-9)).clamp(1.0, BEAM_MOST), bank, dust_albedo, ..common }, 0, Vec3::new(2.0, -0.7, 1.3))
         } else {
             let (day, dusk, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
             let world = self.world.as_deref();
@@ -498,7 +520,7 @@ impl Place<'_, '_> {
 }
 
 const NO_AIR: Medium =
-    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 }, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], rays: 1.0, sun: 0.0, shafts: SunShafts { contrast: 0.0, more: 0.0, near: 1.0, far: 0.0 }, pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
+    Medium { end: 0.0, thins: 0.0, near: 1.0, albedo: 0.0, extinction: 0.0, phase: 0.0, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, smoke_room: [1.0; 2], even: 0.0, room: 0.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, tints: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 }, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], rays: 1.0, sun: 0.0, shafts: SunShafts { contrast: 0.0, more: 0.0, near: 1.0, far: 0.0 }, pane_spread: 0.0, begins: 0.0, drift: [0.0; 3], share: 1.0, quick_share: 1.0, candidates: 0 };
 
 fn extract(mut seen: ResMut<Seen>, mut kept: Local<Kept>, place: Extract<Place>, mut said: Local<Option<(u32, i32, usize)>>) {
     *seen = place.seen(&mut kept).unwrap_or_default();
@@ -751,6 +773,13 @@ mod tests {
             }
         }
         assert_eq!((room_fog(cell(0.0, 0.0)), room_fog(cell(2000.0, 1000.0))), (None, None));
+    }
+
+    #[test]
+    fn a_rooms_dust_takes_the_fogs_hue() {
+        let green = dyed([0.9; 3], [0.05, 0.1, 0.02], 0.5);
+        assert!((green[1] - 0.9).abs() < 1e-6 && green[2] < green[0] && green[0] < green[1], "{green:?}");
+        assert_eq!((dyed([0.9; 3], [0.0; 3], 0.5), dyed([0.9; 3], [0.1, 0.2, 0.3], 0.0)), ([0.9; 3], [0.9; 3]));
     }
 
     #[test]

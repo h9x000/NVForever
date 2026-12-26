@@ -4517,7 +4517,7 @@ pub(crate) fn apply_cell_fog_scaled(
     let cleared = !fog_density.is_finite() || fog_density <= 1e-4;
     let scale = if cleared || fog_density == 1.0 { 1.0 } else { 1.0 / fog_density };
     if let Some(l) = sky.interior {
-        let color = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
+        let color = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref()));
         if interior_fog_active(l) && !cleared {
             // What stands in the traced air is not laid over the picture beside.
             fog.color = color.with_alpha(1.0 - crate::path_tracing::fog::room_share());
@@ -4710,7 +4710,7 @@ pub fn update_sky(
         if let Ok((_, _, mut t)) = dome.single_mut() {
             t.scale = Vec3::ZERO;
         }
-        clear.0 = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
+        clear.0 = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref()));
         let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
         ambient.color = crate::lights::display_ambient(shown(l.ambient));
         ambient.brightness = if preset_light.ambient == 1.0 { unit * INTERIOR_AMBIENT_SHARE } else { unit * INTERIOR_AMBIENT_SHARE * preset_light.ambient };

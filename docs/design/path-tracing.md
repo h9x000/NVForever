@@ -162,9 +162,13 @@ Reconstruction or the upscaler.
 - **A room's fog** [design] is the game's own, once (`fog.rs` `room_fog`, `room_share`): it stands in the traced air by the means of a fog
   bank, begins at the cell's near and takes ln 4 / (far - near) a unit from there, so half of what stands midway to its far is hidden, as in
   the game; there is no wall of it at the far. Lamps and windows shine in it, it has a light of its own in the cell's colour (`indoor-air`,
-  see Indoors), and none is laid over the picture beside. A cell without fog has clear air. `fog` says how thick, 1: as in the game; it is 1.5, since the
-  air before the eye stays clear (`air-begins`).
+  see Indoors), and none is laid over the picture beside. A cell without fog has clear air. `fog` says how thick, 1: as in the game; it is 1.8, since the
+  air before the eye stays clear (`air-begins`). It scatters half of a lamp's light (`fog-room-lamps`), all of it in the fog's hue (`fog-room-tint`),
+  and the dust in it takes 0.7 of that hue (`dust-room-tint`): a white glow round every lamp hid the fog's own colour [observed: Vault 22].
+  Chosen by the owner against the original in eight rooms; more fog than this (`fog` 2.6, `indoor-air` 1.9) is meant for single places.
   481 of the 492 interiors have one [observed].
+- **Smoke and mist in rooms** [design] are never brighter than the game paints them (`smoke-room-light`), and thin ones keep 0.6 of their opacity
+  (`smoke-room`, F11): the original's are hardly seen, and its fog is what fills a room. Thick smoke, a fire's or a chimney's, stays as thick (`mirror.wgsl` `PT_MIRROR_THIN`).
 - **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
   densest at the ground; it scatters mostly onward, so it is bright toward the sun and nearly clear away
   from it.
@@ -350,8 +354,11 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   clouds, which light themselves, the red sun and a dark mauve shade (`evening_clouds`, `evening_cloud_shade`), until the
   sun is nearly 5 degrees down. `sunset` ("Sunset intensity" in the window) takes all of it from 0, the pale evening
   of the weather's own colours, to 1.
-- **Indoors** the room's own ambient, directional light and fog are nearly grey, since the game paints them blue
-  or violet; two fifths of the ambient and a third of the fog stay. A fog that is not blue or violet keeps its own colour (`air-hue`), as bright as the grey one would be. Bounces send on twice what the texture's colour
+- **Indoors** the room's own ambient and directional light keep 0.6 of their colour (`room-hue`), but are nearly grey where the game
+  paints them blue. Its fog has its own colour, a quarter stronger (`air-hue` 1.25), with the tint of the room's colour grade (`air-tint`; the grade itself rests, and
+  half of what makes a bunker teal is in it), except that a violet one is grey, by its hue and not by the place: the Prospector Saloon was purple.
+  How bright it shines by itself (`indoor-air`, `lights.rs` `dim_gain`) falls with the colour's own brightness, 1.4 times that in a shack, 2 in a
+  dark cave and 0.7 in the pale Remnants bunker [measured at the far walls of eight rooms against the original's]. Bounces send on twice what the texture's colour
   says, since the textures have shade painted in.
 - **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
   4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
@@ -366,7 +373,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   evenly [observed: the General Store's median at noon was 59 of 255, 43 without them, 37 at night]. Their daylight comes in
   directed instead, through the panes along the window's painted shafts ("The air", On the floor). The lamps burn at half then. The daylight's
   colour is two fifths of the way to grey (`day-white`), or a room without lamps is all gold. A room without a window has no day. Bounced light is
-  0.85 times as strong then, for a clear step from what a window reaches to what it does not. The indoor exposure is
+  1.3 times as strong then (`room-bounce`), so that the things in a room stand in one light and not each alone in the dark. The indoor exposure is
   -0.6 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
   at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass (a flickering one too: `shine.rs` `dark`), and the windows
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
@@ -634,7 +641,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `air-hue`, `air-tint`, `room-hue`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-night`
   (how many times more of the moon's does: 2.5, or the land under a closed deck is black), `deck-least` and `deck-most` (its bounds by the haze) and
@@ -657,14 +664,14 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
-  `air-strip` (what a unit of the way takes), `fog` (times a room's own), `fog-room-lamps` (how much of the light it scatters on), `air-indoors` (times the dust in it), `air-forward`,
+  `air-strip` (what a unit of the way takes), `fog` (times a room's own), `fog-room-lamps` (how much of the light it scatters on), `fog-room-tint` and `dust-room-tint` (in how much of its hue), `air-indoors` (times the dust in it), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-panes`, `air-begins`, `air-room` and `air-sky` (the share taken of what comes from every side),
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `fog-bank-clear`, `fog-bank-turns`,
   `fog-bank-soft`, `air-low-halves`, `dust-low-sun`, `shafts` (0: by the shadows alone), `shaft-contrast`, `shaft-air`,
   `air-moon-halves`, `beam-wide`, `beam-narrow`,
-  `shaft-near`, `air-sun`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  `shaft-near`, `air-sun`; `smoke-room` and `smoke-room-light` (thin smoke in rooms), `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray

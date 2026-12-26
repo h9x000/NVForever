@@ -309,8 +309,9 @@ fn follow(
 ) {
     let Some(mut graphics) = graphics else { return };
     let on = super::on();
-    // Any fog that is not blue tells all the numbers.
-    let now = (super::lights::indoor_air([0.1, 0.3, 0.2]), super::fog::room_share());
+    // Any fog that is not violet tells all the numbers, in a room with a tint.
+    let grade = fnv_world::imagespace::Cinematic { tint: [0.5, 0.2, 0.1], tint_amount: 0.5, ..Default::default() };
+    let now = (super::lights::indoor_air([0.1, 0.3, 0.2], Some(&grade)), super::fog::room_share());
     let other = air.replace(now).is_some_and(|before| before != now);
     if turned(*was, on) {
         graphics.set_changed();
