@@ -333,8 +333,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   sun's side and a pale blue lilac away from it, as bright (light.wgsl `PT_DUSK_FAR`; `dusk-far` 0: red from all round, which
   left the shade a dark pure red, that is black); the air and the water keep the red. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
   place but takes colours by the distance from the sun (`evening_dome`, in sky.wesl too): yellow about it (orange once it is
-  down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
-  deep red rises from the horizon, takes the violet's place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
+  down), orange, red, a dark red opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
+  deep red rises from the horizon, takes its place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
   closed its sky is; the picture has more colour then (look.rs `evening`), or the film curve makes salmon of the red. The far air has the same colours (`physical_aerial_lut.wesl` `evening_air`), and the High
   clouds, which light themselves, the red sun and a dark mauve shade (`evening_clouds`, `evening_cloud_shade`), until the
   sun is nearly 5 degrees down. `sunset` ("Sunset intensity" in the window) takes all of it from 0, the pale evening

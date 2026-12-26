@@ -749,8 +749,9 @@ pub(crate) fn evening_share(degrees: f32) -> f32 {
 }
 
 /// The dome's colours round sunrise and sunset, by how far from the sun: about it, then on to opposite it,
-/// where the sky is dark [design, by eye, after The Witcher 3's]. Linear, times the clear sky's own luma.
-const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.62, 0.22, 0.36]];
+/// where the sky is dark [design, by eye, after The Witcher 3's]. No lilac there:
+/// what is left of the blue sky makes one of it. Linear, times the clear sky's own luma.
+const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.9, 0.17, 0.09]];
 /// The last three once the red has come ([`evening_front`]): the lilac was most of the sky away from the sun, a
 /// mustard yellow most of it toward the sun.
 const EVENING_DEEP: [[f32; 3]; 3] = [[1.8, 0.22, 0.04], [1.6, 0.11, 0.03], [0.9, 0.13, 0.05]];
@@ -1209,7 +1210,7 @@ mod tests {
     #[test]
     fn the_evening_dome_is_the_shader_s() {
         let shader: String = include_str!("../sky.wesl").split_whitespace().collect();
-        for (name, c) in ["YELLOW", "ORANGE", "RED", "VIOLET", "DEEP_ORANGE", "DEEP_RED", "DEEP_FAR"].into_iter().zip(EVENING_DOME.into_iter().chain(EVENING_DEEP)) {
+        for (name, c) in ["YELLOW", "ORANGE", "RED", "FAR", "DEEP_ORANGE", "DEEP_RED", "DEEP_FAR"].into_iter().zip(EVENING_DOME.into_iter().chain(EVENING_DEEP)) {
             let line = format!("constEVENING_{name}:vec3<f32>=vec3<f32>({},{},{});", c[0], c[1], c[2]);
             assert!(shader.contains(&line), "{line}");
         }
@@ -1234,7 +1235,7 @@ mod tests {
     }
 
     #[test]
-    fn the_evening_sky_goes_from_yellow_to_a_dark_violet_only_with_path_tracing() {
+    fn the_evening_sky_goes_from_yellow_to_a_dark_red_only_with_path_tracing() {
         use bevy::math::Vec3;
         assert_eq!(evening_share(3.0), 0.0);
         crate::path_tracing::test_as(false, || {
@@ -1247,7 +1248,7 @@ mod tests {
             assert!(near.y > 0.4 * near.x && near.z < 0.1 * near.x, "yellow {near}");
             assert!(side.y < 0.3 * side.x && side.z < 0.3 * side.x, "red {side}");
             assert!(far.x > 5.0 * far.y.max(far.z) && luma(far.to_array()) < 0.4 * luma(near.to_array()), "dark red {far}");
-            // From 19:15 on no lilac and no pink: green is never clearly the least of the three. Before, the violet stays.
+            // From 19:15 on no lilac and no pink: green is never clearly the least of the three.
             for dir in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::new(0.5, 0.2, 0.8)] {
                 for height in 0..8 {
                     let (y, x) = (height as f32).to_radians().sin_cos();
