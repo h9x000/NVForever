@@ -144,6 +144,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "softness", "Shadow softness", 1.0, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
             row("", "room-floor", "Least fill light", 1.0, to(4.0)),
+            row("", "shelter", "Fill light under cover outdoors", 1.0, to(4.0)),
             row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
             row("", "ao", "Contact shade (AO)", frame::CONTACT, to(3.0)),
             row("", "ao-reach", "Contact shade reach", frame::CONTACT_REACH, Shown::Between(10.0, 500.0)),

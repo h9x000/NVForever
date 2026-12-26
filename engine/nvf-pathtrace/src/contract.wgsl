@@ -48,6 +48,8 @@ struct PtInfo {
                                      // far the sky's colour goes to grey, y: a cloud deck's light overhead,
                                      // z: how red that grey is round sunset, below 0 with the sun down
     sky_scale: f32,                  // on the sky cube's texels
+    shelter: vec3<f32>,              // outdoors: radiance a path takes from what stands before the sky
+    spare: f32,
 }
 const PT_LAMP_NATURAL: u32 = 1u;     // PtLamp::flags: its light falls off by the distance's square
 const PT_LAMP_QUICK: u32 = 2u;       // it flickers, moves or has just been lit: what is averaged over frames hurries

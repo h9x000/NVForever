@@ -426,7 +426,7 @@ impl Place<'_, '_> {
             let wind = crate::tree::wind_vector(sky);
             let part = bank_share(sky);
             let bank = self.bank(sky, part);
-            // What is fog is no dust storm.
+            // What stands as a bank of fog is no dust storm: the curve's strength leaves it out.
             let clear = crate::fog::weather_curve(sky).map_or(1.0, |f| 1.0 - storm(f.near, f.far, f.power) * f.strength.clamp(0.0, 1.0));
             let haze = self.fog.single().map_or(0.0, crate::haze::drawn_density);
             // Far enough with a low sun for the shadows of hills and clouds to stand in the air as rays.
