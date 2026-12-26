@@ -173,17 +173,22 @@ Reconstruction or the upscaler.
 - **Shafts of sun and moon** [design]: the sun's light in the air is not in the cells, where one ray a cell and frame
   lost every shadow thinner than a dozen pixels. Each frame five maps of 512 x 512 parallel rays, 1,200 to 97,200 units
   wide about a place before the eye, say how far the sun gets (`pt_fog_sun`; leaves by their alpha; snapped to the world, no
-  frame before is used). Each pixel of half the size takes 64 steps through them (`pt_fog_rays`), in an order that sixteen
-  pixels share out and whose mean is taken after (`pt_fog_rays_soft`), so nothing of it is chance and nothing trails.
+  frame before is used). Each pixel of half the size takes 128 steps through them (`pt_fog_rays`), in an order that sixteen
+  pixels share out and whose mean is taken after (`pt_fog_rays_soft`): each of the sixteen starts is looked for on every
+  side of the pixel among what stands as far off, so a post's edge gets all of them and no rungs; nothing of it is chance
+  and nothing trails.
 - **How they stand out** [design, by eye]: a post's shadow is a small part of the way one looks along, so by the shadows
-  alone it is hardly seen. So each view also asks how lit the air about it is (the same maps, at places on a disc across
-  the sun's way), near air counting most (`shaft-near`, 2,500 units). A view darker than that is a gap and is darkened, a
+  alone it is hardly seen. So each view also asks how lit the air about it is, near air counting most (`shaft-near`, 2,500 units). A view darker than that is a gap and is darkened, a
   brighter one is a shaft and is lifted, up to four times, by a power of the one over the other (`shaft-contrast`:
-  5 by day, else 3).
-  Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 1.3 by the
+  5 by day, else 3). How lit it is about a place is a coarse volume of its own (`pt_fog_about`, 96 x 56 x 32 cells over 1.3
+  times the picture, eight places a cell, then spread both ways): smooth, so the power of it is. Asked at a few fixed places
+  for every pixel instead, it went in steps, and the power made streaks and blocks of them through the moon's whole glow
+  [observed: Goodsprings, 04:55].
+  Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 3 by the
   moon; more by day greyed the trees between the shafts). In the open all of it is 1 and no more air lies over the land.
   The moon's light in the air goes to a half 1,200 units off and by the square from there (`air-moon-halves`): from the air
-  far off came a grey disc round the moon. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
+  far off came a grey disc round the moon. It is half as bright as it would be (`air-moon`): with all of it a low moon hid the
+  hill and the houses under it on a clear night. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
   (`PT_SUN_SOFT`, and wider toward the sun): with hard shadows the shafts through needles flickered as the sun went on. `shafts` ("Shafts of sun and moon" in
   the window) is the strength of both, 0: by the shadows alone. `air-sun` is the sun's part in the air, to see it apart.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
@@ -239,7 +244,8 @@ Reconstruction or the upscaler.
   Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear. Not in rooms.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
-  water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
+  water has). What is as far off as the pixel's own depth takes the fine rays there, as the composite does; what stands nearer
+  takes the coarse cells' sum. Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
   Flat clouds whose high-noon colour a weather left unset (black; 48 of FalloutNV.esm's 63 weathers have such a
   layer) keep the day's (`lights.rs` `unset_noon`), not a black deck in a bright sky (gWastelandCloudy).
 - **The night sky is generated** (`path_tracing/stars.rs`, nvf-pathtrace `night_sky.wgsl`; row "Night sky", on). In
@@ -665,7 +671,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `fog-bank-clear`, `fog-bank-turns`,
   `fog-bank-soft`, `air-low-halves`, `dust-low-sun`, `shafts` (0: by the shadows alone), `shaft-contrast`, `shaft-air`,
-  `air-moon-halves`, `beam-wide`, `beam-narrow`,
+  `air-moon-halves`, `air-moon`, `beam-wide`, `beam-narrow`,
   `shaft-near`, `air-sun`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 

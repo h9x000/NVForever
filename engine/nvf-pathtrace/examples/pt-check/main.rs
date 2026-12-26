@@ -631,10 +631,10 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3], falls: [0.0; 2] };
     let mut run = Run::new(rig, [640, 360]);
     run.medium = Some((medium, vec![shaft], false));
-    // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening. And what
-    // is left of its light so far in.
+    // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening.
     let thick = 80.0 * 0.9;
-    let gone = (395.0_f32 / 600.0 - 0.3) / (1.7 - 0.3);
+    // What is left of its light so far in: PT_SHAFT_FADE and PT_SHAFT_GONE of fog.wgsl.
+    let gone = ((395.0_f32 / 600.0 - 1.0) / (5.0 - 1.0)).clamp(0.0, 1.0);
     let left = 1.0 - gone * gone * (3.0 - 2.0 * gone);
     let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * left * (-medium.extinction * 480.0).exp());
     for (name, post) in [("open", false), ("a post in it", true)] {
