@@ -138,7 +138,7 @@ struct PtFrame {
     shade_lift: f32,                      // stops the darkest rises besides: in rooms, and under a low sun
     shade_dark: f32,                      // light of this brightness takes half of them, light far above it none
     shade_day: f32, shade_by_day: f32,    // the share of the stops left to a room full of daylight; half way there
-                                          // where this much falls into it, 0: they stay
+                                          // where this share of its cells is daylit, 0: they stay
 }
 const PT_FRAME_RESET: u32 = 1u;           // no history this frame (a cut, a new size, the first)
 const PT_FRAME_REFERENCE: u32 = 2u;       // the accumulating reference: no clamp, no shortcut
