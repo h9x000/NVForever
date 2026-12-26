@@ -319,6 +319,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
   a bulb's or a lit window's: it is golden and lights in the colour it shows (`pt_lamp_yellow`). The game's yellows
   are a little green in the files, its picture tints them red, and made purer they lit the Strip olive [observed].
+  A lit shape without a glow map that glows by less than 0.4 (whisky, a chip, a painted sign) is lightened paint and gives
+  no light; from 0.6 on it does (`translate.rs` `lights`). A glow below nothing, as a flicker's clip has it, is none.
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
