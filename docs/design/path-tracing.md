@@ -193,6 +193,8 @@ Reconstruction or the upscaler.
   [design]. A narrow beam gets more light for its air, not for the floor: up to five times, by how much narrower than
   120 units to each side it is (`beam-wide`, `beam-narrow`), since a view crosses so little of it and the game's cards
   are as bright whatever their width. It goes on past the end of its card, to the floor or the wall that stops it.
+  A beam of one pure colour, blue or red, is no lit air but a thing one sees (a hologram, a laser, an energy beam)
+  and is drawn whole (`room_rays.rs` `seen_itself`) [observed: Big MT's dome and hologram halls]; not one that begins at a lamp with its light by it: that is the lamp's cone (`lamp_source.rs` `hide_cones`).
   Painted beams are drawn at 25 % of their brightness meanwhile, chosen by their flags and shape; the log
   names each.
 - **What of the opening lets light in** is asked of the scene [design]: parallel rays look out through it along the
