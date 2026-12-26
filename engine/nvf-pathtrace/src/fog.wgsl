@@ -2,11 +2,12 @@
 // of cells in the view (froxels), as in S. Hillaire, "Physically Based and Unified Volumetric Rendering
 // in Frostbite", and B. Wronski, "Volumetric Fog" (both SIGGRAPH 2014) [documented], with traced rays
 // in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, aim.wgsl,
-// lamp_ray.wgsl, source.wgsl, fog_grid.wgsl and window.wgsl. Eight kernels, each with a group 0 of its own:
+// lamp_ray.wgsl, source.wgsl, fog_grid.wgsl and window.wgsl. Eleven kernels, each with a group 0 of its own:
 //
 //   pt_fog_panes, pt_fog_panes_soft   what of a window's opening lets its daylight in (below);
 //   pt_fog_reach   how far each column of cells is seen;
 //   pt_fog_sun     what the sun's light meets first (below);
+//   pt_fog_about, pt_fog_about_x, pt_fog_about_y   how much of the sun gets to the air round each place (below);
 //   pt_fog_light   the light each cell's air would send to the eye were it all scattered, from one
 //                  point of it a frame, over the frames before; and beside it the mean light there
 //                  from every side, for the smoke and dust drawn in it (mirror.wgsl), and the share of
@@ -153,13 +154,20 @@ fn pt_sun_gets(m: ptr<function, PtSunMaps>, p: vec3<f32>, aside: vec2<f32>) -> f
     return 1.0;
 }
 
-// What a view through shadows shows of the light there would be without them. `share`: by the shadows alone. `near`:
-// that of the air near the eye, and `wide` that of the air about it. A view darker than what is about it is a gap and is
-// darkened, a brighter one is a shaft and is lifted; and where much is in the sun's way there is more air to see it by.
-// In the open all three are 1, and nothing is changed.
-fn pt_sun_shows(share: f32, near: f32, wide: f32) -> f32 {
-    let lift = clamp(pow((near + 0.03) / (wide + 0.03), pt_fog.sun.y), 0.0, PT_SHAFT_LIFT);
-    return share * lift * (1.0 + pt_fog.sun.z * (1.0 - wide));
+// What a view through shadows shows of the light there would be without them. `share`: by the shadows alone. `stands`:
+// that of the air near the eye against that of the air about it (`pt_sun_stands`). A view darker than what is about it is
+// a gap and is darkened, a brighter one is a shaft and is lifted. In the open both are 1, and nothing is changed.
+fn pt_sun_shows(share: f32, stands: f32) -> f32 {
+    return share * clamp(pow(stands, pt_fog.sun.y), 0.0, PT_SHAFT_LIFT);
+}
+
+fn pt_sun_stands(near: f32, wide: f32) -> f32 {
+    return min((near + 0.03) / (wide + 0.03), PT_SHAFT_LIFT);
+}
+
+// Where much is in the sun's way there is more air to see it by.
+fn pt_sun_more(wide: f32) -> f32 {
+    return 1.0 + pt_fog.sun.z * (1.0 - wide);
 }
 
 const PT_SHAFT_LIFT: f32 = 4.0;
@@ -170,11 +178,75 @@ fn pt_sun_near(depth: f32) -> f32 {
     return 1.0 / (1.0 + far * far);
 }
 
-// A place about `p`, across the sun's way; the `i`th of many that fill a disc evenly.
-fn pt_sun_about(m: ptr<function, PtSunMaps>, p: vec3<f32>, depth: f32, i: u32) -> vec3<f32> {
-    let r = (100.0 + 0.15 * depth) * sqrt(fract((f32(i) + 0.5) * 0.7548777));
-    let turn = 2.0 * PT_PI * fract((f32(i) + 0.5) * 0.5698403);
-    return p + ((*m).u * cos(turn) + (*m).v * sin(turn)) * r;
+// ---- how much of it gets to the air about a place ----
+
+// What a shaft is held against must be smooth. Asked at many places about each step, the edge of every post came back as
+// many times beside itself, and the shafts' contrast made streaks and rungs of it [observed: Goodsprings by moonlight].
+// So coarse cells, some way past the picture's edges too, hold how much of the sun gets there; that is spread across each
+// slice, and read between the cells.
+const PT_ABOUT_CELLS: vec3<u32> = vec3(96u, 56u, 32u);
+// How many times as wide as the picture they lie.
+const PT_ABOUT_WIDE: f32 = 1.3;
+const PT_ABOUT_POINTS: u32 = 8u;
+
+@group(0) @binding(2) var pt_about_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(2) var pt_about_in: texture_3d<f32>;
+@group(0) @binding(3) var pt_about_spread: texture_storage_3d<rgba16float, write>;
+
+// From a place in the grid, 0 to 1, to the picture's and back.
+fn pt_about_uv(at: vec2<f32>) -> vec2<f32> {
+    return (at - 0.5) * PT_ABOUT_WIDE + 0.5;
+}
+
+fn pt_about_at(uv: vec2<f32>, slice: f32) -> vec3<f32> {
+    return vec3((uv - 0.5) / PT_ABOUT_WIDE + 0.5, slice / f32(PT_FOG_SUM_CELLS.z));
+}
+
+fn pt_about_depth(z: f32) -> f32 {
+    return pt_fog_depth(z / f32(PT_ABOUT_CELLS.z) * f32(PT_FOG_SUM_CELLS.z));
+}
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_about(@builtin(global_invocation_id) id: vec3<u32>) {
+    if dot(pt_info.sun_to, pt_info.sun_to) <= 0.0 {
+        return;
+    }
+    var maps = pt_sun_maps();
+    var got = 0.0;
+    for (var i = 0u; i < PT_ABOUT_POINTS; i++) {
+        let in_cell = fract(0.5 + f32(i) * vec3(0.8191725, 0.6710436, 0.5497005));
+        let way = pt_fog_way(pt_about_uv((vec2<f32>(id.xy) + in_cell.xy) / vec2<f32>(PT_ABOUT_CELLS.xy)));
+        got += pt_sun_gets(&maps, pt_frame.eye + way * pt_about_depth(f32(id.z) + in_cell.z), vec2(0.0));
+    }
+    textureStore(pt_about_out, vec3<i32>(id), vec4(got / f32(PT_ABOUT_POINTS), 0.0, 0.0, 1.0));
+}
+
+// One way across a slice: as wide as a hundred units and a seventh of how far off it is.
+fn pt_about_across(id: vec3<u32>, along: vec2<i32>) -> f32 {
+    let depth = pt_about_depth(f32(id.z) + 0.5);
+    let cell = length(pt_fog_way(pt_about_uv(vec2(0.5) + vec2<f32>(along) / vec2<f32>(PT_ABOUT_CELLS.xy))) - pt_fog_way(pt_about_uv(vec2(0.5))));
+    let wide = min(50.0 / depth + 0.075, 0.35) / cell;
+    let reach = min(i32(ceil(2.5 * wide)), 24);
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var i = -reach; i <= reach; i++) {
+        let off = f32(i) / wide;
+        let w = exp(-0.5 * off * off);
+        let at = clamp(vec2<i32>(id.xy) + along * i, vec2(0), vec2<i32>(PT_ABOUT_CELLS.xy) - 1);
+        sum += w * textureLoad(pt_about_in, vec3(at, i32(id.z)), 0).r;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_about_x(@builtin(global_invocation_id) id: vec3<u32>) {
+    textureStore(pt_about_spread, vec3<i32>(id), vec4(pt_about_across(id, vec2(1, 0)), 0.0, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_about_y(@builtin(global_invocation_id) id: vec3<u32>) {
+    textureStore(pt_about_spread, vec3<i32>(id), vec4(pt_about_across(id, vec2(0, 1)), 0.0, 0.0, 1.0));
 }
 
 // ---- the light in the cells ----
@@ -719,6 +791,7 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
 // The same less the sun's light, and what a slice sends of that to the eye with nothing in its way.
 @group(0) @binding(8) var pt_rest_out: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(9) var pt_due_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(10) var pt_sum_about: texture_3d<f32>;
 
 // The beams a column meets at most, and the places in a cell each is asked at.
 const PT_SUM_BEAMS: u32 = 16u;
@@ -939,7 +1012,7 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         // The slice's own dimming of its light, exactly (Hillaire).
         let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);
         let scatters = there.gain * (there.air * pt_fog.air.x + there.dust * pt_fog.dust_albedo.rgb);
-        let glows = mix(vec3(1.0), tint, 0.6) * (bank * pt_fog.bank.w);
+        let glows = max(mix(vec3(1.0), tint, pt_fog.sun_far.y), vec3(0.0)) * (bank * pt_fog.bank.w);
         sum += through * length_seen * scatters * shines;
         if bank > 0.0 {
             // Its own light, and the lamps' in its tint.
@@ -959,16 +1032,17 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
                 for (var i = 0u; i < PT_SUM_PLACES; i++) {
                     let p = pt_frame.eye + way * mix(near, far, (f32(i) + 0.5) / f32(PT_SUM_PLACES));
                     let lit = pt_sun_gets(&maps, p, soft * pt_sun_disc(z * PT_SUM_PLACES + i));
-                    let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, middle, z * PT_SUM_PLACES + i), vec2(0.0));
-                    got += vec3(much * lit, counts * lit, counts * about) / f32(PT_SUM_PLACES);
+                    got += vec3(much * lit, counts * lit, 0.0) / f32(PT_SUM_PLACES);
                 }
+                got.z += counts * textureSampleLevel(pt_sum_about, pt_light_sampler, pt_about_at(uv, f32(z) + 0.5), 0.0).r;
             }
             due += sent;
         }
         through *= kept;
         near = far;
         let cell = vec3<i32>(vec3(id.xy, z));
-        let shown = due * pt_sun_shows(got.x / max(pt_luminance(due), 1e-9), got.y / max(due_near, 1e-9), got.z / max(due_near, 1e-9));
+        let wide = got.z / max(due_near, 1e-9);
+        let shown = due * (pt_sun_shows(got.x / max(pt_luminance(due), 1e-9), pt_sun_stands(got.y / max(due_near, 1e-9), wide)) * pt_sun_more(wide));
         textureStore(pt_sum_out, cell, vec4(pt_scrub(sum + shown), through));
         textureStore(pt_rest_out, cell, vec4(pt_scrub(sum), through));
         textureStore(pt_due_out, cell, vec4(pt_scrub(sent), 1.0));
@@ -983,9 +1057,22 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
 @group(0) @binding(5) var pt_rays_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var pt_rays_raw: texture_2d<f32>;
 
+@group(0) @binding(6) var pt_rays_about: texture_3d<f32>;
+
 // Steps from the eye to what is seen; and a pixel starts a sixteenth of one after another, all sixteen in four by four
 // pixels, whose mean is taken after (`pt_fog_rays_soft`): so nothing of it changes from frame to frame.
-const PT_RAYS_STEPS: u32 = 64u;
+const PT_RAYS_STEPS: u32 = 128u;
+
+// Two shares in one number, twelve bits each.
+fn pt_rays_pack(v: vec2<f32>) -> f32 {
+    let bits = vec2<u32>(round(saturate(v) * 4095.0));
+    return f32(bits.x | (bits.y << 12u));
+}
+
+fn pt_rays_unpack(v: f32) -> vec2<f32> {
+    let bits = u32(v);
+    return vec2<f32>(vec2(bits & 4095u, bits >> 12u)) / 4095.0;
+}
 
 fn pt_rays_depth_at(id: vec2<i32>) -> f32 {
     let at = min(vec2<u32>(id) * 2u, pt_frame.size - 1u);
@@ -996,21 +1083,24 @@ fn pt_rays_depth_at(id: vec2<i32>) -> f32 {
     return min(pt_project(pt_frame.clip_from_world, pt_unproject(pt_frame.world_from_clip, vec2<f32>(at) + 0.5, depth)).z, pt_fog.curve.z);
 }
 
-// rgb: the light there would be with nothing in its way; a: the shares of `pt_sun_shows`, eight bits each.
+// r: the light there would be with nothing in its way; g: how much of it is red and blue; b: how far off what is seen
+// there is; a: what `pt_sun_shows` asks for.
 @compute @workgroup_size(8, 8)
 fn pt_fog_rays(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= (pt_frame.size + 1u) / 2u) {
         return;
     }
     let at = vec2<i32>(id.xy);
+    let far = pt_rays_depth_at(at);
     var out = vec3(0.0);
-    var shares = vec3(1.0);
+    var shares = vec2(1.0, 1.0 / PT_SHAFT_LIFT);
+    var more = 1.0;
     if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
         var maps = pt_sun_maps();
         let uv = (vec2<f32>(min(id.xy * 2u, pt_frame.size - 1u)) + 0.5) / vec2<f32>(pt_frame.size);
         let way = pt_fog_way(uv);
         let soft = pt_sun_soft(&maps, normalize(way));
-        let step = pt_fog_slice(pt_rays_depth_at(at)) / f32(PT_RAYS_STEPS);
+        let step = pt_fog_slice(far) / f32(PT_RAYS_STEPS);
         // Bayer's order of four by four.
         let x = id.x ^ id.y;
         let order = ((x & 1u) << 3u) | ((id.y & 1u) << 2u) | (x & 2u) | ((id.y & 2u) >> 1u);
@@ -1022,21 +1112,26 @@ fn pt_fog_rays(@builtin(global_invocation_id) id: vec3<u32>) {
             let much = pt_luminance(due);
             if much > 0.0 {
                 let depth = pt_fog_depth(slice);
-                let p = pt_frame.eye + way * depth;
                 let counts = much * pt_sun_near(depth);
-                let lit = pt_sun_gets(&maps, p, soft * pt_sun_disc(i * 16u + order));
-                let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, depth, i * 16u + order), vec2(0.0));
+                let lit = pt_sun_gets(&maps, pt_frame.eye + way * depth, soft * pt_sun_disc(i * 16u + order));
+                let about = textureSampleLevel(pt_rays_about, pt_light_sampler, pt_about_at(uv, slice), 0.0).r;
                 out += due;
                 due_near += counts;
                 got += vec3(much * lit, counts * lit, counts * about);
             }
         }
-        shares = saturate(got / max(vec3(pt_luminance(out), due_near, due_near), vec3(1e-9)));
+        if due_near > 0.0 {
+            let wide = got.z / due_near;
+            shares = vec2(got.x / pt_luminance(out), pt_sun_stands(got.y / due_near, wide) / PT_SHAFT_LIFT);
+            more = pt_sun_more(wide);
+        }
     }
-    let bits = vec3<u32>(round(shares * 255.0));
-    textureStore(pt_rays_raw_out, at, vec4(out, f32(bits.x | (bits.y << 8u) | (bits.z << 16u))));
+    let sum = out.r + out.g + out.b;
+    textureStore(pt_rays_raw_out, at, vec4(sum * more, pt_rays_pack(out.rb / max(sum, 1e-20)), far, pt_rays_pack(shares)));
 }
 
+// The mean of the sixteen starts, near pixels before far ones. At the edge of a thing some of the starts lie on what is
+// behind it: each is looked for on every side, for with one missing the pattern itself was seen, as rungs along posts.
 @compute @workgroup_size(8, 8)
 fn pt_fog_rays_soft(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>((pt_frame.size + 1u) / 2u);
@@ -1044,18 +1139,32 @@ fn pt_fog_rays_soft(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(at >= size) {
         return;
     }
-    let here = pt_rays_depth_at(at);
-    var sum = vec3(0.0);
+    let here = textureLoad(pt_rays_raw, at, 0);
+    var sum = vec2(0.0);
     var weight = 0.0;
-    for (var i = 0; i < 16; i++) {
-        let there = clamp(at + vec2(i % 4, i / 4) - vec2(1), vec2(0), size - 1);
-        let far = pt_rays_depth_at(there);
-        let w = 1e-3 + saturate(1.0 - 8.0 * abs(far - here) / here);
-        let bits = u32(textureLoad(pt_rays_raw, there, 0).a);
-        sum += w * vec3<f32>((vec3(bits) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
-        weight += w;
+    for (var k = 0; k < 16; k++) {
+        let first = vec2(k & 3, k >> 2u) - vec2(3);
+        var held = vec2(0.0);
+        var known = 0.0;
+        for (var i = 0; i < 4; i++) {
+            let off = first + 4 * vec2(i & 1, i >> 1u);
+            let there = at + off;
+            if any(there < vec2(0)) || any(there >= size) {
+                continue;
+            }
+            let v = textureLoad(pt_rays_raw, there, 0);
+            let near = 1.0 - abs(vec2<f32>(off)) / 4.0;
+            let w = near.x * near.y * saturate(1.0 - 8.0 * abs(v.b - here.b) / here.b);
+            held += w * pt_rays_unpack(v.a);
+            known += w;
+        }
+        // One that is hardly found counts for little.
+        let counts = saturate(known * 16.0);
+        sum += held * (counts / max(known, 1e-6));
+        weight += counts;
     }
-    let shares = sum / weight;
-    let shows = pt_sun_shows(shares.x, shares.y, shares.z);
-    textureStore(pt_rays_out, at, vec4(textureLoad(pt_rays_raw, at, 0).rgb * shows, here));
+    let shares = sum / max(weight, 1e-6);
+    let hue = pt_rays_unpack(here.g);
+    let light = here.r * vec3(hue.x, max(1.0 - hue.x - hue.y, 0.0), hue.y);
+    textureStore(pt_rays_out, at, vec4(light * pt_sun_shows(shares.x, shares.y * PT_SHAFT_LIFT), here.b));
 }

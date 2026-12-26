@@ -159,7 +159,9 @@ fn designed(tab: usize) -> Vec<Row> {
         ],
         2 => vec![
             row("Volumetric light", "air", "All fog and dust", fog::AIR, to(6.0)),
-            row("", "air-indoors", "In rooms", fog::AIR_INDOORS, to(8.0)),
+            row("", "fog", "The game's own fog in rooms", fog::FOG, to(6.0)),
+            row("", "indoor-air", "Its own light", lights::INDOOR_AIR, to(4.0)),
+            row("", "air-indoors", "Dust in it", fog::AIR_INDOORS, to(8.0)),
             row("", "air-window", "Window shafts", fog::WINDOW, to(180.0)),
             row("", "air-panes", "Window shafts melt together", fog::PANE_SPREAD, to(0.2)),
             row("", "air-begins", "Clear air before the eye", fog::BEGINS, to(1500.0)),
@@ -173,6 +175,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "dust-storm", "In a dust storm", fog::DUST_STORM, to(4.0 * fog::DUST_STORM)),
             row("", "air-wisps", "Wisps", 0.6, to(1.0)),
             row("Smoke", "smoke", "Smoke and mist", fog::SMOKE, to(6.0)),
+            row("", "smoke-room", "Smoke and mist in rooms", fog::SMOKE_ROOM, to(1.0)),
         ],
         3 => {
             let labels = ["Exposure", "Contrast", "Open the shadows", "Highlight roll-off", "Saturation", "Warmth", "Bloom", "Halation", "Vignette"];

@@ -24,7 +24,10 @@ struct PtFog {
     sun: vec4<f32>,      // x: how bright its light in the air is, 0: no sun or moon (`pt_sun_map`, fog.wgsl);
                          // y: how much its shafts stand out from the air about them (a power, 0: by the shadows alone);
                          // z: how many times more air they are seen by; w: how far from the eye (`pt_sun_shows`)
-    sun_far: vec4<f32>,  // x: over how far from the eye that light goes to a half, 0: nowhere
+    sun_far: vec4<f32>,  // x: over how far from the eye that light goes to a half, 0: nowhere;
+                         // y: how much of the bank's tint the light of lamps and windows takes in it;
+                         // z, w (mirror.wgsl): how bright smoke is in a room at most, times what the game paints it, and
+                         // how much of its opacity thin smoke keeps there
     // wisps: how uneven it is, 0 to 1; even: the share scattered every way alike; room: the share of the
     // light of sky, room and glowing surfaces it takes
 }

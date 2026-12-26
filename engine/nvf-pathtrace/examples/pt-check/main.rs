@@ -451,9 +451,9 @@ fn denoised(rig: &Rig, checks: &mut Checks) {
 }
 
 /// The air of the checks; air.wgsl has the same numbers.
-const NO_BANK: Bank = Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 };
+const NO_BANK: Bank = Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, tints: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 };
 const AIR: Medium = Medium {
-    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, even: 0.0, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: NO_BANK, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], rays: 1.0, sun: 1.0, shafts: Shafts { contrast: 0.0, more: 0.0, near: 1.0, far: 0.0 }, pane_spread: 0.0, begins: 0.0, drift: [0.0; 3],
+    end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 4e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.0, smoke: 0.0, smoke_room: [1.0; 2], even: 0.0, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: NO_BANK, dust: 0.0, dust_height: 0.0, patches: 0.0, dust_albedo: [0.0; 3], rays: 1.0, sun: 1.0, shafts: Shafts { contrast: 0.0, more: 0.0, near: 1.0, far: 0.0 }, pane_spread: 0.0, begins: 0.0, drift: [0.0; 3],
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 
@@ -631,10 +631,10 @@ fn shafts(rig: &Rig, checks: &mut Checks) {
     let shaft = Shaft { a: [-395.0, 150.0, -100.0], axis: [1.0, 0.0, 0.0], length: 600.0, u: [0.0, 1.0, 0.0], v: [0.0, 0.0, 1.0], half_a: [40.0; 2], half_b: [40.0; 2], lean: [0.0; 2], light: [10.0; 3], falls: [0.0; 2] };
     let mut run = Run::new(rig, [640, 360]);
     run.medium = Some((medium, vec![shaft], false));
-    // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening. And what
-    // is left of its light so far in.
+    // The way through it: a wall with no lit window in it lets light in by nine tenths of the opening.
     let thick = 80.0 * 0.9;
-    let gone = (395.0_f32 / 600.0 - 0.3) / (1.7 - 0.3);
+    // What is left of its light so far in: PT_SHAFT_FADE and PT_SHAFT_GONE of fog.wgsl.
+    let gone = ((395.0_f32 / 600.0 - 1.0) / (5.0 - 1.0)).clamp(0.0, 1.0);
     let left = 1.0 - gone * gone * (3.0 - 2.0 * gone);
     let truth = f64::from(medium.extinction * medium.albedo * 10.0 / (4.0 * PI) * thick * left * (-medium.extinction * 480.0).exp());
     for (name, post) in [("open", false), ("a post in it", true)] {

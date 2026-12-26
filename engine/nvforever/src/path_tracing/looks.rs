@@ -51,7 +51,7 @@ const UNDER: [(&str, f32); 15] = [
 
 /// And the picture's.
 fn under(p: &mut TonePreset) {
-    (p.exposure, p.post_saturation, p.shadows.gamma, p.lighting.night.sky) = (0.0, 1.1, 1.2, 0.005);
+    (p.exposure, p.contrast, p.post_saturation, p.shadows.gamma, p.lighting.night.sky) = (0.0, 1.0, 1.1, 1.2, 0.005);
 }
 
 pub(super) static LOOKS: [Look; 6] = [
@@ -114,7 +114,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("night-glow", 3.5),
             ("ambient", 0.25),
             ("day-grey", 0.85),
-            ("air-indoors", 1.5),
+            ("fog", 2.2),
         ],
         picture: |p| {
             p.exposure_periods = hours(-0.5, 0.05, -0.2, -0.65);
@@ -135,7 +135,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("low-sun-gain", 3.4),
             ("day-grey", 0.75),
             ("night-sky", 0.95),
-            ("air-indoors", 1.3),
+            ("fog", 2.0),
             ("air-noon", 1.6e-5),
             ("air-sky", 0.8),
         ],
@@ -161,7 +161,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("day-lamps", 0.8),
             ("sky", 2.6),
             ("air", 1.0),
-            ("air-indoors", 2.0),
+            ("fog", 3.0),
             ("air-room", 0.25),
             ("dust", 1.4),
         ],
