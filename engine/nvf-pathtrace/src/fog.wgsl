@@ -1012,7 +1012,7 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         // The slice's own dimming of its light, exactly (Hillaire).
         let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);
         let scatters = there.gain * (there.air * pt_fog.air.x + there.dust * pt_fog.dust_albedo.rgb);
-        let glows = mix(vec3(1.0), tint, 0.6) * (bank * pt_fog.bank.w);
+        let glows = max(mix(vec3(1.0), tint, pt_fog.sun_far.y), vec3(0.0)) * (bank * pt_fog.bank.w);
         sum += through * length_seen * scatters * shines;
         if bank > 0.0 {
             // Its own light, and the lamps' in its tint.

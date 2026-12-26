@@ -55,8 +55,9 @@ pub struct Bank {
     pub extinction: f32,
     /// The light it shines with by itself, as it shows where it hides everything.
     pub light: [f32; 3],
-    /// How much of the lamps' light it scatters on, in its own tint.
+    /// How much of the lamps' light it scatters on, and how much of its own tint that takes, 0 to 4 (over 1: further than its own hue).
     pub scatters: f32,
+    pub tints: f32,
     /// It thins above the ground by e every `height`; 0: nowhere.
     pub height: f32,
     /// Over how far from the eye it comes to be as dense as that.
@@ -100,6 +101,8 @@ pub struct Medium {
     pub wisps: f32,
     /// How bright smoke and dust drawn in it are against a white puff in the light there.
     pub smoke: f32,
+    /// How bright it is in a room at most, times what the game paints it, and how much of its opacity thin smoke keeps there.
+    pub smoke_room: [f32; 2],
     /// Dust in it: what a unit of the way takes at `ground`, the height over which it thins by e (0: none),
     /// how patchy it lies (0 to 1) and the share of the light met that it scatters on, by colour.
     pub dust: f32,
@@ -168,7 +171,7 @@ impl Medium {
         out[31] = self.beams.to_bits();
         let b = self.bank;
         let height = if b.height > 0.0 { 1.0 / b.height } else { 0.0 };
-        for (word, value) in out[32..].iter_mut().zip([b.near, b.extinction, height, b.scatters, b.light[0], b.light[1], b.light[2], self.halves.max(0.0), b.clear.max(0.0), b.turns.max(0.0), b.goes_on.clamp(0.0, 1.0), b.soft.max(0.0), self.sun.max(0.0), self.shafts.contrast.max(0.0), self.shafts.more.max(0.0), self.shafts.near, self.shafts.far.max(0.0)]) {
+        for (word, value) in out[32..].iter_mut().zip([b.near, b.extinction, height, b.scatters, b.light[0], b.light[1], b.light[2], self.halves.max(0.0), b.clear.max(0.0), b.turns.max(0.0), b.goes_on.clamp(0.0, 1.0), b.soft.max(0.0), self.sun.max(0.0), self.shafts.contrast.max(0.0), self.shafts.more.max(0.0), self.shafts.near, self.shafts.far.max(0.0), b.tints.clamp(0.0, 4.0), self.smoke_room[0].max(0.0), self.smoke_room[1].clamp(0.0, 1.0)]) {
             *word = value.to_bits();
         }
         out
@@ -532,7 +535,7 @@ mod tests {
     use crate::trace::tests::{EMPTY_LIBRARY, validated};
 
     const ROOM: Medium = Medium {
-        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, even: 0.15, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 }, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76], rays: 1.0, sun: 1.0, shafts: Shafts { contrast: 1.0, more: 1.0, near: 1000.0, far: 0.0 },
+        end: 4000.0, thins: 4000.0, near: 300.0, albedo: 0.95, extinction: 1.5e-4, phase: 0.5, height: 0.0, ground: 0.0, wisps: 0.6, smoke: 1.0, smoke_room: [1.0; 2], even: 0.15, room: 1.0, sky: 1.0, beams: 1.0, halves: 0.0, bank: Bank { near: 0.0, extinction: 0.0, light: [0.0; 3], scatters: 0.0, tints: 0.0, height: 0.0, clear: 0.0, turns: 0.0, goes_on: 0.0, soft: 0.0 }, dust: 1e-5, dust_height: 900.0, patches: 0.8, dust_albedo: [0.95, 0.88, 0.76], rays: 1.0, sun: 1.0, shafts: Shafts { contrast: 1.0, more: 1.0, near: 1000.0, far: 0.0 },
         pane_spread: 0.02, begins: 300.0, drift: [1.0, 2.0, 3.0],
         share: 0.08, quick_share: 0.25, candidates: 12,
     };

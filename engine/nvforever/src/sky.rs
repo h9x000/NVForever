@@ -4462,6 +4462,11 @@ pub fn tell_sky_colors(sky: Res<SkyState>, mut script: Option<ResMut<nvf_play::s
     rt.game.other.jg9.sky_colors = Some(sky.all_color_bytes());
 }
 
+/// Whether the fog stands so far off that there is none ([`NO_FOG_FAR`]): the No Interior Fog tweak, or a cell without one.
+pub(crate) fn fog_is_cleared(fog: &DistanceFog) -> bool {
+    matches!(fog.falloff, FogFalloff::Atmospheric { extinction, .. } if extinction.y >= NO_FOG_FAR)
+}
+
 /// Whether an interior cell's fog range is active.
 ///
 /// Cells whose effective fog range has `fog_far <= fog_near.max(0.0)` (most commonly
@@ -4512,9 +4517,10 @@ pub(crate) fn apply_cell_fog_scaled(
     let cleared = !fog_density.is_finite() || fog_density <= 1e-4;
     let scale = if cleared || fog_density == 1.0 { 1.0 } else { 1.0 / fog_density };
     if let Some(l) = sky.interior {
-        let color = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
+        let color = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref()));
         if interior_fog_active(l) && !cleared {
-            fog.color = color;
+            // What stands in the traced air is not laid over the picture beside.
+            fog.color = color.with_alpha(1.0 - crate::path_tracing::fog::room_share());
             let near = if scale == 1.0 { l.fog_near.max(0.0) } else { l.fog_near.max(0.0) * scale };
             let far = if no_interior_fog {
                 NO_FOG_FAR
@@ -4704,7 +4710,7 @@ pub fn update_sky(
         if let Ok((_, _, mut t)) = dome.single_mut() {
             t.scale = Vec3::ZERO;
         }
-        clear.0 = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear)));
+        clear.0 = to_color(crate::path_tracing::lights::indoor_air(l.fog_color.map(fnv_world::sky::srgb_to_linear), sky.interior_grade.as_ref()));
         let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
         ambient.color = crate::lights::display_ambient(shown(l.ambient));
         ambient.brightness = if preset_light.ambient == 1.0 { unit * INTERIOR_AMBIENT_SHARE } else { unit * INTERIOR_AMBIENT_SHARE * preset_light.ambient };
