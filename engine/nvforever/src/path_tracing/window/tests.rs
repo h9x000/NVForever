@@ -184,7 +184,8 @@ fn asked(w: &mut Window, asks: impl IntoIterator<Item = Ask>) {
 
 const CYBERPUNK: Chosen = Chosen::Look(2);
 
-/// Neutral is the owner's look of 2026-12-26, and the others stay as they were made over the numbers before it.
+/// Neutral is the owner's look of 2026-12-26 with a softer contrast, and the others stay as they were made over the
+/// numbers before it.
 #[test]
 fn neutral_is_the_owners_look_and_the_others_stay() {
     let owners = "look-post_saturation=1,softness=2,rays=1.8,night-sky=0.3,night-eyes=0.3,look-exposure=-0.2,sun=1.8,look-grade.shadows.gamma=1.05,ao-reach=200,ao=1.6,\
@@ -193,6 +194,12 @@ fn neutral_is_the_owners_look_and_the_others_stay() {
         let own = |name: &str| all().find(|r| r.name == name).unwrap_or_else(|| panic!("a row for {name}")).own;
         for (name, value) in pairs(owners) {
             assert!((own(&name) - value).abs() < 1e-6, "{name}: {}", own(&name));
+        }
+        // What the row's reset goes back to.
+        assert_eq!((own("look-contrast"), look::given().contrast), (0.9, 0.9));
+        for (k, l) in LOOKS.iter().enumerate().skip(1) {
+            looks::act(k, &[]);
+            assert_eq!((own("look-contrast"), look::given().contrast), (1.0, 1.0), "{}", l.id);
         }
         // GTA 6 has a sun and a sky of its own, and neither fog nor contact shade.
         looks::act(5, &[]);

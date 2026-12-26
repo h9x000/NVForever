@@ -411,8 +411,12 @@ picture's values; all are chosen by eye, and nothing is taken from the files of 
 - **Inspired by Resident Evil**: pale and dark, little light without a source, thick air, wide soft shadows.
 - **Inspired by GTA 6**: a strong sun under a blue sky, golden evenings, neon nights, the richest colours.
 
-In every look the contrast stays at 1 or below and the shadows are opened: above 1 the grade's contrast takes a dark
-corner below black [observed: the first round of tuning].
+The contrast of a look, and the window's row, is in stops round middle grey as the curve is given it, 0.18 (x / 0.18)^c
+(`TonePreset::contrast_in_stops`): black stays black and grey stays grey. A preset the player picked keeps the grade's own
+contrast, which turns round 0.5 in linear light, so that 1.01 already takes all below 0.005 to black [observed]. In
+every look it stays at 1 or below, and the shadows are opened. Neutral has 0.9 [design, by eye]: at night the desert's
+middle brightness goes from 7 to 12 of 255 and a store's front from 4 to 8, a room's from 28 to 34, noon's from 142 to 140,
+and the night sky stays black [observed]. The others keep 1.
 
 ## The run's choice
 
