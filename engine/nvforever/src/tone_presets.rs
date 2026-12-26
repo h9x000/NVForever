@@ -1559,7 +1559,7 @@ impl TonePreset {
     /// What Default is while path tracing acts (path_tracing/look.rs), built once. The game's
     /// grading was made for its flat light; traced light has a wide range and colours of its own.
     fn traced_static() -> &'static Self {
-        static TRACED: std::sync::LazyLock<TonePreset> = std::sync::LazyLock::new(crate::path_tracing::look::neutral);
+        static TRACED: std::sync::LazyLock<TonePreset> = std::sync::LazyLock::new(crate::path_tracing::look::plain);
         &TRACED
     }
 
