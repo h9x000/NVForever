@@ -44,6 +44,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if p.kind == PT_KIND_FOLIAGE {
         // Leaves sway in the picture and stand still in the structure.
         v.lift += 1.0;
+        pt_from_plant = true;
     }
     v.skip = select(0u, PT_MASK_PLAYER, p.kind == PT_KIND_FIRST_PERSON);
     v.diffuse_color = p.base * (1.0 - p.metallic);

@@ -56,11 +56,23 @@ struct Hue {
     most: f32,
 }
 
+impl Hue {
+    /// The factor of each channel that takes `colour`, of a mean of 1, towards this one and leaves its
+    /// luminance.
+    fn shift(&self, colour: Vec3, share: f32) -> Vec3 {
+        let shift = (self.colour / colour.max(Vec3::splat(1e-3))).powf(self.pull * share).clamp(Vec3::splat(1.0 - self.most), Vec3::splat(1.0 + self.most));
+        shift / luminance(colour * shift).max(1e-4)
+    }
+}
+
 /// The daylight colour of dusty concrete and plaster, a little warm [design].
 const GREY: Hue = Hue { colour: Vec3::new(1.04, 1.0, 0.90), pull: 0.25, most: 0.06 };
 /// The brown of weathered desert rock [design]. The game's pictures of it are nearly grey, as its yellow
 /// light did the rest; under a white sun they are pale.
 const BROWN: Hue = Hue { colour: Vec3::new(1.17, 0.98, 0.70), pull: 0.60, most: 0.15 };
+/// Dry desert soil, a very pale brown (Munsell 10YR 7/3) [design]. The landscape's pictures are nearly
+/// grey, as the game's yellow light did the rest; under a white sun they look like ash.
+const SOIL: Hue = Hue { colour: Vec3::new(1.28, 0.96, 0.60), pull: 0.60, most: 0.15 };
 
 /// Words of a mineral's path and their range, the first that fits. [documented] figures: "Materials -
 /// Light Reflecting Factors", engineeringtoolbox.com (rough concrete 20 to 30 %, light plaster 40 to
@@ -117,7 +129,7 @@ fn range(path: &str, class: Class) -> Option<Range> {
         Class::Wood => own(0.10, 0.35, 0.70),
         Class::VarnishedWood => own(0.08, 0.35, 0.80),
         Class::Tile => own(0.15, 0.65, 0.60),
-        Class::Foliage => own(0.06, 0.24, 0.80),
+        Class::Foliage | Class::Brush => own(0.06, 0.24, 0.80),
         // Cloth, hide and rubber come in every shade: only what is darker than any goes up [design].
         Class::Cloth => own(0.04, 0.60, 1.0),
         Class::Leather => own(0.03, 0.40, 1.0),
@@ -143,30 +155,41 @@ fn share() -> f32 {
 }
 
 /// The factor of all of the landscape's colours, near and far, of the run ([`set_ground`]).
-static GROUND: OnceLock<f32> = OnceLock::new();
+static GROUND: OnceLock<Vec3> = OnceLock::new();
 
-/// Works the landscape's factor out from its textures (`paths`, `stats` their texels): the mean, in the
-/// logarithm, of what each would have as a surface of its own. One for all, as up to seven of them are
+/// Works the landscape's factor out from its textures (`paths`, `stats` their texels): the middle one of
+/// what each would have as a surface of its own (a mean follows the few black heaps of rubble and makes
+/// the pale soils paler), and the way of their middle colour to [`SOIL`]. One for all, as up to seven of them are
 /// mixed at a point and other mixes lie across every cell's edge and in the distance: a factor each
 /// would draw those edges. Once in a run, before anything is drawn.
-pub fn set_ground(paths: &[String], stats: impl Fn(&str) -> Option<TexelStats>) -> f32 {
+pub fn set_ground(paths: &[String], stats: impl Fn(&str) -> Option<TexelStats>) -> Vec3 {
     *GROUND.get_or_init(|| ground_of(paths, stats, share()))
 }
 
-fn ground_of(paths: &[String], stats: impl Fn(&str) -> Option<TexelStats>, share: f32) -> f32 {
-    let factors: Vec<f32> = paths
+fn ground_of(paths: &[String], stats: impl Fn(&str) -> Option<TexelStats>, share: f32) -> Vec3 {
+    let (factors, colours): (Vec<f32>, Vec<Vec3>) = paths
         .iter()
         .filter_map(|path| {
-            let mean = stats(path)?.luminance;
-            Some(factor(mean, range(path, classify(path, Role::Thing, Some(Class::Mineral)))?, share).ln())
+            let texels = stats(path).filter(|texels| texels.luminance > 0.002)?;
+            let range = range(path, classify(path, Role::Thing, Some(Class::Mineral)))?;
+            Some((factor(texels.luminance, range, share), texels.colour / texels.luminance))
         })
-        .collect();
-    (factors.iter().sum::<f32>() / factors.len().max(1) as f32).exp()
+        .unzip();
+    if factors.is_empty() {
+        return Vec3::ONE;
+    }
+    let colour = Vec3::from_array([0, 1, 2].map(|i| middle(colours.iter().map(|c| c[i]).collect())));
+    SOIL.shift(colour, share) * middle(factors)
+}
+
+fn middle(mut of: Vec<f32>) -> f32 {
+    of.sort_by(f32::total_cmp);
+    (of[(of.len() - 1) / 2] + of[of.len() / 2]) / 2.0
 }
 
 /// The landscape's factor: 1 in a run without path tracing.
-pub fn ground() -> f32 {
-    GROUND.get().copied().unwrap_or(1.0)
+pub fn ground() -> Vec3 {
+    GROUND.get().copied().unwrap_or(Vec3::ONE)
 }
 
 fn factor(mean: f32, range: Range, share: f32) -> f32 {
@@ -183,7 +206,7 @@ pub fn correction(path: &str, class: Class, texels: &TexelStats) -> Vec4 {
     // The game's own pictures of the distant ground.
     if path.to_ascii_lowercase().replace('/', "\\").contains("landscape\\lod\\") {
         let factor = ground();
-        return if factor == 1.0 { Vec4::ZERO } else { Vec3::splat(factor).extend(pack([0.5, 1.0, 0.5])) };
+        return if factor == Vec3::ONE { Vec4::ZERO } else { factor.extend(pack([0.5, 1.0, 0.5])) };
     }
     correction_of(path, class, texels, share())
 }
@@ -204,10 +227,7 @@ fn correction_of(path: &str, class: Class, texels: &TexelStats, share: f32) -> V
     let contrast = if range.cracks > 1.0 { 1.0 + (range.cracks - 1.0) * share } else if shade > PAINTED_SHADE { (PAINTED_SHADE / shade).powf(pull).clamp(LEAST_CONTRAST, 1.0) } else { 1.0 };
     // A picture warmer than brown rock (Zion's) keeps its red.
     let white = match range.hue.filter(|hue| *hue == GREY || colour.x * hue.colour.z < colour.z * hue.colour.x) {
-        Some(Hue { colour: known, pull, most }) => {
-            let shift = (known / (colour / mean).max(Vec3::splat(1e-3))).powf(pull * share).clamp(Vec3::splat(1.0 - most), Vec3::splat(1.0 + most));
-            shift * (mean / luminance(colour * shift).max(1e-4))
-        }
+        Some(hue) => hue.shift(colour / mean, share),
         None => Vec3::ONE,
     };
     if factor == 1.0 && saturation == 1.0 && contrast == 1.0 && white.abs_diff_eq(Vec3::ONE, 0.004) {
@@ -318,10 +338,17 @@ mod tests {
             _ => Some(picture(0.10, Vec3::ONE, 0.0)),
         };
         // Soil at half its range's end goes up by the root of 2, a road within its own not at all.
-        assert!((ground_of(&paths, stats, 1.0) - 2f32.sqrt().sqrt()).abs() < 1e-3);
-        assert_eq!(ground_of(&paths, stats, 0.0), 1.0);
-        assert_eq!(ground_of(&[], stats, 1.0), 1.0);
-        assert_eq!(ground(), 1.0, "a run that did not ask");
+        let ground_now = ground_of(&paths, stats, 1.0);
+        assert!((luminance(ground_now) - (1.0 + 2f32.sqrt()) / 2.0).abs() < 1e-3, "{ground_now}");
+        // Grey ground turns to the brown of dry soil, a little.
+        assert!(ground_now.x > ground_now.y && ground_now.y > ground_now.z && ground_now.z > 0.8 * ground_now.y, "{ground_now}");
+        assert!(ground_of(&paths, stats, 0.0).abs_diff_eq(Vec3::ONE, 1e-5));
+        assert_eq!(ground_of(&[], stats, 1.0), Vec3::ONE);
+        assert_eq!(ground(), Vec3::ONE, "a run that did not ask");
+        // One black heap of rubble does not lift the soils.
+        let heap = [r"landscape\dirt01.dds", r"landscape\dirt02.dds", r"landscape\rubblepile03.dds"].map(String::from);
+        let stats = |path: &str| Some(picture(if path.contains("rubble") { 0.02 } else { 0.25 }, SOIL.colour, 0.0));
+        assert!(ground_of(&heap, stats, 1.0).abs_diff_eq(Vec3::ONE, 1e-2), "{}", ground_of(&heap, stats, 1.0));
     }
 
     #[test]

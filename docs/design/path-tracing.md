@@ -519,6 +519,9 @@ None of these has been run together with path tracing yet, but for the weathers 
   other water in water [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
+- Small dry plants let light through: a ray passes a blade of grass or placed brush by the chance `brush`
+  (0.95). Of a shrub's cards (a tree record's crown under 300 units) rays meet one in eight, and pass that by `twigs` (0.6).
+  A path that starts anywhere but on a plant passes half as often, so that they keep a shadow to stand in.
 - Panes of glass dim and tint the light that passes them; other blends without a cut cast no shadow (what no
   ray meets is counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - A bulb with a placed lamp is seen in near mirrors (roughness under 0.14, fading out to 0.24) with that lamp's
@@ -568,7 +571,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   rooms, times the raster's, and part of it at night).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
-  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
+  `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
   `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by

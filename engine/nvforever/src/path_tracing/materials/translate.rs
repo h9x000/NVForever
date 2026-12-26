@@ -8,14 +8,21 @@ use nvf_assets::nif_material::{Falloff, NifSurface};
 use nvf_assets::nif_spawn::BLEND_DEPTH_CUT;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
 use nvf_assets::texture::SOLID_ALPHA;
-use nvf_assets::surface_class::{is_skin, read_look, reads_env_mask};
+use nvf_assets::surface_class::{is_brush, is_skin, read_look, reads_env_mask};
 use nvf_assets::NifMaterial;
-use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_GLASS, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
+use nvf_pathtrace::layout::{self, FLAG_ALPHA_TEST, FLAG_CULL_BACK, FLAG_DISPLAY_COLORS, FLAG_DOUBLE_SIDED, FLAG_FLIP_NORMAL_Y, FLAG_GLASS, FLAG_SKIN, FLAG_SPECULAR_MASK, FLAG_THIN, FLAG_UNLIT, MATERIAL_FOLIAGE, MATERIAL_TERRAIN, NONE};
 use nvf_pathtrace::surface::{FLAG_AUTHORED, FLAG_EMISSIVE_ALONE, FLAG_EMISSIVE_PLAIN, FLAG_HOLES_INSIDE, GLTF_WORDS, TERRAIN_WORDS};
 
 /// The share of the light on a leaf that comes out on its other side [design: a thin leaf's rough
 /// share; the leaf cards, the distant trees and the placed plants alike].
 pub(crate) const LEAF_TRANSMISSION: f32 = 0.35;
+
+/// The chance that a ray passes a card of a small dry plant [design] (nvf-pathtrace material.wgsl
+/// `pt_thin_stops`).
+const BRUSH_PASSES: f32 = 0.95;
+/// The same of a shrub's crown, of whose cards rays meet one in eight (skin.wgsl `TWIGS_KEPT`): of all its
+/// cards as many pass as of the others.
+const TWIGS_PASS: f32 = 0.6;
 
 /// The least alpha of blended hair that a ray meets [design], and that is drawn while paths are traced.
 const HAIR_CUT: f32 = nvf_assets::nif_material::TRACED_CUT;
@@ -211,6 +218,9 @@ impl Nif<'_> {
             // An authored set keeps it: its numbers are of the surface, not of what lies under it.
             row.flags |= FLAG_SKIN;
         }
+        if is_brush(self.look.to_array()) {
+            thin(row, super::super::settings::tuned("brush", BRUSH_PASSES));
+        }
         if self.foliage {
             row.kind = MATERIAL_FOLIAGE;
             row.transmission = LEAF_TRANSMISSION;
@@ -310,6 +320,14 @@ impl Traced for crate::terrain::TerrainMaterial {
     }
 }
 
+/// Lets rays through the cards of a small dry plant. What has no cut is a solid body, not a card.
+fn thin(row: &mut layout::Material, passes: f32) {
+    if row.flags & FLAG_ALPHA_TEST != 0 {
+        row.flags |= FLAG_THIN;
+        row.spare[0] = passes;
+    }
+}
+
 fn leaves(base: &StandardMaterial) -> Option<Draft> {
     let mut out = plain_emission(standard(base, Blended(None))?);
     out.row.kind = MATERIAL_FOLIAGE;
@@ -319,7 +337,11 @@ fn leaves(base: &StandardMaterial) -> Option<Draft> {
 
 impl Traced for crate::tree::LeafMaterial {
     fn draft(&self) -> Option<Draft> {
-        leaves(&self.base)
+        let mut out = leaves(&self.base)?;
+        if self.extension.wind.motion.x > 0.0 {
+            thin(&mut out.row, super::super::settings::tuned("twigs", TWIGS_PASS));
+        }
+        Some(out)
     }
 }
 
@@ -332,7 +354,9 @@ impl Traced for crate::tree::BillboardMaterial {
 /// The plants' shade, burning and tint are in the vertices the scene grows (nvf-pathtrace grass.wgsl).
 impl Traced for crate::grass::GrassInstancedMaterial {
     fn draft(&self) -> Option<Draft> {
-        leaves(&self.base)
+        let mut out = leaves(&self.base)?;
+        thin(&mut out.row, super::super::settings::tuned("brush", BRUSH_PASSES));
+        Some(out)
     }
 }
 
@@ -591,7 +615,14 @@ mod tests {
         let m = crate::tree::LeafMaterial { base: StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), cull_mode: None, ..default() }, extension: default() };
         let d = m.draft().expect("solid");
         assert_eq!((d.row.kind, d.row.transmission, d.row.cutoff), (MATERIAL_FOLIAGE, LEAF_TRANSMISSION, 0.5));
-        assert_eq!(d.row.flags, FLAG_ALPHA_TEST | FLAG_EMISSIVE_PLAIN | FLAG_EMISSIVE_ALONE);
+        assert_eq!(d.row.flags, FLAG_ALPHA_TEST | FLAG_EMISSIVE_PLAIN | FLAG_EMISSIVE_ALONE, "a tree's crown stops what meets it");
+        let mut shrub = m.clone();
+        shrub.extension.wind.motion.x = 1.0;
+        let row = shrub.draft().expect("solid").row;
+        assert_eq!((row.flags & FLAG_THIN, row.spare[0], row.transmission), (FLAG_THIN, TWIGS_PASS, LEAF_TRANSMISSION));
+        // Without a cut it is no card but a body.
+        shrub.base.alpha_mode = AlphaMode::Opaque;
+        assert_eq!(shrub.draft().expect("solid").row.flags & FLAG_THIN, 0);
         let unlit = StandardMaterial { unlit: true, emissive: LinearRgba::WHITE, ..default() }.draft().expect("solid");
         assert_eq!(unlit.row.emissive, [0.0; 3]);
     }
