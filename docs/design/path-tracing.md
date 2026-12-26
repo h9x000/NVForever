@@ -155,6 +155,9 @@ Reconstruction or the upscaler.
 
 - **Smoke** drawn in it takes the light of the cells about it, kept over four times as many frames as the air's: one cell
   alone boils in thick smoke.
+  Outdoors it gets of a lamp's light what the ground would (`pt_fog_puff`) [design]: far off by the slant, near the lamp no
+  more than the ground under it, and of that half (`PT_FOG_PUFF`), but for what is close to a low fire. Mist far from a low torch hung bright over black ground [observed: Zion's Narrows by
+  night], and smoke by a street lamp's head was white [observed: Nipton]. The haze's halo is as it was. Not in a fog bank.
 - **Its colour is the light's.** A cell's own fog says how dusty the room is, never what colour. The sky's
   light in the air is mostly grey.
 - **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
