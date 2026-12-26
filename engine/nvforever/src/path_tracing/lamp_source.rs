@@ -749,6 +749,14 @@ pub(super) fn judge(
     sources.ease(dt);
 }
 
+/// What stands in a light's way: what stops a sound does, but for the game's see-through walls [observed: the gratings under
+/// the Divide's ceiling lamps].
+fn light_filter() -> fnv_phys::Filter {
+    let mut filter = nvf_play::occlusion::sound_filter();
+    filter.exclude_layers.insert(fnv_phys::layers::TRANSPARENT);
+    filter
+}
+
 /// Collect the lights and judge them.
 fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     let exposure = things.camera.single().ok().flatten().copied().unwrap_or_default().exposure();
@@ -804,7 +812,7 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     }
     // The same order whatever the tables': which way round a pair is asked goes by it.
     lamps.sort_by_key(|l| l.entity);
-    let filter = nvf_play::occlusion::sound_filter();
+    let filter = light_filter();
     let shown = &things.shown;
     let mut phys = things.phys.as_mut().map(|p| p.bypass_change_detection());
     let open = |from: Vec3, to: Vec3, own: Option<u32>| {
@@ -1027,6 +1035,13 @@ mod tests {
         assert_eq!(lone, [(4000.0, 1024.0), (60.0, 700.0), (10_000.0, 350.0), (2000.0, 120.0)], "the largest first, one for two flames of a fire, none before the size is known");
         assert_eq!(r.sources.lone_fires()[1].at.y, 50.0, "in the middle of its flame, as the game's hang 57 over a barrel's");
         assert_eq!(r.lamps.iter().map(|l| r.sources.fire_reach(l.entity)).collect::<Vec<_>>(), [0.0, 0.0, 560.0], "its own light reaches as far as one it would get");
+    }
+
+    /// The Divide's temple hangs its lamps over gratings.
+    #[test]
+    fn a_grating_does_not_hide_a_lamp_but_a_wall_does() {
+        let skipped = light_filter().exclude_layers;
+        assert!(skipped.contains(fnv_phys::layers::TRANSPARENT) && !skipped.contains(fnv_phys::layers::STATIC));
     }
 
     #[test]

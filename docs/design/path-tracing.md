@@ -292,7 +292,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   twice the raster's brightness indoors and four times outdoors, nearly half less coloured. Every lamp casts
   shadows, those the game marks as casting none too. Every object is in their way; only a fixture within 48
   units of its own lamp, and anything within 12, is passed (`lamp_ray.wgsl`), as the game hangs its lights
-  under or inside their models.
+  under or inside their models. A light belongs to a lamp it can see: what stops a sound is in the way, but not the game's see-through
+  walls, such as the gratings under the ceiling lamps of the Divide's temple (`lamp_source.rs` `light_filter`).
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
