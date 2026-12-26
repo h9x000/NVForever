@@ -37,6 +37,7 @@ pub(crate) mod materials;
 pub(crate) mod mirror;
 pub(crate) mod rr;
 pub(crate) mod scene;
+pub(crate) mod places;
 pub(crate) mod settings;
 pub(crate) mod shade;
 mod shine;

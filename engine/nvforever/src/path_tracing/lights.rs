@@ -31,6 +31,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use fnv_world::lighting::CellLighting;
 use nvf_pathtrace::layout::{self, Info, Lamp, INFO_SKY, INFO_WORDS, LAMP_WORDS};
 use std::f32::consts::PI;
 
@@ -227,6 +228,26 @@ const INDOOR_GREY: f32 = 0.9;
 const AIR_HUE: f32 = 1.25;
 /// And the room's own light, if it is neither blue nor violet (tune `room-hue`): Vault 22's walls are green by it.
 const ROOM_HUE: f32 = 0.6;
+/// How many stops darker a room is that has no daylight and is meant to be dark [design; the owner on Vault 22: a little darker]
+/// (tune `dark-rooms`): light bounces here where the original leaves the dark, so the floor and all that stands before a lamp
+/// is seen. A window's room is left as it is.
+pub(super) const DARK_ROOMS: f32 = 0.32;
+/// How strong the cell's own light is, in display values of 255 ([`own_light`]), up to which a room is such a one, and from which
+/// on it is not [observed: Vault 22 50, Big MT's hologram room and the prison 44; the Remnants bunker 61].
+const DARK_ROOM: (f32, f32) = (50.0, 57.0);
+/// And how bright its fog's colour is, from which on the air itself lights the room, and where that is wholly so
+/// [observed: a hotel lobby on the Strip, 134, was darker than the original's already; Vault 22 66].
+const PALE_FOG: (f32, f32) = (75.0, 100.0);
+/// How much greener a strongly green fog is, in steps [design; the owner on Vault 22: a little greener] (tune `green-fog`; 0: like any
+/// other fog): the whiter lamps shine in it and wash the green out. A step: so much more of its hue in its own light, and in the
+/// lamps' light in it.
+pub(super) const GREEN_FOG: f32 = 1.0;
+const GREEN_HUE: f32 = 0.2;
+const GREEN_TINT: f32 = 0.3;
+/// Which fog that is, by the cell's own colour: how far its weakest channel is under its green, and how far green is over both others
+/// [observed: Vault 22 0.65 and 0.19; not Vault 34, 0.61 and 0.10, which is green enough, nor the Westside's shops, 0.70 and 0.07,
+/// which turned yellow, nor the Divide's temple, 0.45].
+const GREEN: ((f32, f32), (f32, f32)) = ((0.5, 0.56), (0.11, 0.18));
 /// How far blue stands over green in a light, of its brightest part, where it begins to count as blue, and where it does wholly.
 const BLUE: (f32, f32) = (0.1, 0.3);
 /// Where green stands between red and blue in a blue fog that is violet, and in one that is not [observed: 0 in the saloon and
@@ -519,6 +540,7 @@ impl Lights<'_, '_> {
         let day = room_day(self.sky.as_deref(), self.emittance.as_deref());
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
+        let lamp_gain = lamp_gain * super::places::now().lamps;
         let fire = super::settings::tuned("outdoor-fire", OUTDOOR_FIRE);
         let large = super::settings::tuned("lone-fires", 1.0) > 0.0;
         let whites = Whites::now();
@@ -912,10 +934,47 @@ pub(crate) fn indoor_air(fog: [f32; 3], grade: Option<&fnv_world::imagespace::Ci
         return fog;
     }
     let share = super::settings::tuned("indoor-air", INDOOR_AIR) * dim_gain(fog);
+    let greener = green_step(fog);
     let tint = (1.0 - super::settings::game_grade()) * super::settings::tuned("air-tint", 1.0);
     let fog = grade.map_or(fog, |g| in_grade(fog, g, tint));
-    let keeps = super::settings::tuned("air-hue", AIR_HUE) * (1.0 - violet(fog));
-    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share)
+    let keeps = (super::settings::tuned("air-hue", AIR_HUE) + GREEN_HUE * greener) * (1.0 - violet(fog));
+    super::places::now().dye(greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share))
+}
+
+/// How strongly green a room's fog of this linear colour is, 0 to 1 ([`GREEN`]), times [`GREEN_FOG`]. 0 unless path tracing acts.
+fn green_step([r, g, b]: [f32; 3]) -> f32 {
+    if !super::on() || g <= 0.0 {
+        return 0.0;
+    }
+    let ((weak, strong), (even, over)) = GREEN;
+    let is = fnv_world::sky::smoothstep(weak, strong, 1.0 - r.min(b) / g) * fnv_world::sky::smoothstep(even, over, 1.0 - r.max(b) / g);
+    is * super::settings::tuned("green-fog", GREEN_FOG).max(0.0)
+}
+
+/// A cell's ambient light and half of its directional one, as the game lights a surface by them at the middle.
+fn own_light(cell: &CellLighting) -> f32 {
+    luma(cell.ambient.map(f32::from)) + 0.5 * luma(cell.directional.map(f32::from))
+}
+
+/// How far a cell is meant to be dark by its own light and its fog, 0 to 1 ([`DARK_ROOM`], [`PALE_FOG`]).
+fn meant_dark(cell: &CellLighting) -> f32 {
+    let fog = if crate::sky::interior_fog_active(*cell) { luma(cell.fog_color.map(f32::from)) } else { 0.0 };
+    (1.0 - fnv_world::sky::smoothstep(DARK_ROOM.0, DARK_ROOM.1, own_light(cell))) * (1.0 - fnv_world::sky::smoothstep(PALE_FOG.0, PALE_FOG.1, fog))
+}
+
+/// The stops the picture of the room the camera is in is brighter by: less than 0 in a dark one without a window ([`DARK_ROOMS`]).
+pub(crate) fn room_stops(sky: Option<&crate::sky::SkyState>, emittance: Option<&crate::emittance::EmittanceState>) -> f32 {
+    let (true, Some(sky)) = (super::on(), sky) else { return 0.0 };
+    let Some(cell) = sky.interior.as_ref() else { return 0.0 };
+    if emittance.is_some_and(|e| e.windows_daylight(sky).is_some()) {
+        return 0.0;
+    }
+    -super::settings::tuned("dark-rooms", DARK_ROOMS).max(0.0) * meant_dark(cell)
+}
+
+/// How much more than its hue the lamps' light takes in it.
+pub(super) fn green_tint(fog: [f32; 3]) -> f32 {
+    GREEN_TINT * green_step(fog)
 }
 
 /// How many times [`INDOOR_AIR`] a room's fog of this linear colour shines ([`DIM_FOG`]).
@@ -1255,7 +1314,7 @@ mod tests {
         let violet = [[55, 55, 94], [40, 40, 53]];
         crate::path_tracing::test_as(false, || {
             for fog in own.map(|c| c.map(fnv_world::sky::srgb_to_linear)) {
-                let (air, own) = (indoor_air(fog, None), greyed(fog, 1.0 - AIR_HUE).map(|v| v.max(0.0) * INDOOR_AIR * dim_gain(fog)));
+                let (air, own) = (indoor_air(fog, None), greyed(fog, 1.0 - AIR_HUE - GREEN_HUE * green_step(fog)).map(|v| v.max(0.0) * INDOOR_AIR * dim_gain(fog)));
                 assert!((0..3).all(|i| (air[i] - own[i]).abs() < 1e-6), "{fog:?}: {air:?}");
                 assert!(air[2].max(air[1]).max(air[0]) / luma(air) >= fog[2].max(fog[1]).max(fog[0]) / luma(fog), "{fog:?}: {air:?}");
             }
@@ -1264,6 +1323,50 @@ mod tests {
                 assert!((0..3).all(|i| (air[i] - grey[i]).abs() < 1e-6), "{fog:?}: {air:?}");
             }
         });
+    }
+
+    #[test]
+    fn only_a_strongly_green_fog_is_a_step_greener() {
+        let fog = |c: [u8; 3]| c.map(fnv_world::sky::srgb_to_linear);
+        assert_eq!(green_tint(fog([63, 70, 40])), 0.0, "off");
+        crate::path_tracing::test_as(false, || {
+            // Vault 22 and a cave of Zion's.
+            for c in [[63, 70, 40], [32, 53, 36]] {
+                assert!((green_tint(fog(c)) - GREEN_TINT * GREEN_FOG).abs() < 0.04, "{c:?}: {}", green_tint(fog(c)));
+            }
+            // Vault 34, the Westside's shops, the general store, the bunker, a shack, Big MT's weather station, the Divide's cave and
+            // temple, the saloon.
+            for c in [[54, 57, 34], [177, 183, 106], [69, 69, 50], [214, 234, 237], [72, 70, 55], [80, 57, 41], [32, 36, 28], [43, 54, 39], [55, 55, 94], [0, 0, 0]] {
+                assert_eq!(green_tint(fog(c)), 0.0, "{c:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_room_is_meant_dark_by_its_own_light() {
+        let cell = |ambient, directional| CellLighting {
+            ambient,
+            directional,
+            fog_color: [0; 3],
+            fog_near: 0.0,
+            fog_far: 0.0,
+            directional_rotation_xy: 0,
+            directional_rotation_z: 0,
+            directional_fade: 1.0,
+            fog_clip_dist: 0.0,
+            fog_power: 1.0,
+        };
+        // Vault 22, Big MT's hologram room and the prison; then the Remnants bunker, the Divide's temple and Vault 34.
+        for (a, d) in [([28, 28, 36], [44, 44, 20]), ([10, 35, 47], [23, 30, 21]), ([24, 35, 41], [18, 21, 27])] {
+            assert_eq!(meant_dark(&cell(a, d)), 1.0, "{a:?}");
+        }
+        for (a, d) in [([41, 46, 65], [32, 30, 21]), ([26, 35, 40], [57, 53, 34]), ([83, 83, 33], [46, 46, 46])] {
+            assert_eq!(meant_dark(&cell(a, d)), 0.0, "{a:?}");
+        }
+        // The lobby's light is as dark, but its fog is pale.
+        let lobby = CellLighting { fog_color: [134, 134, 128], fog_near: 64.0, fog_far: 6500.0, ..cell([31, 31, 45], [32, 30, 21]) };
+        assert_eq!(meant_dark(&lobby), 0.0);
+        assert_eq!(room_stops(None, None), 0.0);
     }
 
     #[test]

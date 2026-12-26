@@ -4554,13 +4554,16 @@ pub(crate) fn apply_cell_fog_scaled(
         } else {
             apply_sky_color_preset(sky.color(ColorType::Fog), sky_scale, sky_saturation)
         };
+        let fog_rgb = crate::path_tracing::places::now().dye(fog_rgb);
         fog.color = to_color(fog_rgb).with_alpha(if cleared { 0.0 } else { strength });
         // Keep the weather's unscaled near/far when `cleared` (the fog's alpha 0 turns it off);
         // the desert haze takes its reach from the weather's far itself (haze.rs
         // `reach_far_alpha`), whatever `fog_density` does to `be.y` here.
+        let power = crate::path_tracing::fog::weather_power(far, sky.fog_power());
+        let (near, far) = crate::path_tracing::fog::weather_range(near, far);
         let near = if scale == 1.0 { near.max(0.0) } else { near.max(0.0) * scale };
         let far = if scale == 1.0 { far } else { (far * scale).max(near + 1.0) };
-        fog.falloff = crate::fog::falloff(near, far, crate::path_tracing::fog::weather_power(far, sky.fog_power()), true, sky.emissive_scale() * emissive_mod);
+        fog.falloff = crate::fog::falloff(near, far, power, true, sky.emissive_scale() * emissive_mod);
     }
 }
 

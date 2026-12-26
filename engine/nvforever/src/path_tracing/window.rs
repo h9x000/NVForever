@@ -139,6 +139,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
             row("", "day-glow", "Windows' soft light by day", lights::DAY_GLOW, to(2.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
+            row("Places", "places", "Settings for single places", 1.0, Shown::Switch),
         ],
         1 => vec![
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
@@ -150,6 +151,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "dusk-grey", "Less colour in that shade", frame::DUSK_GREY, to(1.0)),
             row("", "softness", "Shadow softness", lights::SOFTNESS, to(8.0)),
             row("", "ambient", "Fill light in rooms", lights::AMBIENT_SHARE, to(3.0)),
+            row("", "dark-rooms", "Dark rooms darker, stops", lights::DARK_ROOMS, to(1.5)),
             row("", "room-floor", "Least fill light", 1.0, to(4.0)),
             row("", "shelter", "Fill light under cover outdoors", 1.0, to(4.0)),
             row("", "dark-eyes", "Eyes open in the dark", lights::DARK_EYES, to(6.0)),
@@ -164,6 +166,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("Volumetric light", "air", "All fog and dust", fog::AIR, to(6.0)),
             row("", "fog", "The game's own fog in rooms", fog::FOG, to(6.0)),
             row("", "indoor-air", "Its own light", lights::INDOOR_AIR, to(4.0)),
+            row("", "green-fog", "Greener where it is green", lights::GREEN_FOG, to(4.0)),
             row("", "air-indoors", "Dust in it", fog::AIR_INDOORS, to(8.0)),
             row("", "air-window", "Window shafts", fog::WINDOW, to(180.0)),
             row("", "air-panes", "Window shafts melt together", fog::PANE_SPREAD, to(0.2)),
@@ -661,6 +664,7 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
         }
         let shown = window.shown();
         s.status(&if window.held.is_some() { format!("Held against: {shown}") } else { shown }, Tone::Normal);
+        s.status(&super::places::said(), Tone::Dim);
         s.status("Shift+F11: path tracing on or off. Ctrl+F11: the next look.", Tone::Dim);
         if let Some(status) = &window.status {
             s.status(status, Tone::Bright);

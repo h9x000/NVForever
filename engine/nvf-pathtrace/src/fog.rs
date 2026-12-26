@@ -101,7 +101,8 @@ pub struct Medium {
     pub wisps: f32,
     /// How bright smoke and dust drawn in it are against a white puff in the light there.
     pub smoke: f32,
-    /// How bright it is in a room at most, times what the game paints it, and how much of its opacity thin smoke keeps there.
+    /// How bright it is in a room at most, times what the game paints it, and how much of its opacity thin smoke has, there and
+    /// outdoors.
     pub smoke_room: [f32; 2],
     /// Dust in it: what a unit of the way takes at `ground`, the height over which it thins by e (0: none),
     /// how patchy it lies (0 to 1) and the share of the light met that it scatters on, by colour.
@@ -171,7 +172,7 @@ impl Medium {
         out[31] = self.beams.to_bits();
         let b = self.bank;
         let height = if b.height > 0.0 { 1.0 / b.height } else { 0.0 };
-        for (word, value) in out[32..].iter_mut().zip([b.near, b.extinction, height, b.scatters, b.light[0], b.light[1], b.light[2], self.halves.max(0.0), b.clear.max(0.0), b.turns.max(0.0), b.goes_on.clamp(0.0, 1.0), b.soft.max(0.0), self.sun.max(0.0), self.shafts.contrast.max(0.0), self.shafts.more.max(0.0), self.shafts.near, self.shafts.far.max(0.0), b.tints.clamp(0.0, 4.0), self.smoke_room[0].max(0.0), self.smoke_room[1].clamp(0.0, 1.0)]) {
+        for (word, value) in out[32..].iter_mut().zip([b.near, b.extinction, height, b.scatters, b.light[0], b.light[1], b.light[2], self.halves.max(0.0), b.clear.max(0.0), b.turns.max(0.0), b.goes_on.clamp(0.0, 1.0), b.soft.max(0.0), self.sun.max(0.0), self.shafts.contrast.max(0.0), self.shafts.more.max(0.0), self.shafts.near, self.shafts.far.max(0.0), b.tints.clamp(0.0, 4.0), self.smoke_room[0].max(0.0), self.smoke_room[1].clamp(0.0, 4.0)]) {
             *word = value.to_bits();
         }
         out

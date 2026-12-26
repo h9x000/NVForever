@@ -1,0 +1,14 @@
+# Single places while path tracing acts: what the general rules leave wrong there (places.rs).
+#
+#   plugin | form id | square | settings | note
+#
+# form id: the room's or the worldspace's, in hex, as the plugin that adds it has it, without the load order's first two digits.
+# square:  x,y of one square outdoors; empty for a room or a whole worldspace. A square's line counts in place of its world's.
+# settings, any of them; what is not named is as the general rules have it:
+#   light=0.8        the picture's brightness, times this (0.25 to 4)
+#   fog=1.5          how much fog, times this (0 to 8)
+#   color=6e8c4a     the fog's hue, in hex; it stays as bright
+#   color-share=0.5  how far the fog's own hue goes over to that one (0 to 1; 1 where a color is given alone)
+#   smoke=0.7        how thick smoke and mist are, times this (0 to 4); a fire's thick smoke stays as it is
+#   lamps=1.2        the lamps, times this (0 to 8)
+# note: in our own words.

@@ -2542,8 +2542,9 @@ pub(crate) fn apply_preset(
     state: Res<TonePresets>,
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     sky: Option<Res<crate::sky::SkyState>>,
+    emittance: Option<Res<crate::emittance::EmittanceState>>,
     mut was_studio: Local<bool>,
-    mut last_exposure: Local<Option<f32>>,
+    mut last: Local<(Option<f32>, f32)>,
     mut cams: Query<(Ref<FlyCam>, &mut ColorGrading, Option<&mut Tonemapping>)>,
 ) {
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
@@ -2552,9 +2553,13 @@ pub(crate) fn apply_preset(
     let state_changed = state.is_changed() || studio_changed;
     let (interior, sun_elev) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), s.sun_elevation()));
     let preset = state.effective_for_scene_ref(in_studio);
-    let want_exposure = preset.resolve_exposure(interior, sun_elev);
-    let exposure_changed = !preset.exposure_periods.is_empty()
-        && last_exposure.is_none_or(|prev| (prev - want_exposure).abs() > 1e-4 || (prev == 0.0) != (want_exposure == 0.0));
+    // A room meant to be dark is a little darker with path tracing, and a place may have a setting of its own.
+    let room = crate::path_tracing::lights::room_stops(sky.as_deref(), emittance.as_deref()) + crate::path_tracing::places::stops();
+    let want_exposure = preset.resolve_exposure(interior, sun_elev) + room;
+    let (last_exposure, last_room) = *last;
+    let exposure_changed = room != last_room
+        || !preset.exposure_periods.is_empty()
+            && last_exposure.is_none_or(|prev| (prev - want_exposure).abs() > 1e-4 || (prev == 0.0) != (want_exposure == 0.0));
     let mut linear_tonemap = None;
     let mut shown = false;
     let mut updated_exposure = false;
@@ -2570,7 +2575,8 @@ pub(crate) fn apply_preset(
             continue;
         }
         let linear = *linear_tonemap.get_or_insert_with(crate::lights::linear_tonemap_active);
-        let (want_grading, want_tm) = camera_look_at(&state, in_studio, linear, interior, sun_elev);
+        let (mut want_grading, want_tm) = camera_look_at(&state, in_studio, linear, interior, sun_elev);
+        want_grading.global.exposure += room;
         if *grading != want_grading {
             *grading = want_grading;
         }
@@ -2588,7 +2594,7 @@ pub(crate) fn apply_preset(
         shown = true;
     }
     if updated_exposure {
-        *last_exposure = Some(want_exposure);
+        *last = (Some(want_exposure), room);
     }
 }
 
