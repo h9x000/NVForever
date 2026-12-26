@@ -314,7 +314,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   colour is two fifths of the way to grey (`day-white`), or a room without lamps is all gold. A room without a window has no day. Bounced light is
   0.85 times as strong then, for a clear step from what a window reaches to what it does not. The indoor exposure is
   -0.4 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
-  at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass, and the windows
+  at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass (a flickering one too: `shine.rs` `dark`), and the windows
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
   3840x2160 [measured: the saloon, the store]; of the surfaces a path meets later only a third ask for it
   (`PT_WINDOWS_ASKED`), for the others too.
