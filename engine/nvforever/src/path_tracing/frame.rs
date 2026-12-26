@@ -56,9 +56,9 @@ pub(super) const DUSK_SHADOWS: f32 = 3.0;
 /// At 4 stops, light twice as strong is still at least 1.23 times as bright: a lamp's falloff stays.
 const SHADE_DARK: f32 = 0.03;
 /// The share of a room's stops left where daylight falls in, whose contrast with the dark is the room's look, and the
-/// light of it a cell of the light cache, on the mean, at which half of the rest is taken.
+/// share of the light cache's cells it lights at which half of the rest is taken.
 const ROOM_SHADOWS_DAY: f32 = 0.33;
-const ROOM_DAYLIGHT: f32 = 0.002;
+const ROOM_DAYLIGHT: f32 = 0.003;
 /// EV sooner the eye opens for each stop of that ([`eyes_sooner`]).
 const ROOM_EYES: f32 = 0.12;
 const DUSK_EYES: f32 = 0.3;

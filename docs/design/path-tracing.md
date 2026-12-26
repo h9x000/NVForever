@@ -513,8 +513,10 @@ path tracing at its start; no row of the settings page. A game control bound to 
   or moon's on a surface that faces them, or 6 times the mean where that is more. Below 0.03 of the mean nothing rises
   further: black stays dark. It acts outdoors. In a room nothing is lowered, since lamps and windows are its sun:
   **Lift dark places in rooms** raises the darkest by that many stops, dim light (`SHADE_DARK`) by half of them and
-  the lit places hardly. Where daylight falls into the room only a third of the stops is left, by how much of it the
-  cells hold on the mean (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. **Lift
+  the lit places hardly. Where daylight falls into the room only a third of the stops is left, by the share of the
+  cells it lights (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. That share
+  settles in the first seconds in a room and then holds still until the daylight is clearly another: which cells
+  there are changes with the paths, and the picture would breathe with them. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
   bright sky; it is nothing by day and by night. Where one of the two acts the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
@@ -630,7 +632,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
   `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
-  `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and
+  `room-daylight` (the share of a room's light cache cells lit by daylight that takes half of what daylight takes of
+  `room-shadows`; 0: none does) and
   `room-shadows-day` (the share left),
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
