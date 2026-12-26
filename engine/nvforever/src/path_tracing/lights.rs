@@ -533,6 +533,7 @@ impl Lights<'_, '_> {
         let day = room_day(self.sky.as_deref(), self.emittance.as_deref());
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
+        let lamp_gain = lamp_gain * super::places::now().lamps;
         let fire = super::settings::tuned("outdoor-fire", OUTDOOR_FIRE);
         let large = super::settings::tuned("lone-fires", 1.0) > 0.0;
         let whites = Whites::now();
@@ -911,7 +912,7 @@ pub(crate) fn indoor_air(fog: [f32; 3], grade: Option<&fnv_world::imagespace::Ci
     let tint = if super::settings::game_grade() { 0.0 } else { super::settings::tuned("air-tint", 1.0) };
     let fog = grade.map_or(fog, |g| in_grade(fog, g, tint));
     let keeps = (super::settings::tuned("air-hue", AIR_HUE) + GREEN_HUE * greener) * (1.0 - violet(fog));
-    greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share)
+    super::places::now().dye(greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share))
 }
 
 /// How strongly green a room's fog of this linear colour is, 0 to 1 ([`GREEN`]), times [`GREEN_FOG`]. 0 unless path tracing acts.

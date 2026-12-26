@@ -87,6 +87,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("room-bounce", 1.0),
             ("dark-rooms", 0.0),
             ("green-fog", 0.0),
+            ("places", 0.0),
             // Much light from nowhere, and no corner darker for it.
             ("ambient", 3.0),
             ("ao", 0.0),
@@ -369,7 +370,7 @@ mod tests {
     /// A name nobody asks for would do nothing, and say nothing.
     #[test]
     fn a_looks_numbers_are_asked_for() {
-        let readers = [include_str!("lights.rs"), include_str!("fog.rs"), include_str!("materials.rs"), include_str!("settings.rs"), include_str!("frame.rs"), include_str!("window.rs")].concat();
+        let readers = [include_str!("lights.rs"), include_str!("fog.rs"), include_str!("materials.rs"), include_str!("settings.rs"), include_str!("frame.rs"), include_str!("window.rs"), include_str!("places.rs")].concat();
         for look in &LOOKS {
             for (name, value) in look.numbers.iter().chain(&UNDER) {
                 assert!(readers.contains(&format!("\"{name}\"")), "{}: {name}", look.id);

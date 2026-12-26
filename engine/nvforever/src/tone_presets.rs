@@ -2528,8 +2528,8 @@ pub(crate) fn apply_preset(
     let state_changed = state.is_changed() || studio_changed;
     let (interior, sun_elev) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), s.sun_elevation()));
     let preset = state.effective_for_scene_ref(in_studio);
-    // A room meant to be dark is a little darker with path tracing.
-    let room = crate::path_tracing::lights::room_stops(sky.as_deref(), emittance.as_deref());
+    // A room meant to be dark is a little darker with path tracing, and a place may have a setting of its own.
+    let room = crate::path_tracing::lights::room_stops(sky.as_deref(), emittance.as_deref()) + crate::path_tracing::places::stops();
     let want_exposure = preset.resolve_exposure(interior, sun_elev) + room;
     let (last_exposure, last_room) = *last;
     let exposure_changed = room != last_room

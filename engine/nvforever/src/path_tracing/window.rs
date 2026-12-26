@@ -139,6 +139,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("Glowing things", "glow", "Signs, screens, fire", materials::GLOW, to(64.0)),
             row("", "day-glow", "Windows' soft light by day", lights::DAY_GLOW, to(2.0)),
             row("", "night-glow", "More at night", lights::NIGHT_GLOW, to(8.0)),
+            row("Places", "places", "Settings for single places", 1.0, Shown::Switch),
         ],
         1 => vec![
             row("Shadows", "shadow", "Shadow strength", 1.0, to(1.0)),
@@ -660,6 +661,7 @@ fn ui(ctx: &egui::Context, window: &mut Window) -> Vec<RowInfo> {
         }
         let shown = window.shown();
         s.status(&if window.held.is_some() { format!("Held against: {shown}") } else { shown }, Tone::Normal);
+        s.status(&super::places::said(), Tone::Dim);
         s.status("Shift+F11: path tracing on or off. Ctrl+F11: the next look.", Tone::Dim);
         if let Some(status) = &window.status {
             s.status(status, Tone::Bright);

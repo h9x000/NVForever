@@ -551,6 +551,13 @@ path tracing at its start; no row of the settings page. A game control bound to 
 - **Save** writes the look, what F4 shows and the numbers to `path-tracing-window.txt` in NVForever's home, read at the
   next start. The numbers are also logged at each close, as the aid `..._TUNE=` below takes them.
 
+**Single places** (`path_tracing/places.rs`, `places.txt`): a room, a worldspace or one square of it that the general rules leave
+too bright, too clear or in the wrong colour has a line in the table: factors on the picture's brightness (`light`), the amount of fog
+(`fog`), smoke (`smoke`) and lamps (`lamps`), and a hue for the fog (`color`, `color-share`). A place is known by the plugin that adds it and its form
+id there, so a line whose plugin is not loaded does nothing. The settings hold with the place's first picture; between two squares they go
+over in three seconds. F11 "Settings for single places" (`places`) switches them off, and the window's foot says the present place as a line of
+the table begins. The Vanilla-like look has none.
+
 The tab **Scene** (`path_tracing/window/scene.rs`):
 
 - **My look 1 to 3** keep what is seen, the look with one's changes, and are written to the file at once.
@@ -641,6 +648,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   is as it was).
 - `NVF_PLAY_DEBUG_PATH_TRACING_SCENE=`: rays through the world straight to the picture, to check the scene
   (`scene/view.rs`); `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`: what the scene holds and costs, in the log.
+- `NVF_PLAY_DEBUG_PATH_TRACING_PLACES=<file>`: a file as `places.txt`, whose lines count before the table's; read again
+  whenever it is saved.
 - `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,

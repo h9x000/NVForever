@@ -296,10 +296,12 @@ fn pt_mirror_smoke(world: vec3<f32>, eye: vec3<f32>, color: vec4<f32>, adds: boo
     let light = pt_mirror_puff(world, eye);
     var lit = sqrt(clamp(color.rgb, vec3(0.0), vec3(1.0))) * mix(light, vec3(pt_luminance(light)), PT_MIRROR_PUFF_GREY);
     var thick = color.a;
-    if (pt_info.flags & PT_INFO_SKY) == 0u && pt_mirror_fog.curve.z > 0.0 {
-        let room = pt_mirror_fog.rest[7];
-        lit *= min(room.z * pt_luminance(color.rgb) / max(pt_luminance(lit), 1e-6), 1.0);
-        thick *= mix(room.w, 1.0, smoothstep(PT_MIRROR_THIN.x, PT_MIRROR_THIN.y, color.a));
+    if pt_mirror_fog.curve.z > 0.0 {
+        let place = pt_mirror_fog.rest[7];
+        if (pt_info.flags & PT_INFO_SKY) == 0u {
+            lit *= min(place.z * pt_luminance(color.rgb) / max(pt_luminance(lit), 1e-6), 1.0);
+        }
+        thick = min(thick * mix(place.w, 1.0, smoothstep(PT_MIRROR_THIN.x, PT_MIRROR_THIN.y, color.a)), 1.0);
     }
     return vec4(lit * air.a + select(air.rgb, vec3(0.0), adds), thick);
 }
