@@ -367,7 +367,8 @@ fn pt_fog_any_way(view: vec3<f32>) -> PtAirWay {
     return out;
 }
 
-struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, quick: bool, glow: bool }
+// `puff`: the share of it that smoke gets.
+struct PtAirLight { light: vec3<f32>, dir: vec3<f32>, reach: f32, quick: bool, glow: bool, puff: f32 }
 
 // `half_width`: half the cell's width. Nearer than that the light is no brighter: a cell beside a bulb would
 // flash as its point moves.
@@ -387,7 +388,34 @@ fn pt_fog_lamp(lamp: PtLamp, p: vec3<f32>, view: vec3<f32>, half_width: f32) -> 
     out.reach = d;
     out.light = pt_lamp_light(lamp, lamp.position - out.dir * held) * pt_fog_phase(dot(out.dir, view));
     out.quick = (lamp.flags & PT_LAMP_QUICK) != 0u;
+    out.puff = pt_fog_puff(lamp, held, out.dir);
     return out;
+}
+
+// The share of a lamp's light that smoke and mist get outdoors, `held` as far from it, which lies toward `dir`
+// [design]: what the ground there would. Far from a low lamp the ground gets it at a slant, a puff from every side: mist
+// hung bright over black ground by a torch [observed: Zion's Narrows by night]. And beside a street lamp's head smoke was
+// white [observed: Nipton]: no more than the ground under the lamp gets, which by a camp fire is next to it. Both come in
+// smoothly, so that drifting smoke shows no ring. A fog bank has a rule of its own.
+const PT_FOG_SLANT: f32 = 150.0;
+// And of that a share, but for what is close to a low lamp: a puff is drawn twice as bright as white is (fog.rs `smoke`),
+// for thin smoke by day, while the ground is far from white [observed: a smoke column 350 units beside a street lamp].
+const PT_FOG_PUFF: f32 = 0.5;
+
+fn pt_fog_puff(lamp: PtLamp, held: f32, dir: vec3<f32>) -> f32 {
+    if (pt_info.flags & PT_INFO_SKY) == 0u || pt_fog.bank.y > 0.0 {
+        return 1.0;
+    }
+    let near = held * held;
+    let height = clamp(lamp.position.y - pt_fog.drift.w, 0.0, 0.5 * lamp.range);
+    let low = max(height, PT_FOG_SLANT);
+    let rises = held * dir.y;
+    let slant = sqrt(min(length(vec2(low * low, rises * rises)) / length(vec2(low * low, near)), 1.0));
+    // As far off, but where the ground under the lamp is farther, as that.
+    let far = sqrt(length(vec2(near, height * height)));
+    let least = pt_luminance(pt_lamp_light(lamp, lamp.position - dir * far)) / max(pt_luminance(pt_lamp_light(lamp, lamp.position - dir * held)), 1e-6);
+    let off = far * far / (far * far + PT_FOG_SLANT * PT_FOG_SLANT);
+    return slant * min(least, 1.0) * mix(1.0, PT_FOG_PUFF, off);
 }
 
 // A prepared point of a glowing surface.
@@ -398,6 +426,7 @@ fn pt_fog_glow(point: PtGlow, p: vec3<f32>, view: vec3<f32>, half_width: f32) ->
     out.reach = to.reach;
     out.light = to.light * (pt_fog.room * pt_fog_phase(dot(to.dir, view)));
     out.glow = true;
+    out.puff = 1.0;
     return out;
 }
 
@@ -496,7 +525,7 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         }
         out.light += found;
         let share = pt_fog_phase(dot(kept.dir, view)) * select(1.0, pt_fog.room, kept.glow);
-        out.mean += found / (4.0 * PT_PI * max(share, 1e-4));
+        out.mean += found * (kept.puff / (4.0 * PT_PI * max(share, 1e-4)));
         out.quick = quick > 0.2 * total;
     }
 
