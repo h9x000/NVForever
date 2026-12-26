@@ -45,6 +45,10 @@ fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mas
     return vec3(f32(pt_visible(origin, dir, tmin, tmax, mask)));
 }
 
+fn pt_first(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> f32 {
+    return pt_closest(origin, dir, tmin, tmax, mask).t;
+}
+
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool {
     return true;
 }

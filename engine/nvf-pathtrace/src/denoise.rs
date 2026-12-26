@@ -156,7 +156,7 @@ impl Composite {
         crate::scoped(device, "pt_composite", || {
             let label = Some("pt_composite");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source: wgpu::ShaderSource::Wgsl(composite_text().into()) });
-            let layout = Entries::new(ShaderStages::FRAGMENT).floats(4).textures(1, TextureSampleType::Depth).floats(2).uniform().volume().sampler().layout(device, "pt_composite");
+            let layout = Entries::new(ShaderStages::FRAGMENT).floats(4).textures(1, TextureSampleType::Depth).floats(2).uniform().volume().sampler().floats(1).layout(device, "pt_composite");
             let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
             let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
             let pipeline = |blend| {
@@ -185,7 +185,7 @@ impl Composite {
         let mut own = vec![frame.as_entire_binding()];
         own.extend(surfaces.targets.iter().chain([&surfaces.depth, &light[0], &light[1]]).map(|v| BindingResource::TextureView(v)));
         let air = air.unwrap_or(&self.clear);
-        own.extend([air.row.as_entire_binding(), BindingResource::TextureView(&air.sum), BindingResource::Sampler(&air.sampler)]);
+        own.extend([air.row.as_entire_binding(), BindingResource::TextureView(&air.rest), BindingResource::Sampler(&air.sampler), BindingResource::TextureView(&air.rays)]);
         let own = group(device, "pt_composite", &self.layout, own);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("pt_composite"),

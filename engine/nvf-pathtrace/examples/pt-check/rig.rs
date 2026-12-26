@@ -353,7 +353,7 @@ impl Run<'_> {
         encoder.write_timestamp(&self.queries, 2);
         if let Some((medium, _, alone)) = &self.medium {
             self.fog.write(&self.rig.gpu.queue, medium, Some(&self.windows), first || *alone);
-            self.rig.fogger.record(device, &mut encoder, &frame, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], (&self.depth, Some(&self.windows)), &mut self.fog);
+            self.rig.fogger.record(device, &mut encoder, &frame, [&scene.scene, &scene.arrays, &self.rig.tracer.aim().group(device, &scene.listed)], (&self.depth, self.size, Some(&self.windows)), &mut self.fog);
         }
         encoder.write_timestamp(&self.queries, 3);
         let shown = match light {
