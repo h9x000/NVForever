@@ -502,6 +502,10 @@ fn record(
     mut ctx: RenderContext,
 ) {
     let (entity, buffer, prepass) = view.into_inner();
+    if frame.is_none() {
+        // Nothing is traced: the grid's memory is given back.
+        *air = AirWork::default();
+    }
     let Some(frame) = frame.filter(|f| f.view == entity && f.traced) else { return };
     let Some(medium) = seen.medium else {
         (air.fog, air.of) = (None, None);
