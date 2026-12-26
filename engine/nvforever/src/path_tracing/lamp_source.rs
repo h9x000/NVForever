@@ -260,15 +260,17 @@ struct Placed {
     fire_coloured: bool,
     /// The shining part or the bulb that shine.rs found for it, and that lamp's reference.
     part: Option<(Vec3, u32)>,
+    /// That lamp has no other light.
+    sole: bool,
     real_part: f32,
 }
 
 impl Placed {
     /// Whether the part found for it may be what it shines from: a light named as a filler has to be a small
     /// one right by it, for the wide ones only happen to hang near a lamp [observed: the saloon's
-    /// lanterns have lights named as ambient, of a range of 81].
+    /// lanterns have lights named as ambient, of a range of 81], or the only one that lamp has.
     fn may_be_of(&self, part: Vec3) -> bool {
-        !self.filler || (self.range <= FILLER_RANGE && part.distance(self.at) <= super::shine::NEAR)
+        !self.filler || self.sole || (self.range <= FILLER_RANGE && part.distance(self.at) <= super::shine::NEAR)
     }
 }
 
@@ -792,6 +794,7 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
             named_fire,
             fire_coloured,
             part: things.pairs.as_ref().and_then(|p| p.part_of(entity)),
+            sole: things.pairs.as_ref().is_some_and(|p| p.sole(entity)),
             real_part: 1.0,
         });
     }
@@ -911,7 +914,7 @@ mod tests {
         }
 
         fn lamp(&mut self, at: Vec3, power: f32, stage: bool) {
-            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, filler: stage, fire: false, named_fire: false, fire_coloured: false, part: None, real_part: 1.0 });
+            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, filler: stage, fire: false, named_fire: false, fire_coloured: false, part: None, sole: false, real_part: 1.0 });
         }
 
         /// The lights as given, with a wall at x = `wall`.

@@ -49,7 +49,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::Exposure;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshTag;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
@@ -318,6 +318,8 @@ struct Pair {
     glass: Option<u32>,
     /// Far under it: only if nothing is between.
     far: bool,
+    /// The light is named as a filler, but it is the only one that this lamp has.
+    sole: bool,
     long: bool,
 }
 
@@ -331,8 +333,15 @@ fn choose(at: Vec3, reach: f32, filler: bool, parts: &[Part]) -> Option<Pair> {
         let down = |p: &&Part| p.spot.as_ref().is_none_or(|(.., s)| s.out.y < -0.8);
         parts.iter().filter(down).filter_map(|p| Some((below(at, p.middle, p.wide, p.deep)?, p))).min_by(first)
     };
-    let pair = |p: &Part, far: bool| Pair { reference: p.reference, at: p.middle, bulb: p.spot, glass: p.glass, far, long: p.long };
+    let pair = |p: &Part, far: bool| Pair { reference: p.reference, at: p.middle, bulb: p.spot, glass: p.glass, far, sole: false, long: p.long };
     near.map(|(_, p)| pair(p, false)).or_else(|| if filler { None } else { over().map(|(_, p)| pair(p, true)) })
+}
+
+/// Of the fillers by lamps that have no other light, with their distance: the nearest to each lamp.
+fn soles(mut fillers: Vec<(f32, Entity, Pair)>) -> Vec<(Entity, Pair)> {
+    fillers.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut has = HashSet::new();
+    fillers.into_iter().filter(|(.., p)| has.insert(p.reference)).map(|(_, lamp, p)| (lamp, Pair { sole: true, ..p })).collect()
 }
 
 /// Whether a part of these half sides is a long tube.
@@ -483,6 +492,11 @@ impl Shines {
     /// The middle of the part found for `lamp`, and that lamp's reference.
     pub(super) fn part_of(&self, lamp: Entity) -> Option<(Vec3, u32)> {
         self.lamps.get(&lamp).map(|p| (p.at, p.reference))
+    }
+
+    /// Whether `lamp` is the only light of the lamp found for it, though it is named as a filler.
+    pub(super) fn sole(&self, lamp: Entity) -> bool {
+        self.lamps.get(&lamp).is_some_and(|p| p.sole)
     }
 
     /// Another number when the pairs changed.
@@ -643,11 +657,22 @@ impl Shines {
             let own = || {
                 let (shape, at) = fixture?;
                 let reference = things.references.get(shape).ok()?.0;
-                self.of.contains_key(&reference).then(|| Pair { reference, at, bulb: None, glass: None, far: false, long: parts.iter().any(|p| p.reference == reference && p.long) })
+                self.of.contains_key(&reference).then(|| Pair { reference, at, bulb: None, glass: None, far: false, sole: false, long: parts.iter().any(|p| p.reference == reference && p.long) })
             };
             if let Some(pair) = choose(at.translation(), reach, things.sources.filler(lamp), &parts).or_else(own) {
                 self.lamps.insert(lamp, pair);
             }
+        }
+        // A lamp that shines and has no other light has the filler right by or under it [observed: 654 of the interiors'
+        // ceiling lamps, the Divide's hospital lamps among them].
+        let taken: HashSet<u32> = self.lamps.iter().filter(|(lamp, _)| !things.sources.filler(**lamp)).map(|(_, p)| p.reference).collect();
+        let fillers = things.lamps.iter().filter(|(lamp, ..)| things.sources.filler(*lamp)).filter_map(|(lamp, at, ..)| {
+            let at = at.translation();
+            let pair = choose(at, NEAR, false, &parts).filter(|p| !taken.contains(&p.reference))?;
+            Some((at.distance(pair.at), lamp, pair))
+        });
+        for (lamp, pair) in soles(fillers.collect()) {
+            self.lamps.insert(lamp, pair);
         }
         if self.lamps != before {
             self.state = self.state.wrapping_add(1);
@@ -762,6 +787,8 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
             (None, None) => continue,
         };
         let Some(pair) = shines.lamps.get(&lamp).copied().filter(|p| !p.far || things.sources.by_part(lamp)) else { continue };
+        // A lamp's only light shines from it in rooms too.
+        let lifts = lifts || (pair.sole && tuned("lamp-lift", 1.0) > 0.0);
         let shine = if things.sources.flame(lamp) || shines.burns(lamp) { flames } else { shine };
         // The colour the tracer gives it (lights.rs).
         let light = whites.lamp(lamp_light(color.to_linear(), intensity, exposure), if things.sources.flame(lamp) { Source::Flame } else { shines.source(lamp) });
@@ -1027,6 +1054,15 @@ mod tests {
         for at in [Vec3::X * 160.0, Vec3::Y * -100.0, Vec3::Y * 500.0] {
             assert_eq!(of(at, false), None, "{at}");
         }
+    }
+
+    /// The Divide's hospital lamps have a light named as a fill, and gave a third of it.
+    #[test]
+    fn a_lamps_only_light_is_its_own_though_named_a_filler() {
+        let tube = Part { middle: Vec3::Y * 300.0, wide: Vec3::new(120.0, 8.0, 10.0), reference: 9, spot: None, glass: None, long: true, deep: UNDER.1 };
+        let [near, far] = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
+        let of = |y: f32| choose(Vec3::Y * y, NEAR, false, &[tube]).unwrap();
+        assert_eq!(soles(vec![(200.0, far, of(100.0)), (140.0, near, of(160.0))]), [(near, Pair { sole: true, ..of(160.0) })]);
     }
 
     #[test]

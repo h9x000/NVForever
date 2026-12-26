@@ -49,6 +49,10 @@ const NEAR: f32 = 0.035;
 /// A colour read as less than this is a red light, not a lamp: the line itself ends in red. The deep orange
 /// of the game's fires (255, 110, 20) is read as 1400 K, a red sign as 1000 to 1200 K.
 const EMBER: f32 = 1300.0;
+/// One read as less than this, by no flame, is coloured on purpose and stays so [observed: the lights of glowing
+/// mushrooms and emergency lamps (255, 128, 0), Vault 21's (237, 121, 16), Zion's caves are read as 1400 to 1700 K; the
+/// game's orange lamps, (255, 147, 0) to (255, 200, 130), as 1800 to 2800].
+const TINTED: f32 = 1750.0;
 
 const TABLE: (f32, f32, usize) = (1000.0, 12_000.0, 111);
 
@@ -122,17 +126,23 @@ fn chroma([r, g, b]: [f32; 3]) -> [f32; 2] {
 /// The temperature of the hot lamp whose light is nearest to the game's `light`, for a camera balanced for
 /// `balance`; none for a coloured light.
 fn temperature(light: [f32; 3], balance: f32) -> Option<f32> {
+    read(light).map(|k| k.min(COLDEST * balance).max(DIM))
+}
+
+/// The temperature the game's `light` is read as; none for one off the line or at its red end.
+fn read(light: [f32; 3]) -> Option<f32> {
     let [u, v] = chroma(light);
     let off = |i: &usize| (READ[*i][0] - u).hypot(READ[*i][1] - v);
     let nearest = (0..TABLE.2).min_by(|a, b| off(a).total_cmp(&off(b)))?;
     let read = TABLE.0 + 100.0 * nearest as f32;
-    (read >= EMBER && off(&nearest) <= NEAR).then(|| read.min(COLDEST * balance).max(DIM))
+    (read >= EMBER && off(&nearest) <= NEAR).then_some(read)
 }
 
 /// The temperature of the game's `light` by what it shines from; none for a coloured light.
 fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
     match source {
         Source::Flame => Some(FLAME),
+        _ if read(light).is_some_and(|k| k < TINTED) => None,
         Source::Bulb => temperature(light, balance).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
         Source::Tube | Source::Unknown => temperature(light, balance),
     }
@@ -201,6 +211,21 @@ mod tests {
         assert!(of(white, Source::Tube, 3200.0).unwrap() > a);
         assert_eq!(of(neon, Source::Bulb, 3200.0), None, "a green bulb is green");
         assert_eq!(of(white, Source::Flame, 3200.0), Some(FLAME));
+    }
+
+    /// The light of glowing mushrooms in the Divide's caves was a lamp's pale yellow.
+    #[test]
+    fn a_deep_orange_light_keeps_its_colour_unless_a_flames() {
+        let linear = |c: [u8; 3]| c.map(|v| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+        for source in [Source::Bulb, Source::Tube, Source::Unknown] {
+            for c in [[255, 128, 0], [237, 121, 16], [232, 99, 0], [255, 130, 36]] {
+                assert_eq!(colour(linear(c), source, BALANCE), None, "{c:?} {source:?}");
+            }
+            for c in [[255, 147, 0], [251, 149, 36], [255, 200, 130], [215, 190, 115]] {
+                assert!(colour(linear(c), source, BALANCE).is_some(), "{c:?} {source:?}");
+            }
+        }
+        assert!(colour(linear([255, 128, 0]), Source::Flame, BALANCE).is_some());
     }
 
     #[test]

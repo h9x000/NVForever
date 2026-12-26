@@ -661,9 +661,27 @@ impl Whites {
     pub(super) fn lamp(&self, light: [f32; 3], from: Source) -> [f32; 3] {
         match self.balance.and_then(|balance| super::kelvin::colour(light, from, balance)) {
             Some(hot) => hot.map(|v| v * luma(light)),
-            None => greyed(light, self.grey),
+            None => greyed(light, self.grey * if self.balance.is_some() { tinted(light) } else { 1.0 }),
         }
     }
+}
+
+/// How much colour a light lacks to be coloured on purpose, from none to all of it, and the share of `lamp-white` that is
+/// left for one [observed: a white lamp's light with a tint lacks up to 0.8 of its weakest channel; glowing mushrooms',
+/// Vault 21's orange and blue and red alarms lack 0.86 to 1, and were shown pink or white].
+const COLOURED: (f32, f32, f32) = (0.8, 0.95, 0.25);
+
+/// The share of `lamp-white` that is for this light: less for one coloured on purpose, but not for a yellow one, which
+/// turns lemon.
+fn tinted(light: [f32; 3]) -> f32 {
+    let most = light.into_iter().fold(f32::MIN_POSITIVE, f32::max);
+    let rise = |from: f32, to: f32, x: f32| {
+        let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let lacks = 1.0 - light.into_iter().fold(most, f32::min) / most;
+    let yellow = rise(0.55, 0.8, light[0].min(light[1]) / most);
+    1.0 - (1.0 - COLOURED.2) * rise(COLOURED.0, COLOURED.1, lacks) * (1.0 - yellow)
 }
 
 /// `light` as bright, `share` of the way to grey.
@@ -990,6 +1008,22 @@ mod tests {
         assert_eq!(fire_share(2.0, 10.0), 2.0, "the tune's");
     }
 
+    /// The mushrooms' orange light was pink, and Vault 21's nearly white.
+    #[test]
+    fn a_light_coloured_on_purpose_keeps_its_colour_and_a_tint_goes() {
+        let linear = |c: [u8; 3]| c.map(|v| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+        for c in [[255, 128, 0], [237, 121, 16], [255, 0, 0], [0, 155, 206]] {
+            assert!((tinted(linear(c)) - COLOURED.2).abs() < 0.01, "{c:?}: {}", tinted(linear(c)));
+        }
+        // The temple's fill, a greenish white, a lemon yellow, white.
+        for c in [[85, 134, 174], [171, 182, 107], [201, 207, 0], [255, 255, 255]] {
+            assert!(tinted(linear(c)) > 0.95, "{c:?}: {}", tinted(linear(c)));
+        }
+        let whites = Whites { balance: Some(crate::path_tracing::kelvin::BALANCE), grey: LAMP_WHITE };
+        let [r, g, b] = whites.lamp(linear([255, 128, 0]), Source::Unknown);
+        assert!((0.2..0.4).contains(&(g / r)) && b / r < 0.1, "an orange, not a pink: {r} {g} {b}");
+    }
+
     /// Street lights' lights hung in the air beside the pole.
     #[test]
     fn a_light_moved_up_into_its_lamp_lights_the_ground_as_before() {
@@ -1201,7 +1235,8 @@ mod tests {
         let lamp = by_heat.lamp(warm, Source::Bulb);
         assert!((luma(lamp) - luma(warm)).abs() < 1e-3 && lamp != by_hand.lamp(warm, Source::Bulb));
         assert_eq!(by_hand.lamp(warm, Source::Flame), greyed(warm, 0.5));
-        assert_eq!(by_heat.lamp(neon, Source::Bulb), greyed(neon, 0.5));
+        assert_eq!(by_heat.lamp(neon, Source::Bulb), greyed(neon, 0.5 * COLOURED.2), "coloured on purpose");
+        assert_eq!(by_hand.lamp(neon, Source::Bulb), greyed(neon, 0.5));
         let flame = by_heat.lamp(warm, Source::Flame);
         assert!(flame[2] / flame[0] < lamp[2] / lamp[0], "a flame is redder: {flame:?} {lamp:?}");
         assert_eq!(by_heat.lamp([0.0; 3], Source::Unknown), [0.0; 3]);

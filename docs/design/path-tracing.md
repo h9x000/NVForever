@@ -279,8 +279,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
-  lamps of the same model; long tubes may be whiter. One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
-  grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  lamps of the same model; long tubes may be whiter. One that lies away from the line, or toward its red end under 1750 K and by no flame (neon, coloured glass, glowing mushrooms, Vault 21's orange), keeps its own colour, `lamp-white` of the way to
+  grey (a quarter of that where the colour is strong and not yellow), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
   fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
