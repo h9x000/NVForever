@@ -38,7 +38,7 @@ fn pt_cache_resolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
 // A cell's part in the mean of the light in the shade: every cell counts alike, as they grow with the distance to
 // the eye, and the less the more of its light is the sun's.
 fn pt_shade_count(slot: u32, c: PtCached) {
-    if !pt_shade_on() || c.key == 0u || c.samples < PT_CACHE_LEAST {
+    if !pt_shade_on() || c.key == 0u || c.samples == 0u {
         return;
     }
     let level = min(c.rest + pt_frame.shade_fill, PT_CACHE_MOST);
@@ -47,12 +47,18 @@ fn pt_shade_count(slot: u32, c: PtCached) {
     }
     let all = pt_luminance(vec3(unpack2x16float(c.rg), unpack2x16float(c.b & 0xffffu).x)) + pt_frame.shade_fill;
     let share = saturate(level / max(all, 1e-6));
-    let made = vec4(vec3(sqrt(level), pow(level, 0.5 * (1.0 - pt_frame.shade)), 1.0) * share, clamp(all - level, 0.0, 1.0));
+    // Daylit by what of its light is daylight, dark counting as light: neither a cell in a sunbeam nor a trace of sky
+    // on a black one says more than one cell can.
+    let day = max(all - level, 0.0);
+    let daylit = day / max(day + level + pt_frame.shade_dark, 1e-6);
+    // Its other light is known after some samples, daylight from the first; and cells few paths come to, as a daylit
+    // room's next door, would else come to count one by one for many seconds, and the picture darken with them.
+    let ripe = f32(c.samples >= PT_CACHE_LEAST);
+    let made = array<f32, PT_SHADE_WORDS>(ripe * share * sqrt(level), ripe * share * pow(level, 0.5 * (1.0 - pt_frame.shade)), ripe * share, daylit, 1.0);
     // Rounded by chance, so that dim light is not lost.
     let by_chance = f32(pt_hash(slot ^ pt_hash(pt_frame.frame)) >> 8u) / 16777216.0;
-    let words = vec4<u32>(made * PT_SHADE_UNIT + by_chance);
     for (var i = 0u; i < PT_SHADE_WORDS; i++) {
-        atomicAdd(&pt_shade_group[i], words[i]);
+        atomicAdd(&pt_shade_group[i], u32(made[i] * PT_SHADE_UNIT + by_chance));
     }
 }
 
