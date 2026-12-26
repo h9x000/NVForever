@@ -7,7 +7,8 @@
 // the sky and unlit shapes, whose colour in the picture is all there is.
 //
 // Target 0 (Rgb10a2Unorm): rg the shading normal, octahedral; b the perceptual roughness; a the
-//   mark / 3: surface_buffer.wesl `MARK_PT_SKIN` on a person's skin, else 0.
+//   mark / 3: surface_buffer.wesl `MARK_PT_SKIN` on a person's skin, `MARK_PT_ROUND` on what
+//   else moves with a body (cloth, armour, hair), else 0.
 // Target 1 (Rgba8Unorm): r the reflectance (F0 = 0.16 r^2 (1 - metallic) + base x metallic); g the
 //   fog's share of light added to this pixel; b the share of the diffuse light that goes through
 //   (foliage); a the kind / 3 (surface_buffer.wesl `KIND_*`).

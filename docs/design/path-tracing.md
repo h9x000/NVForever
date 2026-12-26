@@ -388,6 +388,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   deepened.
 - **Skin** (`nvf-pathtrace/src/scatter.wgsl`): light spreads under it and comes through where it is thin; the mark
   is `nvf_surface_0`'s alpha, `PT_FLAG_SKIN` in the tables.
+- **Cloth, armour and hair** on a body (the same alpha at 2/3): what the eye sees of them is lit from a point raised to
+  the round shape the vertex normals describe, as skin is (`pt_rounded`), so a low sun does not show their triangles.
 - **The camera** (`look.rs`): AgX with opened shadows (nothing sinks to black), an exposure for day, sunset, night and
   indoors, and bloom, with the image space's own glow strength although its grade rests (`glow_hdr`). It stands in for the preset Default alone; one the player picked is used as it is, and
   Toggle Visual Preset still shows the plain picture.
