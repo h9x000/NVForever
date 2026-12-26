@@ -242,7 +242,8 @@ Reconstruction or the upscaler.
   Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear. Not in rooms.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
-  water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
+  water has). What is as far off as the pixel's own depth takes the fine rays there, as the composite does; what stands nearer
+  takes the coarse cells' sum. Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
   Flat clouds whose high-noon colour a weather left unset (black; 48 of FalloutNV.esm's 63 weathers have such a
   layer) keep the day's (`lights.rs` `unset_noon`), not a black deck in a bright sky (gWastelandCloudy).
 - **The night sky is generated** (`path_tracing/stars.rs`, nvf-pathtrace `night_sky.wgsl`; row "Night sky", on). In
