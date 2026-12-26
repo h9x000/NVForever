@@ -106,10 +106,13 @@ pub(super) const SHAFTS: f32 = 1.0;
 /// with a low sun and at night. The open land has no more of it. By day the shafts stand out by the first: more air
 /// greyed the trees between them.
 const SHAFT_CONTRAST: [f32; 3] = [5.0, 3.0, 3.0];
-const SHAFT_AIR: [f32; 3] = [0.5, 0.5, 1.3];
+const SHAFT_AIR: [f32; 3] = [0.5, 0.5, 3.0];
 /// Over how far the moon's light in the air goes to a half [design]: its shafts stand among the trees at hand, and
 /// from there on it only made a grey disc of a third of the sky.
 const MOON_HALVES: f32 = 1200.0;
+/// How bright its light in the air is beside the real [design, by eye]: with all of it a low moon in a clear night hid the
+/// hill, the sign and the petrol station behind it [observed: Goodsprings, 04:55]; with half its shafts still stand out.
+const MOON_AIR: f32 = 0.5;
 /// How far from the eye they are told, half as much there.
 const SHAFT_NEAR: f32 = 2500.0;
 /// Over how far the low sun's air thins to a half, and on from there [design]: the rays that are seen stand within some
@@ -442,7 +445,7 @@ impl Place<'_, '_> {
                 near: tuned("shaft-near", SHAFT_NEAR),
                 far: if night > 0.0 { tuned("air-moon-halves", MOON_HALVES) / night } else { 0.0 },
             };
-            let medium = Medium { end, rays, sun: tuned("air-sun", 1.0).max(1e-4), shafts, thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount * (1.0 + (tuned("dust-low-sun", 1.0) - 1.0) * low), dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
+            let medium = Medium { end, rays, sun: (tuned("air-sun", 1.0) * (1.0 + (tuned("air-moon", MOON_AIR) - 1.0) * night)).max(1e-4), shafts, thins: THINS + (0.8 * end - THINS).max(0.0) * low, near: 600.0, extinction, phase: tuned("air-forward", FORWARD + (LOW_FORWARD - FORWARD) * low).min(0.95), even: tuned("air-even", EVEN + (LOW_EVEN - EVEN) * low), height: HEIGHT, ground: kept.ground, room: tuned("air-sky", SKY_LIGHT) * (1.0 + (LOW_SKY_LIGHT - 1.0) * low) / rays.max(0.1), dust: dust([day, dusk, night], wind.w, clear, haze) * amount * (1.0 + (tuned("dust-low-sun", 1.0) - 1.0) * low), dust_height: tuned("dust-height", DUST_HEIGHT), share: tuned("air-share", OUTDOOR_SHARE), sky: 1.0 + (tuned("air-night-sky", NIGHT_SKY_LIGHT) - 1.0) * night, bank, halves: if low > 0.0 { tuned("air-low-halves", LOW_HALVES) / low } else { 0.0 }, ..common };
             (medium, world.map_or(1, |w| w.world.max(1)), wind.truncate() * (10.0 + 90.0 * wind.w))
         };
         // The noise repeats nowhere near: a session's drift stays small enough for its lattice.

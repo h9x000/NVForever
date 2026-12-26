@@ -184,10 +184,11 @@ Reconstruction or the upscaler.
   times the picture, eight places a cell, then spread both ways): smooth, so the power of it is. Asked at a few fixed places
   for every pixel instead, it went in steps, and the power made streaks and blocks of them through the moon's whole glow
   [observed: Goodsprings, 04:55].
-  Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 1.3 by the
+  Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 3 by the
   moon; more by day greyed the trees between the shafts). In the open all of it is 1 and no more air lies over the land.
   The moon's light in the air goes to a half 1,200 units off and by the square from there (`air-moon-halves`): from the air
-  far off came a grey disc round the moon. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
+  far off came a grey disc round the moon. It is half as bright as it would be (`air-moon`): with all of it a low moon hid the
+  hill and the houses under it on a clear night. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
   (`PT_SUN_SOFT`, and wider toward the sun): with hard shadows the shafts through needles flickered as the sun went on. `shafts` ("Shafts of sun and moon" in
   the window) is the strength of both, 0: by the shadows alone. `air-sun` is the sun's part in the air, to see it apart.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
@@ -652,7 +653,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
   `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `fog-bank-clear`, `fog-bank-turns`,
   `fog-bank-soft`, `air-low-halves`, `dust-low-sun`, `shafts` (0: by the shadows alone), `shaft-contrast`, `shaft-air`,
-  `air-moon-halves`, `beam-wide`, `beam-narrow`,
+  `air-moon-halves`, `air-moon`, `beam-wide`, `beam-narrow`,
   `shaft-near`, `air-sun`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
