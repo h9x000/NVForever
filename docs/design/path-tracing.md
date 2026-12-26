@@ -517,8 +517,10 @@ path tracing at its start; no row of the settings page. A game control bound to 
   the lit places hardly. Where daylight falls into the room only a third of the stops is left, by how much of it the
   cells hold on the mean (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
-  bright sky; it is nothing by day and by night. The light under cover does not count there, as it lies on everything
-  and would halve the stops, and the darkest light loses up to half of its colour (`dusk-grey`). Where one of the two acts the eye (eye_adapt.rs) opens a little
+  bright sky, and **Lift shade at night** more mildly under the moon; by day it is nothing (`land_shade`, frame.rs). Dim
+  light there is `DUSK_DARK` and `NIGHT_DARK`. While the low sun still lights much of the land a tenth of the lift is left there, as in
+  rooms with daylight (`DUSK_DAYLIGHT`), until the sun is all but down (`DUSK_ALONE`). The light under cover does not count there, as it lies on everything
+  and would halve the stops, and the darkest light loses up to half of its colour (`dusk-grey`). In rooms and at dusk the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
   bright enough for the eye to rest stays as it is. Not for what glows, the air, water, glass and smoke. The first
   person's arms have cells of their own that go with the eye.
@@ -630,10 +632,10 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
-  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `dusk-far`, `dusk-grey`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
+  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `night-shadows`, `dusk-far`, `dusk-grey`, `shadow-dark`, `dusk-dark` and `night-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
   `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and
-  `room-shadows-day` (the share left),
+  `room-shadows-day` (the share left), `dusk-daylight` and `dusk-shadows-day` (the same outdoors under a low sun),
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
   `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by

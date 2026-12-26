@@ -454,6 +454,8 @@ struct Seen {
     glow_gain: f32,
     /// The share of `PtFrame::bounce_gain`.
     bounce: f32,
+    /// How much it is night outdoors, 0 to 1.
+    night: f32,
 }
 
 type LampParts<'a> = (
@@ -595,6 +597,7 @@ impl Lights<'_, '_> {
         }
 
         let mut info = Info::default();
+        let mut dark = 0.0;
         // To the tracer 0 is "as it is".
         let mut glow_gain = (1.0 + (super::settings::tuned("day-glow", DAY_GLOW) - 1.0) * day).max(1e-3);
         // One directional light: the brightest, where a frame has the old place's and the new's.
@@ -624,6 +627,7 @@ impl Lights<'_, '_> {
             } else {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
+                dark = night;
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
                 // How dark our own look shows the sky is not how little it sheds.
                 let shown = self.looks.as_deref().and_then(|l| l.traced_ref()).map_or(1.0, |l| l.lighting.resolve(false, sky.sun_elevation()).sky);
@@ -656,7 +660,7 @@ impl Lights<'_, '_> {
         }
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
-        Some(Seen { lamps, shining, info, glow_gain, bounce: by_day.bounce })
+        Some(Seen { lamps, shining, info, glow_gain, bounce: by_day.bounce, night: dark })
     }
 }
 
@@ -872,6 +876,7 @@ pub(crate) struct LightTable {
     lamp_words: Vec<u32>,
     glow_gain: f32,
     bounce: f32,
+    night: f32,
     watch: super::steps::Steps,
     /// Goes up when the light changed at once.
     pub(super) steps: u32,
@@ -896,8 +901,8 @@ const SHELTER_TAKEN: f32 = 0.5;
 pub(super) enum ShadeOf {
     /// `fill`: the brightness of the light no cell of the light cache holds.
     Room { fill: f32 },
-    /// `dusk`: how much it is sunrise or sunset, 0 to 1.
-    Land { dusk: f32, fill: f32 },
+    /// `dusk`, `night`: how much it is sunrise or sunset, and night, 0 to 1.
+    Land { dusk: f32, night: f32, fill: f32 },
 }
 
 impl LightTable {
@@ -909,7 +914,7 @@ impl LightTable {
             Some(flags) if flags & INFO_SKY == 0 => ShadeOf::Room { fill: AMBIENT_TAKEN * luma(ambient) },
             // Outdoors the third word is the dusk's share, less than nothing after sunset (`Info::ambient`). Its first
             // half is the late afternoon, whose sun still lights the land.
-            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(2), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
+            _ => ShadeOf::Land { dusk: ambient[2].abs(), night: self.night, fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
         }
     }
 
@@ -996,7 +1001,7 @@ fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, clouds: Res<su
     }
     quick(&seen.lamps, &mut now.lamps);
     *seen = now;
-    (table.glow_gain, table.bounce) = (seen.glow_gain, seen.bounce);
+    (table.glow_gain, table.bounce, table.night) = (seen.glow_gain, seen.bounce, seen.night);
     let eye = lights.camera.single().map_or(Vec3::ZERO, |(at, ..)| at.translation());
     table.steps += u32::from(table.watch.step(&clear, &seen.lamps, seen.glow_gain, clouds.level(), eye.to_array()));
     table.spent = started.elapsed();
@@ -1463,7 +1468,7 @@ mod tests {
 
     #[test]
     fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
-        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0, bounce: 1.0 };
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0, bounce: 1.0, night: 0.0 };
         let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
         assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
         assert_eq!(f32::from_bits(lamps[0]), 904.0);

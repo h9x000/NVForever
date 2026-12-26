@@ -50,9 +50,21 @@ pub(super) const CONTACT_REACH: f32 = 70.0;
 pub(super) const SHADOW_CONTRAST: f32 = 0.6;
 /// The tunes `room-shadows` and `dusk-shadows` [design]: stops the darkest places rise besides, in a room, and outdoors
 /// while the sun is low and all the land lies in shade under a bright sky. Light as bright as
-/// [`SHADE_DARK`] rises half as much; the light under cover outdoors, 0.05, does not count.
+/// [`SHADE_DARK`] rises half as much; the light under cover outdoors, 0.05, does not count. `night-shadows`: the same by
+/// night, milder, so that what the moon shines on stays well above it. The light that rises half as much there:
+/// `dusk-dark` and `night-dark`.
 pub(super) const ROOM_SHADOWS: f32 = 4.0;
-pub(super) const DUSK_SHADOWS: f32 = 3.0;
+pub(super) const DUSK_SHADOWS: f32 = 4.0;
+const DUSK_DARK: f32 = 0.1;
+pub(super) const NIGHT_SHADOWS: f32 = 2.0;
+const NIGHT_DARK: f32 = 0.02;
+/// As [`ROOM_SHADOWS_DAY`] and [`ROOM_DAYLIGHT`], for the land while the low sun still lights much of it: its light is
+/// seen in the shade too, which at 18:45 came out as bright as the walls in the sun. [measured: 0.6 and more in
+/// Goodsprings then, 0.1 in a valley before the sun is over its hills]
+const DUSK_SHADOWS_DAY: f32 = 0.1;
+const DUSK_DAYLIGHT: f32 = 0.3;
+/// How far it is dusk where that begins to count less, and where it counts no more: the sun is all but down.
+const DUSK_ALONE: (f32, f32) = (0.75, 0.95);
 /// The tune `dusk-grey` [design]: how far the darkest light in that shade goes to grey, 0 to 1. The eye sees little colour
 /// in the dark, and a dark pure red is black.
 pub(super) const DUSK_GREY: f32 = 0.5;
@@ -309,6 +321,39 @@ pub(crate) fn eyes_sooner() -> f32 {
     if super::on() { f32::from_bits(EYES_SOONER.load(Ordering::Relaxed)) } else { 0.0 }
 }
 
+/// How the land's shade is raised at an hour: `stops` for the darkest, half of them for light as bright as `half`, `grey`
+/// of its colour gone, and the eye opens `sooner` by so many EV.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LandShade {
+    stops: f32,
+    half: f32,
+    grey: f32,
+    sooner: f32,
+    /// `PtFrame::shade_day` and `shade_by_day`: where the low sun lights much of the land, less of the stops is left.
+    day: f32,
+    by_day: f32,
+}
+
+/// `dusk`, `night`: how much it is either, 0 to 1. What the dusk leaves is the night's.
+fn land_shade(dusk: f32, night: f32) -> LandShade {
+    let night = night * (1.0 - dusk);
+    let at_dusk = dusk * tuned("dusk-shadows", DUSK_SHADOWS).clamp(0.0, 5.0);
+    let at_night = night * tuned("night-shadows", NIGHT_SHADOWS).clamp(0.0, 5.0);
+    let (first, last) = (tuned("dusk-dark", DUSK_DARK).max(1e-4), tuned("night-dark", NIGHT_DARK).max(1e-4));
+    let share = if dusk + night > 0.0 { night / (dusk + night) } else { 0.0 };
+    let spared = share.max(((dusk - DUSK_ALONE.0) / (DUSK_ALONE.1 - DUSK_ALONE.0)).clamp(0.0, 1.0));
+    LandShade {
+        stops: at_dusk + at_night,
+        // Evenly to the eye: the two lie far apart.
+        half: first * (last / first).powf(share),
+        grey: dusk * tuned("dusk-grey", DUSK_GREY).clamp(0.0, 1.0),
+        // At night the eye is as far open as it goes.
+        sooner: at_dusk * tuned("dusk-eyes", DUSK_EYES).clamp(0.0, 1.0),
+        day: if dusk > 0.0 { tuned("dusk-daylight", DUSK_DAYLIGHT).max(0.0) } else { 0.0 },
+        by_day: spared + (1.0 - spared) * tuned("dusk-shadows-day", DUSK_SHADOWS_DAY).clamp(0.0, 1.0),
+    }
+}
+
 /// The weight of a frame of so many milliseconds in the mean the shade's light is drawn to.
 fn shade_rate(ms: f32) -> f32 {
     1.0 - (-ms / (1000.0 * SHADE_SECONDS)).exp()
@@ -404,21 +449,24 @@ fn prepare(
     // The shaders read 0 as not given, and a row at 0 asks for none.
     frame.bounce_gain = (frame.bounce_gain * lights.bounce()).max(1e-3);
     frame.shade_rate = shade_rate(camera.delta_ms);
-    let eyes;
-    (frame.shade_fill, frame.shade_lift, eyes) = match lights.shade_of() {
+    let sooner;
+    (frame.shade_fill, frame.shade_lift, sooner) = match lights.shade_of() {
         ShadeOf::Room { fill } => {
             // A room's lamps are its sun: nothing of theirs is lowered, the dark is raised alone.
             frame.shade = 1.0 - tuned("room-contrast", 1.0).clamp(0.2, 1.0);
             frame.shade_day = tuned("room-daylight", ROOM_DAYLIGHT).max(0.0);
-            (fill, tuned("room-shadows", ROOM_SHADOWS).clamp(0.0, 5.0), tuned("room-eyes", ROOM_EYES))
+            let stops = tuned("room-shadows", ROOM_SHADOWS).clamp(0.0, 5.0);
+            (fill, stops, stops * tuned("room-eyes", ROOM_EYES).clamp(0.0, 1.0))
         }
-        ShadeOf::Land { dusk, fill } => {
-            frame.shade_grey = dusk * tuned("dusk-grey", DUSK_GREY).clamp(0.0, 1.0);
-            (fill, dusk * tuned("dusk-shadows", DUSK_SHADOWS).clamp(0.0, 5.0), tuned("dusk-eyes", DUSK_EYES))
+        ShadeOf::Land { dusk, night, fill } => {
+            let shade = land_shade(dusk, night);
+            (frame.shade_dark, frame.shade_grey) = (shade.half, shade.grey);
+            (frame.shade_day, frame.shade_by_day) = (shade.day, shade.by_day);
+            (fill, shade.stops, shade.sooner)
         }
     };
     // In steps: each is a new curve.
-    let sooner = (20.0 * frame.shade_lift * eyes.clamp(0.0, 1.0)).round() / 20.0;
+    let sooner = (20.0 * sooner).round() / 20.0;
     EYES_SOONER.store(sooner.to_bits(), Ordering::Relaxed);
     // The denoiser's own history is its last frame's, or none.
     let forgets = reset || work.denoised_of != Some(before);
@@ -517,6 +565,32 @@ mod tests {
             swap_generation: 0,
             play_state: None,
             screen_mark: false,
+        }
+    }
+
+    /// The land's shade is raised in the evening, the morning and at night, never by day, with no jump between them; at
+    /// night less, and the eye does not open for it.
+    #[test]
+    fn the_lands_shade_is_raised_when_the_sun_is_low_or_gone() {
+        let day = land_shade(0.0, 0.0);
+        assert_eq!((day.stops, day.grey, day.sooner), (0.0, 0.0, 0.0));
+        let (dusk, night) = (land_shade(1.0, 0.0), land_shade(0.0, 1.0));
+        assert_eq!((dusk.stops, dusk.half), (DUSK_SHADOWS, DUSK_DARK));
+        assert!(night.stops == NIGHT_SHADOWS && (night.half - NIGHT_DARK).abs() < 1e-6 && night.stops < dusk.stops, "{night:?}");
+        assert_eq!((night.sooner, night.grey), (0.0, 0.0));
+        // Where the sun still lights the land little is left of it, but not once the sun is down, nor at night.
+        assert_eq!((night.by_day, dusk.by_day, land_shade(0.5, 0.0).by_day), (1.0, 1.0, DUSK_SHADOWS_DAY));
+        let mut last = dusk;
+        for i in 1..=100 {
+            let t = i as f32 / 100.0;
+            let now = land_shade(1.0 - t, t);
+            assert!((now.stops - last.stops).abs() < 0.1 && now.half <= last.half && now.half >= 0.9 * last.half, "{last:?} {now:?}");
+            last = now;
+        }
+        // What is brighter stays brighter: light twice as strong is never raised past.
+        for shade in [dusk, night] {
+            let raised = |light: f32| light * (shade.stops * shade.half / (shade.half + light)).exp2();
+            assert!((1..400).all(|i| raised(0.001 * (i + 1) as f32) > raised(0.001 * i as f32)), "{shade:?}");
         }
     }
 
