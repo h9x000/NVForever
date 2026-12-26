@@ -102,7 +102,11 @@ const LOW_SKY_LIGHT: f32 = 0.33;
 /// How many times brighter the air is in the low sun's light than it would be, with no more of it to hide what is
 /// behind [design, by eye]: the sky's glow round the sun lies behind every shadow in the air, and at 1 the rays
 /// between them are hardly seen.
-pub(super) const RAYS: f32 = 2.0;
+pub(super) const RAYS: f32 = 1.8;
+/// How much of all fog and dust there is, how much dust in a room's, and how much dust anywhere [design: the owner's eye].
+pub(super) const AIR: f32 = 1.4;
+pub(super) const AIR_INDOORS: f32 = 2.5;
+pub(super) const DUSTY: f32 = 1.4;
 /// How much the sun's and the moon's shafts stand out from the air about them [design, by eye], 0: by the shadows alone.
 /// A post's shadow is a tenth of the way one looks along, and as much darker it is not seen.
 pub(super) const SHAFTS: f32 = 1.0;
@@ -133,7 +137,7 @@ const OUTDOOR_SHARE: f32 = 0.04;
 /// its fog that is dust: enough to show in a shaft. No more than [`DUST_MOST`] of it.
 const DUST: f32 = 1.05e-5;
 const DUST_NIGHT: f32 = 0.35;
-pub(super) const DUST_STORM: f32 = 3.0;
+pub(super) const DUST_STORM: f32 = 2.7;
 /// A weather is a storm by the share its own fog has this far off: from the first share on, all of one at the
 /// second. Not by the far fog: that of the add-ons' clear weathers ends at 40,000 to 75,000 units, the
 /// Mojave's at 200,000 [observed: the Divide, Zion Canyon, Big MT], and they were as dusty as a storm.
@@ -146,10 +150,9 @@ pub(super) const DUST_PATCHES: f32 = 0.8;
 /// Pale tan: the share of the light met that it scatters on.
 const DUST_ALBEDO: [f32; 3] = [0.95, 0.88, 0.76];
 
-/// The irradiance of a window's daylight in its opening, for a daylight colour of 1. Chosen in the saloon at noon:
-/// each row of panes throws a beam that is seen against the dark, the seats behind it
-/// clear [design].
-pub(super) const WINDOW: f32 = 45.0;
+/// The irradiance of a window's daylight in its opening, for a daylight colour of 1 [design: the owner's eye]: a soft
+/// beam in a room with much air; at 45 the beams outshine the room.
+pub(super) const WINDOW: f32 = 5.0;
 /// The dust that light meets at least [design]: the saloon's. In the cleaner general store a beam as strong was
 /// hardly seen, and more dust everywhere would grey the room. No more than so many times the room's own.
 const BEAM_DUST: f32 = 5.4e-5;
@@ -166,10 +169,10 @@ const WINDOW_NIGHT: f32 = 0.1;
 /// How far a window's daylight spreads a unit of its way, and how far off a room's air begins [design]: the
 /// bars of a window are seen in the air some metres into the room, the wall between two windows all the way;
 /// and a thing at hand keeps its blacks, where the same dust four metres on veils them.
-pub(super) const PANE_SPREAD: f32 = 0.01;
+pub(super) const PANE_SPREAD: f32 = 0.02;
 /// And on the floor and the walls, whose bars are seen for themselves: their edges are softer the farther in.
 pub(super) const FLOOR_SPREAD: f32 = 0.02;
-pub(super) const BEGINS: f32 = 300.0;
+pub(super) const BEGINS: f32 = 180.0;
 
 /// A placed shape of the kind windows' beams are painted with: unlit and driven by an outside source.
 #[derive(Component, Debug)]
@@ -257,7 +260,7 @@ fn room_fog(l: CellLighting) -> Option<(f32, f32)> {
 /// The share of a room's fog that stands in the traced air, 0 or 1: the rest is laid over the picture. None unless
 /// path tracing acts.
 pub(crate) fn room_share() -> f32 {
-    if super::on() && tuned("air", 1.0) > 0.0 && tuned("fog", FOG) > 0.0 { 1.0 } else { 0.0 }
+    if super::on() && tuned("air", AIR) > 0.0 && tuned("fog", FOG) > 0.0 { 1.0 } else { 0.0 }
 }
 
 /// The outdoors' by the weights of day, dusk and night, the sun's height in degrees, the weather's flags (fnv_world::sky
@@ -334,7 +337,7 @@ fn banked([day_near, day_far, night_near, night_far, day_power, night_power]: [f
 /// How much of the sky's fog now stands in the traced air as a bank, 0 to 1: the rest is laid over the picture. None
 /// unless path tracing acts.
 pub(crate) fn bank_share(sky: &crate::sky::SkyState) -> f32 {
-    if !super::on() || sky.interior.is_some() || sky.fog_override.is_some() || tuned("air", 1.0) <= 0.0 || tuned("fog-bank", BANK_DEPTH) <= 0.0 {
+    if !super::on() || sky.interior.is_some() || sky.fog_override.is_some() || tuned("air", AIR) <= 0.0 || tuned("fog-bank", BANK_DEPTH) <= 0.0 {
         return 0.0;
     }
     let now = banked(sky.weather.fog);
@@ -350,9 +353,9 @@ pub(crate) fn bank_share(sky: &crate::sky::SkyState) -> f32 {
 /// street. What the row Desert haze puts in the same air (`haze`, a unit, reaching past the grid) is counted in.
 fn dust([day, dusk, night]: [f32; 3], wind: f32, clear: f32, haze: f32) -> f32 {
     let usual = crate::haze::WIND_NORMAL / 255.0;
-    let blown = 0.4 + 0.6 * (wind / usual).clamp(0.0, 4.0);
+    let blown = 0.4 + 0.6 * (wind / usual).clamp(0.0, 3.8);
     let storm = tuned("dust-storm", DUST_STORM) * (1.0 - clear.clamp(0.0, 1.0));
-    (DUST * tuned("dust", 1.0) * (day + dusk + DUST_NIGHT * night) * blown.max(storm) - haze.max(0.0)).max(0.0)
+    (DUST * tuned("dust", DUSTY) * (day + dusk + DUST_NIGHT * night) * blown.max(storm) - haze.max(0.0)).max(0.0)
 }
 
 /// What the air keeps from frame to frame: how far the wind carried it, and the height it lies at.
@@ -416,7 +419,7 @@ impl Place<'_, '_> {
         let low = land.map_or(feet, |z| z.min(feet));
         // A new place, or far off: at once.
         kept.ground = if (low - kept.ground).abs() > HEIGHT { low } else { kept.ground + (low - kept.ground) * step };
-        let amount = tuned("air", 1.0);
+        let amount = tuned("air", AIR);
         let common = Medium { albedo: 0.95, share: 0.08, quick_share: 0.25, candidates: 12, wisps: tuned("air-wisps", 0.6), even: tuned("air-even", EVEN), dust_albedo: DUST_ALBEDO, patches: tuned("dust-patches", DUST_PATCHES).min(1.0), height: 0.0, ground: 0.0, smoke: tuned("smoke", SMOKE), pane_spread: tuned("air-panes", PANE_SPREAD), sky: 1.0, beams: 1.0, ..NO_AIR };
         let (medium, place, wind) = if let Some(cell) = sky.interior {
             // Under water, and with the tweak that clears a room's fog, it is not there.
@@ -424,7 +427,7 @@ impl Place<'_, '_> {
             let (near, own) = room_fog(cell).filter(|_| !gone).unwrap_or_default();
             let all = own * tuned("fog", FOG).max(0.0) * amount;
             // Dust is a part of it, not more of it.
-            let dust = all * (DUST_INDOORS * tuned("air-indoors", 1.0) * tuned("dust", 1.0)).clamp(0.0, DUST_MOST);
+            let dust = all * (DUST_INDOORS * tuned("air-indoors", AIR_INDOORS) * tuned("dust", DUSTY)).clamp(0.0, DUST_MOST);
             let begins = tuned("air-begins", BEGINS);
             let bank = Bank {
                 near,
@@ -603,12 +606,12 @@ fn record(
 
 /// The share of the sun's painted glare that stays on the sky and the clouds.
 pub(crate) fn sun_glare() -> f32 {
-    if tuned("air", 1.0) > 0.0 { tuned("sun-glare", 0.0) } else { 1.0 }
+    if tuned("air", AIR) > 0.0 { tuned("sun-glare", 0.0) } else { 1.0 }
 }
 
 /// The share each kind of painted light is drawn with now. `bulbs`: what the lamps' bulbs shine (lights.rs).
 fn painted_shares(bulbs: f32) -> [f32; PaintedLight::ALL.len()] {
-    let acts = super::on() && tuned("air", 1.0) > 0.0;
+    let acts = super::on() && tuned("air", AIR) > 0.0;
     PaintedLight::ALL.map(|kind| match kind {
         _ if !acts => 1.0,
         PaintedLight::Beam => tuned("air-cards", PAINTED).min(1.0),
