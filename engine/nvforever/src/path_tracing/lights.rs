@@ -45,16 +45,21 @@ const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
 
-/// How many times brighter the sky is to a ray than its cube [design]: the sun lights the ground some
-/// 20 times as much as that cube does; at this a place in the sun stands out from one that has only the sky.
-pub(super) const SKY_GAIN: f32 = 2.8;
+/// How many times as bright the sun and the moon are [design: the owner's eye, 2026-12-26].
+pub(super) const SUN: f32 = 1.8;
+/// How large the lights are to their shadows, for how large they are: how soft the shadows [design: the owner's eye].
+pub(super) const SOFTNESS: f32 = 2.0;
+
+/// How many times as bright the sky is to a ray as its cube [design: the owner's eye]: the sun lights the ground some
+/// 20 times as much as that cube does; a place in the sun is to stand far out from one that has only the sky.
+pub(super) const SKY_GAIN: f32 = 0.3;
 
 /// And at night, where the lamps and the neon are to be seen by their own light [design]: the land is dark,
 /// but what the moon does not reach still shows.
-pub(super) const NIGHT_SKY_GAIN: f32 = 0.8;
+pub(super) const NIGHT_SKY_GAIN: f32 = 0.3;
 
 /// The part of the moon's light that falls on the land [design]: with [`NIGHT_EYES`] a desert night is dark.
-pub(super) const MOONLIGHT: f32 = 0.25;
+pub(super) const MOONLIGHT: f32 = 0.7;
 
 /// How many times brighter the stars are than in the game [design]: against a nearly black sky each is to
 /// be seen by itself.
@@ -340,7 +345,7 @@ pub(super) const DARK_EYES: f32 = 4.0;
 
 /// And outdoors at night, in EV [design]: a desert without lamps stays dark. Less light on the land alone does
 /// nothing, since the eye opens until it is as bright again [observed: Novac, 22:00].
-pub(super) const NIGHT_EYES: f32 = 0.4;
+pub(super) const NIGHT_EYES: f32 = 0.3;
 
 /// The most the eye opens while path tracing acts, with the sun at `degrees`; none where its own limit holds.
 pub(crate) fn dark_eyes(interior: bool, degrees: f32) -> Option<f32> {
@@ -502,7 +507,7 @@ impl Lights<'_, '_> {
         let far = super::settings::tuned("lamp-far", super::shine::FAR).max(0.1);
         let hood = super::settings::tuned("lamp-hood", super::shine::HOOD) / (far * far);
         // How much larger the sources are: how soft the shadows.
-        let soft = super::settings::tuned("softness", 1.0);
+        let soft = super::settings::tuned("softness", SOFTNESS);
         let mut lamps = Vec::new();
         for (entity, at, shown, point, spot, layers, source, flashlight) in &self.lamps {
             if !shines(shown, layers) {
@@ -645,7 +650,7 @@ impl Lights<'_, '_> {
                     let (pale, deep) = (if night > 0.0 { own } else { low(own, 0.0) }, low(info.sun_light, red).map(|v| v * unfaded(height) * (1.0 + (SETTING_BRIGHT - 1.0) * low_share(height))));
                     info.sun_light = std::array::from_fn(|i| pale[i] + (deep[i] - pale[i]) * red);
                 }
-                let gain = super::settings::tuned("sun", 1.0) * (1.0 + (super::settings::tuned("moonlight", MOONLIGHT).max(0.0) - 1.0) * night);
+                let gain = super::settings::tuned("sun", SUN) * (1.0 + (super::settings::tuned("moonlight", MOONLIGHT).max(0.0) - 1.0) * night);
                 info.sun_light = info.sun_light.map(|v| v * gain);
                 glow_gain += (super::settings::tuned("night-glow", NIGHT_GLOW) - 1.0) * night;
             }
