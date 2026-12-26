@@ -309,6 +309,11 @@ pub(super) const AMBIENT_SHARE: f32 = 0.4;
 /// own is a quarter of it; Doc Mitchell's house has just this]: a place without a lamp is dark, never black.
 pub(super) const AMBIENT_FLOOR: f32 = 0.003;
 
+/// The light that reaches a surface outdoors from where it sees no sky [design]: under a roof or a wreck the paths
+/// alone find next to nothing at night, and it is black. The same at every hour, so that it is lost in a day's
+/// shadows and the moon's light stays far above it; a grey just warmer than neutral.
+const SHELTER: [f32; 3] = [0.053, 0.05, 0.045];
+
 /// The most the eye opens in a dark room, in EV [design]; 2.6 without path tracing (eye_adapt.rs
 /// `PHYSICAL_MAX_LIFT`), whose fill is brighter.
 pub(super) const DARK_EYES: f32 = 4.0;
@@ -554,6 +559,7 @@ impl Lights<'_, '_> {
                 let grey = super::settings::tuned("night-grey", NIGHT_GREY);
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
+                info.shelter = SHELTER.map(|v| v * super::settings::tuned("shelter", 1.0));
                 let height = sky.sun_elevation();
                 let red = sunset();
                 let dusk = dusk_share(height) * (1.0 - deck);

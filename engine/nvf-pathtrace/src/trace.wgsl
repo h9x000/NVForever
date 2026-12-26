@@ -83,7 +83,9 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var first_distance = 0.0;
     var first_specular = false;
     var wide = false;            // a diffuse bounce lies behind
-    var ambient = indoors;       // the room's ambient light is still to be taken
+    // Light without a source: a room's ambient, or outdoors what a place the sky does not reach has.
+    let fill = select(pt_info.shelter, pt_info.ambient, indoors);
+    var ambient = !reference;    // it is still to be taken
     var cone = pt_frame.pixel_cone;
     var width = cone * p.distance;
     for (var bounce = 0u; bounce < pt_frame.bounces; bounce++) {
@@ -141,7 +143,8 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // Indoors the authored ambient light stands for all the light a room's fill has no
             // source for. A path takes it once, at its first diffuse ray, the more the farther that
             // ray went: corners darken, and what a mirror shows is lit as it is seen.
-            found += pt_info.ambient * (1.0 - exp(-way / PT_AMBIENT_REACH)) * contact;
+            // Outdoors every ray that does not leave takes it: open ground has none, a cave's floor all.
+            found += fill * select(1.0, 1.0 - exp(-way / PT_AMBIENT_REACH), indoors) * contact;
             ambient = false;
         }
 
@@ -176,7 +179,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if way > edge && (wide || spread > edge) {
             let known = pt_cache_light_near(s.position, s.ng, pt_random2());
             if known.w == 1.0 || (known.w > 0.0 && bounce + 1u == pt_frame.bounces) {
-                let light = known.rgb + select(vec3(0.0), pt_info.ambient, ambient);
+                let light = known.rgb + select(vec3(0.0), fill * select(PT_SHELTERED, 1.0, indoors), ambient);
                 bounced += carried * light * (v.diffuse_color * v.bsdf.diffuse + v.bsdf.weight);
                 break;
             }
@@ -188,7 +191,7 @@ fn pt_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let light = pt_direct(v, chance, !last, max(pt_frame.candidates / 2u, 1u), points, 1u);
         bounced += carried * (light.diffuse * v.diffuse_color + light.specular);
         if last && ambient {
-            bounced += carried * pt_info.ambient * (v.diffuse_color * v.bsdf.diffuse + v.bsdf.weight);
+            bounced += carried * fill * select(PT_SHELTERED, 1.0, indoors) * (v.diffuse_color * v.bsdf.diffuse + v.bsdf.weight);
         }
     }
 

@@ -307,6 +307,11 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Dark rooms** (`lights.rs`): a room has at least a grey fill of 0.003 (`AMBIENT_FLOOR`), and the eye opens to
   4 EV there instead of 2.6 (`eye_adapt.rs`): dark, never black. At the start of Techatticup mine 16 % of the
   picture's middle stay below 8 of 255; it was 97 % [observed].
+- **Under cover outdoors** (`lights.rs` `SHELTER`; F11 `shelter`) [design]: a path's first diffuse ray that meets
+  something, not the sky, brings a light of 0.05, warm grey and the same at every hour: lost in a day's shadows, far
+  below the moon's light, and just enough that nothing is solid black. Under a roof or a wreck the paths alone find next
+  to nothing at night [measured: ten times the sky changes the picture under a wreck in the Divide by 1 of 255]. Open
+  ground gets none of it, and the sky you see stays as it is.
 - **Rooms by day** (`lights.rs`) [design]: where a surface follows the daylight (`EmittanceState::windows_daylight`) and
   the sun is up, the panes light the room at two fifths of their glow, since they send it every way alike and filled the room
   evenly [observed: the General Store's median at noon was 59 of 255, 43 without them, 37 at night]. Their daylight comes in
@@ -314,7 +319,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   colour is two fifths of the way to grey (`day-white`), or a room without lamps is all gold. A room without a window has no day. Bounced light is
   0.85 times as strong then, for a clear step from what a window reaches to what it does not. The indoor exposure is
   -0.4 stops at every hour (`look.rs`). The Vanilla-like look has none of this. F11 "Lamps off by day" (`day-lamps-off`, off
-  at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass, and the windows
+  at first) switches the lamps of such a room off while it is day: flames burn on, bulbs are dark glass (a flickering one too: `shine.rs` `dark`), and the windows
   give twice the light. The daylight's shape on the surfaces costs 0.25 to 0.4 ms of the GPU at 1920x1080 and 1.4 at
   3840x2160 [measured: the saloon, the store]; of the surfaces a path meets later only a third ask for it
   (`PT_WINDOWS_ASKED`), for the others too.
@@ -557,7 +562,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as

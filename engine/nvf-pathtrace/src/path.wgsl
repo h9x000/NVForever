@@ -21,6 +21,8 @@ const PT_SHAPE_ALPHA: vec2<f32> = vec2(0.02, 0.06);
 const PT_ROUGH_AFTER_DIFFUSE: f32 = 0.6;
 // Indoors, the way (units) at which a diffuse ray has met about 2/3 of the room's ambient light.
 const PT_AMBIENT_REACH: f32 = 128.0;
+// Outdoors, how much of what lies round a surface seen in a mirror stands before the sky, where no ray asks [design].
+const PT_SHELTERED: f32 = 0.5;
 // The cone a diffuse ray stands for, as the tangent of its half angle (the texture level of a hit).
 const PT_DIFFUSE_CONE: f32 = 0.25;
 

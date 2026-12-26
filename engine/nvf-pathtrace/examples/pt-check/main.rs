@@ -457,6 +457,27 @@ const AIR: Medium = Medium {
     share: 0.08, quick_share: 0.25, candidates: 12,
 };
 
+/// Under a black sky the light of sheltered places is on a floor beneath a wide roof, and not on an open one.
+fn shelter(rig: &Rig, checks: &mut Checks) {
+    let mut run = Run::new(rig, [128, 128]);
+    let camera = Camera { eye: [0.0, 60.0, 0.0], to: [60.0, 0.0, 0.0], fov: 0.5 };
+    let floor = |y: f32| Shape::default().cuboid([-9000.0, y - 10.0, -9000.0], [9000.0, y, 9000.0]);
+    let info = Info { flags: INFO_SKY, sky_scale: 1.0, shelter: [0.4; 3], ..Info::default() };
+    let under = |roof: bool| {
+        let shape = if roof { floor(0.0).cuboid([-9000.0, 100.0, -9000.0], [9000.0, 110.0, 9000.0]) } else { floor(0.0) };
+        Plan { objects: vec![object(shape, Material { reflectance: 0.0, ..paint([0.5; 3], 1.0) })], lamps: vec![], info, sky: [[0.0; 3]; 6] }
+    };
+    for (name, roof) in [("under a roof", true), ("in the open", false)] {
+        let mut scene = Scene::new(&rig.gpu.device, &rig.gpu.queue, &rig.layouts, &under(roof));
+        let light = mean_of(&mut run, &mut scene, camera, GAME, 256).mean(|_, _| true);
+        if roof {
+            checks.near(&format!("sheltered light {name}"), light, 0.2, 0.03);
+        } else {
+            checks.say(light < 1e-4, format!("sheltered light {name}: {light:.5} (none)"));
+        }
+    }
+}
+
 /// A black room with a post before its lamp, and one the sun falls into through a slot in the roof: what
 /// is seen is the light in the air alone.
 fn dark_room(slot: bool) -> Plan {
@@ -1034,6 +1055,9 @@ fn main() {
     if wants("skin") {
         scattering(&rig, &mut checks);
         skin_times(&rig);
+    }
+    if wants("shelter") {
+        shelter(&rig, &mut checks);
     }
     if wants("times") {
         times(&rig);

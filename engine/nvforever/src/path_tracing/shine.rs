@@ -204,11 +204,20 @@ fn named(path: &str) -> Named {
     }
 }
 
+/// The least strength that has a [`word`].
+const LEAST: f32 = 1.0 / 128.0;
+
+/// The `word` of a part of `rule`, where the lamps are `off` by day never 0: to the shader that is no part of a lamp,
+/// whose painted glow then shows in full, so a lamp that flickers on its way out would flash.
+fn dark(word: u32, rule: Rule, off: bool) -> u32 {
+    if word == 0 && off { self::word(rule, [1.0; 3], LEAST) } else { word }
+}
+
 /// The word of surface_pt.wesl `nvf_lamp_shine`: `colour` by its brightest channel, `strength` in steps of
 /// a 32nd of a doubling, so that a steady lamp's word does not change; 0 for no light.
 fn word(rule: Rule, colour: [f32; 3], strength: f32) -> u32 {
     let most = colour.into_iter().fold(0.0, f32::max);
-    if !(most > 0.0 && strength.is_finite()) || strength < 1.0 / 128.0 {
+    if !(most > 0.0 && strength.is_finite()) || strength < LEAST {
         return 0;
     }
     let [r, g, b] = colour.map(|c| (c.max(0.0) / most * 127.0).round() as u32);
@@ -821,6 +830,8 @@ pub(super) fn judge(mut shines: ResMut<Shines>, mut things: Things, mut gone: Re
     }
     shines.words.retain(|e, _| now.contains_key(e));
     for (shape, (_, word)) in now {
+        let piece = shines.pieces.get(&shape).filter(|p| !shines.models.get(&p.reference).is_some_and(|m| m.2));
+        let word = piece.map_or(word, |p| dark(word, p.rule, by_day < 0.5));
         if shines.words.insert(shape, word) == Some(word) {
             continue;
         }
@@ -973,6 +984,17 @@ mod tests {
         assert_eq!((((w >> 21) & 511) as f32 / 32.0 - 8.0).exp2(), 8.0);
         assert_eq!(word(Rule::Lit, [1.0; 3], 8.0), word(Rule::Lit, [1.0; 3], 8.02), "no new word for a trifle");
         assert_eq!((word(Rule::Lit, [0.0; 3], 8.0), word(Rule::Lit, [1.0; 3], 0.0)), (0, 0));
+    }
+
+    #[test]
+    fn a_lamp_that_is_off_by_day_never_shows_its_painted_glow() {
+        for strength in [0.0, 0.004, 0.05] {
+            let own = word(Rule::Pale, [1.0, 0.8, 0.5], strength);
+            assert_eq!(own == 0, strength < LEAST);
+            let held = dark(own, Rule::Pale, true);
+            assert!(held >> 30 == Rule::Pale as u32 && ((held >> 21) & 511) as f32 / 32.0 - 8.0 <= 0.05f32.log2() + 0.1, "{strength}: {held}");
+            assert_eq!(dark(own, Rule::Pale, false), own, "a lamp that goes out at night is as before");
+        }
     }
 
     #[test]
