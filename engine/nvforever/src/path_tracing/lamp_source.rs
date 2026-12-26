@@ -25,6 +25,10 @@
 //! then shines from the flames themselves, a part from each ([`LampSources::hearths`]), and not out of the air beside
 //! a rock.
 //!
+//! **A fire that has no light** within that way gets one of its own ([`LampSources::lone_fires`]) [observed: over 400 camp
+//! fires, torches and burning wrecks]: as bright as the game's by its camp fires, and it reaches the farther the larger
+//! the flame is.
+//!
 //! Judged when lights or shapes come and go, and again a little later, as the collision that decides
 //! what is in sight comes after them. A light already judged goes over to a new share slowly.
 
@@ -32,7 +36,7 @@ use super::settings::tuned;
 use crate::flashlight::PlayerFlashlight;
 use crate::light_shadows::{is_fixture_model, LightFixture, FIXTURE_RADIUS};
 use crate::lights::{LightMotion, SessionLight};
-use crate::particles::{ModelEmitter, Particles};
+use crate::particles::{AddonEmitter, ModelEmitter, Particles};
 use crate::world::WorldData;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::Exposure;
@@ -65,6 +69,11 @@ const FIRE_REACH: f32 = 400.0;
 const OVER_FLAME: f32 = 8.0;
 /// How large it is.
 pub(super) const FIRE_RADIUS: f32 = 10.0;
+/// How far the light of a fire without one reaches, times its flame's size, and the least and the most [observed: the
+/// game's reach 300 units by a small fire, whose flame is 50 large, and 768 by one of 100].
+const LONE_REACH: (f32, f32, f32) = (7.0, 120.0, 1024.0);
+/// Flames nearer to a larger one than this are part of that fire.
+const ONE_FIRE: f32 = 128.0;
 /// Emission below this is a tint, no light.
 const GLOWS_FROM: f32 = 0.05;
 /// What a glowing surface gives for each unit of its material's emission and of its box's face: it is
@@ -92,6 +101,8 @@ const NO_LAMP: [&str; 5] = ["beam", "dust", "switch", "lightray", "lighthouse"];
 const NO_GLOW: [&str; 7] = ["dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
 /// Words of an emitter's model that burns.
 const FLAMES: [&str; 5] = ["fire", "flame", "torch", "candle", "ember"];
+/// Words of models that have one of those and are no steady fire: they get no light of their own.
+const NO_FIRE: [&str; 9] = ["trap", "house", "station", "gecko", "firework", "hydrant", "alarm", "exit", "extinguisher"];
 
 /// The words of an editor ID that name a fire's light [observed: `FireBrightOrange`, `Barrel02Fire`, `Fire420`].
 const FIRES: [&str; 9] = ["fire", "flame", "torch", "candle", "ember", "campfire", "firelight", "torchlight", "candlelight"];
@@ -318,12 +329,24 @@ struct Base {
     model: bool,
 }
 
+/// The light of a fire the game placed none by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LoneFire {
+    /// Its flame.
+    pub(super) flame: Entity,
+    pub(super) at: Vec3,
+    pub(super) range: f32,
+}
+
 /// The lights judged, and the shapes they are judged by.
 #[derive(Resource, Default)]
 pub(super) struct LampSources {
     shapes: HashMap<Entity, Stand>,
     /// The shapes that are flames or oil lamps.
     flames: HashSet<Entity>,
+    /// Those that burn freely, and how large the flame is; 0 where that is not known yet.
+    blazes: HashMap<Entity, f32>,
+    lone: Vec<LoneFire>,
     judged: HashMap<Entity, Given>,
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
@@ -331,6 +354,8 @@ pub(super) struct LampSources {
     /// The lights of fires, and the flames that those shine from which hang far from them.
     fires: HashSet<Entity>,
     hearths: HashMap<Entity, Vec<(Entity, Vec3)>>,
+    /// How far the lights right by a fire reach at least, by the size of its flame.
+    reaches: HashMap<Entity, f32>,
     /// The lights that may shine from the part that shine.rs found for them, with nothing between, and
     /// those named as fillers.
     by_part: HashSet<Entity>,
@@ -377,6 +402,17 @@ impl LampSources {
     /// The flames that the light `lamp` shines from in equal parts, and where, if it hangs far from them; else none.
     pub(super) fn hearths(&self, lamp: Entity) -> &[(Entity, Vec3)] {
         self.hearths.get(&lamp).map_or(&[], Vec::as_slice)
+    }
+
+    /// How far the fire's light `lamp` reaches at least; 0 for any other [observed: the Khans' large camp fires have a
+    /// light of 300 units, as the smallest have].
+    pub(super) fn fire_reach(&self, lamp: Entity) -> f32 {
+        self.reaches.get(&lamp).copied().unwrap_or(0.0)
+    }
+
+    /// The fires that the game placed no light by.
+    pub(super) fn lone_fires(&self) -> &[LoneFire] {
+        &self.lone
     }
 
     /// Whether `lamp` is named as a filler.
@@ -448,13 +484,22 @@ impl LampSources {
         flames.sort_by_key(|(e, s)| (s.reference, !matches!(s.kind, Kind::Glow(_)), *e));
         flames.dedup_by(|a, b| a.1.reference.is_some() && a.1.reference == b.1.reference);
         self.hearths.clear();
+        self.reaches.clear();
+        let (mut lone, mut sized) = (Vec::new(), Vec::new());
+        let reach = |size: f32| (size * LONE_REACH.0).clamp(LONE_REACH.1, LONE_REACH.2);
         for (e, s) in flames {
             let at = s.centre + Vec3::Y * OVER_FLAME;
             let mut near: Vec<(f32, usize)> = lamps.iter().enumerate().filter(|(_, l)| l.fire && !l.filler).map(|(i, l)| (l.at.distance(at), i)).filter(|(d, _)| *d <= FIRE_REACH).collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             let own = |l: &Placed| l.source == Source::Model && l.reference.is_some() && l.reference == s.reference;
+            let size = self.blazes.get(&e).copied().filter(|s| *s > 0.0);
+            sized.extend(size.map(|size| (at, size)));
             if let Some((_, i)) = near.into_iter().find(|(_, i)| own(&lamps[*i]) || sees(lamps[*i].entity, e, lamps[*i].at, at, s.reference)) {
                 self.hearths.entry(lamps[i].entity).or_default().push((e, at));
+            } else if let Some(size) = size {
+                // An emitter is at its flame's foot, which a bowl's rim keeps from the ground.
+                let rise = if matches!(s.kind, Kind::Glow(_)) { 0.0 } else { (0.5 * reach(size) / LONE_REACH.0 - OVER_FLAME).max(0.0) };
+                lone.push((size, LoneFire { flame: e, at: at + Vec3::Y * rise, range: reach(size) }));
             }
         }
         self.hearths.retain(|lamp, of| {
@@ -475,7 +520,23 @@ impl LampSources {
                 self.fires.insert(l.entity);
             }
         }
+        // Logs may lie between a camp fire's light and its flame.
+        for l in lamps.iter().filter(|l| !l.filler && self.fires.contains(&l.entity)) {
+            let own = sized.iter().filter(|(at, _)| at.distance(l.at) <= ONE_FIRE).map(|(_, size)| reach(*size)).fold(0.0, f32::max);
+            if own > 0.0 {
+                self.reaches.insert(l.entity, own);
+            }
+        }
         self.fillers = lamps.iter().filter(|l| l.filler).map(|l| l.entity).collect();
+        // A fire's light need not flicker nor be named for it.
+        let lit = |at: Vec3| lamps.iter().any(|l| !l.filler && self.fires.contains(&l.entity) && l.at.distance(at) <= FIXTURE_REACH);
+        lone.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.flame.cmp(&b.1.flame)));
+        self.lone.clear();
+        for (_, fire) in lone {
+            if !lit(fire.at) && self.lone.iter().all(|f| f.at.distance(fire.at) > ONE_FIRE) {
+                self.lone.push(fire);
+            }
+        }
 
         for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
             let Some(stand) = self.shapes.get(fixture) else { continue };
@@ -554,7 +615,9 @@ type NewLamps = (With<SessionLight>, Or<(Added<PointLight>, Added<SpotLight>, Ch
 pub(super) struct Things<'w, 's> {
     shapes: Query<'w, 's, Shapes<'static>, NewShapes>,
     emitters: Query<'w, 's, (Entity, &'static GlobalTransform, &'static ModelEmitter, Option<&'static RefVisual>), Added<ModelEmitter>>,
-    burning: Query<'w, 's, (&'static GlobalTransform, &'static ModelEmitter)>,
+    addons: Query<'w, 's, (Entity, &'static GlobalTransform, &'static AddonEmitter, Option<&'static RefVisual>), Added<AddonEmitter>>,
+    burning: Query<'w, 's, (&'static GlobalTransform, Option<&'static ModelEmitter>, Option<&'static AddonEmitter>)>,
+    effects: Option<Res<'w, nvf_play::sfx::Sfx>>,
     particles: Option<Res<'w, Particles>>,
     lamps: Query<'w, 's, Lamps<'static>, AnyLamp>,
     new_lamps: Query<'w, 's, (), NewLamps>,
@@ -573,13 +636,15 @@ pub(super) fn judge(
     mut things: Things,
     mut gone: RemovedComponents<MeshMaterial3d<NifMaterial>>,
     mut gone_emitters: RemovedComponents<ModelEmitter>,
+    mut gone_addons: RemovedComponents<AddonEmitter>,
     mut gone_lamps: RemovedComponents<SessionLight>,
 ) {
     let sources = &mut *sources;
     let world = things.world.as_deref();
-    for entity in gone.read().chain(gone_emitters.read()) {
+    for entity in gone.read().chain(gone_emitters.read()).chain(gone_addons.read()) {
         sources.dirty |= sources.shapes.remove(&entity).is_some();
         sources.flames.remove(&entity);
+        sources.blazes.remove(&entity);
     }
     sources.dirty |= gone_lamps.read().count() > 0;
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
@@ -620,6 +685,11 @@ pub(super) fn judge(
         });
         sources.dirty |= match stand {
             Some(s) => {
+                // A flame's sheet: its light is counted as none (`glow`).
+                if s.kind == Kind::Glow(0.0) && model.is_some_and(|m| burns(m) && !named(m, &NO_FIRE)) {
+                    let [_, b, c] = s.sides();
+                    sources.blazes.insert(entity, (b * 2.0 * c).sqrt());
+                }
                 sources.shapes.insert(entity, s);
                 true
             }
@@ -633,7 +703,22 @@ pub(super) fn judge(
             if let Some(s) = Stand::of(at, &point, Kind::Flame, reference.map(|r| r.0)) {
                 sources.shapes.insert(entity, s);
                 sources.dirty = true;
+                if reference.is_some() && !named(&emitter.path, &NO_FIRE) {
+                    sources.blazes.insert(entity, 0.0);
+                }
             }
+        }
+    }
+    // The game's own fires (fxfiresmall01, a barrel's) are add-on nodes: an effect's model shown there.
+    for (entity, at, addon, reference) in &things.addons {
+        let effect = things.effects.as_ref().and_then(|s| s.forms.addons.get(&addon.index)).and_then(|a| a.model.as_deref());
+        let Some(reference) = reference.map(|r| r.0).or(addon.reference()).filter(|_| effect.is_some_and(burns)) else { continue };
+        let point = Aabb { center: Vec3::ZERO.into(), half_extents: Vec3::ZERO.into() };
+        if let Some(s) = Stand::of(at, &point, Kind::Flame, Some(reference)) {
+            sources.flames.insert(entity);
+            sources.shapes.insert(entity, s);
+            sources.blazes.insert(entity, 0.0);
+            sources.dirty = true;
         }
     }
 
@@ -667,9 +752,13 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     let exposure = things.camera.single().ok().flatten().copied().unwrap_or_default().exposure();
     // An emitter's place in its model is known once it has given birth.
     for (e, s) in sources.shapes.iter_mut().filter(|(_, s)| s.kind == Kind::Flame) {
-        let Ok((at, emitter)) = things.burning.get(*e) else { continue };
-        if let Some(hearth) = things.particles.as_ref().and_then(|p| p.hearth(*e, emitter)) {
-            s.centre = at.transform_point(hearth);
+        let (Ok((at, model, addon)), Some(particles)) = (things.burning.get(*e), &things.particles) else { continue };
+        let hearth = model.and_then(|m| particles.hearth(*e, m)).or_else(|| addon.and_then(|a| particles.addon_hearth(a)));
+        if let Some(hearth) = hearth {
+            s.centre = at.transform_point(hearth.at);
+            if let Some(size) = sources.blazes.get_mut(e) {
+                *size = hearth.size;
+            }
         }
     }
     let mut lamps = Vec::new();
@@ -729,6 +818,9 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     };
     sources.judge(&mut lamps, kept, |e| shown.get(e).is_ok_and(|v| v.get()), open);
     if tell && crate::dev_aids::var(AID).is_some() {
+        for f in &sources.lone {
+            info!("path tracing lone fire at {:.0?} range {:.0}", nvf_play::space::to_game(f.at), f.range);
+        }
         for l in &lamps {
             let Ok((_, _, _, session, .., reference)) = things.lamps.get(l.entity) else { continue };
             let base = sources.bases.get(&session.base());
@@ -909,6 +1001,29 @@ mod tests {
         r.sources.seen.clear();
         r.judge(300.0);
         assert!(from(&r, 0).is_empty() && !r.sources.flame(r.lamps[0].entity));
+    }
+
+    /// The fire bowls and the camp fires of over 400 places lit nothing.
+    #[test]
+    fn a_fire_without_a_light_gets_one_by_its_flames_size() {
+        let mut r = Room::new();
+        for (x, size) in [(0.0, 50.0), (60.0, 100.0), (2000.0, 3.0), (4000.0, 500.0), (6000.0, 0.0), (8000.0, 50.0), (10_000.0, 50.0), (12_000.0, 80.0)] {
+            r.shape(Vec3::new(x, 0.0, 0.0), 0.0, Kind::Flame);
+            let e = *r.sources.shapes.iter().find(|(_, s)| s.centre.x == x).unwrap().0;
+            r.sources.flames.insert(e);
+            r.sources.blazes.insert(e, size);
+        }
+        // One is lit by a fire's light 300 units away, another only by the room's, the last by its own.
+        for (x, fire) in [(8300.0, true), (10_050.0, false), (12_040.0, true)] {
+            r.lamp(Vec3::new(x, 0.0, 0.0), 1.0, false);
+            let l = r.lamps.last_mut().unwrap();
+            (l.fire, l.fire_coloured) = (fire, fire);
+        }
+        r.judge(FAR);
+        let lone: Vec<_> = r.sources.lone_fires().iter().map(|f| (f.at.x, f.range)).collect();
+        assert_eq!(lone, [(4000.0, 1024.0), (60.0, 700.0), (10_000.0, 350.0), (2000.0, 120.0)], "the largest first, one for two flames of a fire, none before the size is known");
+        assert_eq!(r.sources.lone_fires()[1].at.y, 50.0, "in the middle of its flame, as the game's hang 57 over a barrel's");
+        assert_eq!(r.lamps.iter().map(|l| r.sources.fire_reach(l.entity)).collect::<Vec<_>>(), [0.0, 0.0, 560.0], "its own light reaches as far as one it would get");
     }
 
     #[test]

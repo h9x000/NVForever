@@ -39,6 +39,7 @@ pub(super) static LOOKS: [Look; 6] = [
             ("grade", 1.0),
             ("black-body", 0.0),
             ("lone-bulbs", 0.0),
+            ("lone-fires", 0.0),
             ("fake-lights", 2.0),
             ("lamp-white", 0.1),
             ("indoor-grey", 0.2),

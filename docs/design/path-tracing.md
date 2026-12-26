@@ -286,6 +286,10 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   lit bulb but no light beside them [observed: the middle one of three alike behind the bar of the Prospector
   Saloon]. The bulb gives the light of the nearest lamp with a bulb, or a plain one where there is none; a shade
   without a bulb of the game's own stays dark.
+- **Fires without a light** (`lamp_source.rs` `LoneFire`, "Light for fires without one", `lone-fires`): over 400 camp fires,
+  torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
+  fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
+  fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
 - **Sky and sun**: the sky lights 2.8 times as much as its cube, 0.8 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
   that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
   pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
@@ -557,7 +561,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-least` and `deck-most` (its bounds by the haze) and
   `cloud-shade` (times the clouds' map); `stars`, and `night-clouds` (the moon's light on the clouds as

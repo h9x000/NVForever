@@ -36,6 +36,11 @@ use std::f32::consts::PI;
 
 /// The most lamps the tables hold: the nearest and brightest at the eye.
 pub(crate) const MOST_LAMPS: usize = 512;
+/// The most fires that get a light the game did not place, the nearest [design].
+const MOST_FIRES: usize = 32;
+/// Such a light's colour (sRGB) and strength, before a flame's own colour: the game's by its camp fires [observed:
+/// `FireBrightOrange`].
+const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
 
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
@@ -447,6 +452,7 @@ struct Lights<'w, 's> {
     looks: Option<Res<'w, crate::tone_presets::TonePresets>>,
     sources: Option<Res<'w, super::lamp_source::LampSources>>,
     parts: Option<Res<'w, super::shine::Shines>>,
+    time: Option<Res<'w, Time>>,
 }
 
 impl Lights<'_, '_> {
@@ -464,6 +470,7 @@ impl Lights<'_, '_> {
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
         let fire = super::settings::tuned("outdoor-fire", OUTDOOR_FIRE);
+        let large = super::settings::tuned("lone-fires", 1.0) > 0.0;
         let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
         // Out of a housing's opening: stronger, and as strong near by for all its longer range.
@@ -489,6 +496,9 @@ impl Lights<'_, '_> {
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
             // A shot's flash, a grenade and what a script lights know no hour.
             let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame || self.parts.as_ref().is_some_and(|p| p.burns(entity)) { by_day.flames } else { by_day.lamps };
+            // A large fire's light reaches farther than the game's own, and is the weaker for it right by the fire.
+            let reach = self.sources.as_ref().filter(|_| flame && !interior && large).map_or(0.0, |s| s.fire_reach(entity));
+            let range = range.max(reach);
             let gain = if flame && !interior { gain * fire_share(fire, range) } else { gain };
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
@@ -519,6 +529,25 @@ impl Lights<'_, '_> {
                 continue;
             }
             lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
+        }
+
+        // Fires the game placed no light by (lamp_source.rs).
+        let alone = super::settings::tuned("lone-fires", 1.0) * lamp_gain * by_day.flames;
+        if let Some(sources) = self.sources.as_ref().filter(|_| alone > 0.0) {
+            let ([r, g, b], strength) = CAMP_FIRE;
+            let light = lamp_light(Color::srgb_u8(r, g, b).to_linear(), crate::lights::lumens(strength, crate::sky::light_unit()), exposure);
+            let light = whites.lamp(light, Source::Flame);
+            let now = self.time.as_ref().map_or(0.0, |t| t.elapsed_secs_wrapped());
+            let away = |f: &super::lamp_source::LoneFire| f.at.distance_squared(eye.translation());
+            let mut fires: Vec<_> = sources.lone_fires().iter().filter(|f| f.at.is_finite()).collect();
+            fires.sort_by(|a, b| away(a).total_cmp(&away(b)));
+            for f in fires.into_iter().take(MOST_FIRES) {
+                let id = f.flame.index_u32();
+                let flicker = crate::lights::LightMotion::Flicker.factor(now, (id % 101) as f32 / 101.0);
+                let gain = alone * flicker * if interior { 1.0 } else { fire_share(fire, f.range) };
+                let radius = super::lamp_source::FIRE_RADIUS * soft;
+                lamps.push(Lamp { position: f.at.to_array(), range: f.range, light: light.map(|v| v * gain), radius, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id });
+            }
         }
 
         // Lit bulbs the game placed no light beside (shine.rs).

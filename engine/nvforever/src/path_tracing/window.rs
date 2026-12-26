@@ -111,6 +111,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "lamp-white", "Take out lamp colour", lights::LAMP_WHITE, to(1.0)),
             row("", "lamp-shine", "Bulbs and shades shine", 1.0, to(4.0)),
             row("", "lone-bulbs", "Light for lit bulbs without one", 1.0, Shown::Switch),
+            row("", "lone-fires", "Light for fires without one", 1.0, Shown::Switch),
             row("", "glare", "Glow round lamps", lights::GLARE, to(12.0)),
             row("", "lamp-snap", "Light sits in the bulb", 1.0, Shown::Switch),
             row("", "lamp-off", "Light stands off its glass", super::shine::STANDS_OFF, to(64.0)),
