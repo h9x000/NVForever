@@ -155,8 +155,13 @@ Reconstruction or the upscaler.
 
 - **Smoke** drawn in it takes the light of the cells about it, kept over four times as many frames as the air's: one cell
   alone boils in thick smoke.
-- **Its colour is the light's.** A cell's own fog says how dusty the room is, never what colour. The sky's
-  light in the air is mostly grey.
+- **Its colour is the light's**, but for the fog the game sets (below). The sky's light in the air is mostly grey.
+- **A room's fog** [design] is the game's own, once (`fog.rs` `room_fog`, `room_share`): it stands in the traced air by the means of a fog
+  bank, begins at the cell's near and takes ln 4 / (far - near) a unit from there, so half of what stands midway to its far is hidden, as in
+  the game; there is no wall of it at the far. Lamps and windows shine in it, it has a light of its own in the cell's colour (`indoor-air`,
+  see Indoors), and none is laid over the picture beside. A cell without fog has clear air. `fog` says how thick, 1: as in the game; it is 1.5, since the
+  air before the eye stays clear (`air-begins`).
+  481 of the 492 interiors have one [observed].
 - **Its amount**: outdoors by the hour (light at noon, thickest with the sun low), the weather and the Strip,
   densest at the ground; it scatters mostly onward, so it is bright toward the sun and nearly clear away
   from it.
@@ -216,8 +221,8 @@ Reconstruction or the upscaler.
   weather whose own fog stands near (the stronger of wind and storm, not both), a third of it at night; thickest at the ground, gone some 20 m up. It
   lies in patches 2600 units wide with billows of 800, 260 and 97 in them (value noise in world space,
   made in the kernel: no texture), drifting with the game's wind. An octave too fine for a cell goes to
-  its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. A dusty room
-  has a third of its own on top, a clean one none. **Desert haze** stays the veil beyond the grid: what
+  its mean, so nothing boils as the eye moves. Pale tan, lit by the same light as the rest. In a room
+  a tenth of its fog is dust (`air-indoors` times as much, half of it at most). **Desert haze** stays the veil beyond the grid: what
   that row puts in the same air is taken off the dust, so neither is counted twice.
   A storm is told by the share of the weather's own fog 8,000 units off (`fog.rs` `storm`), not far away, where the
   add-ons' clear weathers are as thick.
@@ -231,7 +236,7 @@ Reconstruction or the upscaler.
   the lamps' light on the way and scatters some of it on, in the lamp's colour and its own. At hand it is clear
   (`fog-bank-clear`), past 1,000 units it goes on by the power of the weather's own curve (`goes_on`), so the houses
   across a square are faintly seen, and a lamp in it is no brighter nearer than 150 units (`fog-bank-soft`). The clear weathers of the
-  Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear. Not in rooms.
+  Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
   water has). Without it a cloud behind a hazy mountain stood there dark and clear [observed: Novac at 19:30].
@@ -639,7 +644,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_LOOK=<file>`: a preset file (tonemapping-presets.md) in the look's place.
 - The air's numbers under the same aid (`..._TUNE=`):
   `air` (all of it; 0: none, and the painted beams as they are), `air-noon`, `air-low-sun`, `air-night`,
-  `air-strip` (what a unit of the way takes), `air-indoors` (times a room's own), `air-forward`,
+  `air-strip` (what a unit of the way takes), `fog` (times a room's own), `fog-room-lamps` (how much of the light it scatters on), `air-indoors` (times the dust in it), `air-forward`,
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-panes`, `air-begins`, `air-room` and `air-sky` (the share taken of what comes from every side),
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),

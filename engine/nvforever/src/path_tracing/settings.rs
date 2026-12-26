@@ -305,12 +305,12 @@ fn follow(
     lamps: Option<Res<crate::light_shadows::LightShadows>>,
     msaa: Option<Res<crate::graphics::MsaaSetting>>,
     mut was: Local<Option<bool>>,
-    mut air: Local<Option<[f32; 3]>>,
+    mut air: Local<Option<([f32; 3], f32)>>,
 ) {
     let Some(mut graphics) = graphics else { return };
     let on = super::on();
     // Any fog that is not blue tells all the numbers.
-    let now = super::lights::indoor_air([0.1, 0.3, 0.2]);
+    let now = (super::lights::indoor_air([0.1, 0.3, 0.2]), super::fog::room_share());
     let other = air.replace(now).is_some_and(|before| before != now);
     if turned(*was, on) {
         graphics.set_changed();

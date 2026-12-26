@@ -217,8 +217,9 @@ const AIR_HUE: f32 = 1.0;
 /// How far blue stands over green in a fog, of its brightest part, where it begins to count as blue, and where it does wholly.
 const BLUE_FOG: (f32, f32) = (0.1, 0.3);
 
-/// The part of a room's fog that is kept [design]: it shines by itself, whatever the lamps do.
-pub(super) const INDOOR_AIR: f32 = 0.35;
+/// The part of a room fog's brightness that is kept [design, by eye in four rooms]: it shines by itself, whatever the lamps
+/// do. At 1 a dark shack is grey all over; at 0.35 its fog swallowed the far wall and gave nothing back.
+pub(super) const INDOOR_AIR: f32 = 0.7;
 
 /// How many times brighter the glowing surfaces are to a ray outdoors at night than by day or indoors
 /// (materials.rs `GLOW`) [design, by eye on the Strip]: the neon lights the street under it.
