@@ -30,7 +30,7 @@ pub fn frame_entries(stages: wgpu::ShaderStages) -> Vec<wgpu::BindGroupLayoutEnt
     let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: stages, ty, count: None };
     let air = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false };
     let signal = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-    vec![entry(0, ty), entry(1, ty), entry(2, air), entry(3, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(4, air), entry(5, signal), entry(6, signal)]
+    vec![entry(0, ty), entry(1, ty), entry(2, air), entry(3, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(4, air), entry(5, signal), entry(6, signal), entry(7, air), entry(8, signal)]
 }
 
 /// The entries of [`GROUPS`]' layouts, in order.
@@ -155,6 +155,8 @@ pub fn frame_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, given:
         entry(4, view(given.mean)),
         entry(5, view(given.signal[0])),
         entry(6, view(given.signal[1])),
+        entry(7, view(&given.air.rest)),
+        entry(8, view(&given.air.rays)),
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pt_mirror_frame"), layout, entries: &entries })
 }
