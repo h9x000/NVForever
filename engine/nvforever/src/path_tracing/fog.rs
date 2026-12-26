@@ -260,7 +260,7 @@ fn fit(mut commands: Commands, data: Option<Res<nvf_assets::GameData>>, added: Q
 /// Where a room's own fog begins and what a unit of the way takes from there on, by its cell's; none without one.
 fn room_fog(l: CellLighting) -> Option<(f32, f32)> {
     let near = l.fog_near.max(0.0);
-    crate::sky::interior_fog_active(l).then(|| (near, ROOM_DEPTH / (l.fog_far - near).max(1.0)))
+    crate::sky::interior_fog_active(l).then(|| (near, ROOM_DEPTH * crate::fog::span_t(0.0, l.fog_far - near, 1.0)))
 }
 
 /// `albedo` with this `share` of the hue of `color`, whose strongest channel stays.
