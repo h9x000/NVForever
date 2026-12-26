@@ -297,7 +297,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   (`cloud-dip`): they lose the red a little before the land in the morning and keep it a little longer in the evening; and the sky's light on the land to red gold, most of all on the
   sun's side. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
   place but takes colours by the distance from the sun (`evening_dome`, in sky.wesl too): yellow about it (orange once it is
-  down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. The far air has the same colours (`physical_aerial_lut.wesl` `evening_air`), and the High
+  down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
+  deep red rises from the horizon, takes the violet's place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
+  closed its sky is; the picture has more colour then (look.rs `evening`), or the film curve makes salmon of the red. The far air has the same colours (`physical_aerial_lut.wesl` `evening_air`), and the High
   clouds, which light themselves, the red sun and a dark mauve shade (`evening_clouds`, `evening_cloud_shade`), until the
   sun is nearly 5 degrees down. `sunset` ("Sunset intensity" in the window) takes all of it from 0, the pale evening
   of the weather's own colours, to 1.

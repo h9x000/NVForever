@@ -130,14 +130,18 @@ fn atmo_sample_multiscatter(h: f32, mu_s: f32) -> vec3<f32> {
 
 // The air's light in the colours of the sky round sunrise and sunset, as sky.wesl `evening_dome` has them
 // (path_tracing/lights.rs, test `the_evening_dome_is_the_shader_s`): the air is blue otherwise, and lay
-// over red clouds as a blue veil. `cosine`: of the angle to the sun; `sun_height`:
+// over red clouds as a blue veil. `cosine`: of the angle to the sun; `rises`: the sine of the ray's own; `sun_height`:
 // the sine of its height.
-fn evening_air(own: vec3<f32>, cosine: f32, sun_height: f32, share: f32) -> vec3<f32> {
+fn evening_air(own: vec3<f32>, cosine: f32, rises: f32, sun_height: f32, share: f32) -> vec3<f32> {
     let away = acos(clamp(cosine, -1.0, 1.0)) / 3.14159265;
-    let first = mix(vec3<f32>(1.9, 0.46, 0.06), vec3<f32>(1.75, 0.74, 0.1), smoothstep(0.0, 0.08, sun_height));
-    var colour = mix(first, vec3<f32>(1.9, 0.46, 0.06), smoothstep(0.03, 0.12, away));
-    colour = mix(colour, vec3<f32>(1.55, 0.2, 0.1), smoothstep(0.1, 0.3, away));
-    colour = mix(colour, vec3<f32>(0.62, 0.22, 0.36), smoothstep(0.25, 0.55, away));
+    let height = sun_height + 0.04 * max(rises, 0.0);
+    let front = 1.0 - smoothstep(0.165, 0.225, height);
+    let orange = mix(vec3<f32>(1.9, 0.46, 0.06), vec3<f32>(1.8, 0.22, 0.04), front);
+    let first = mix(orange, vec3<f32>(1.75, 0.74, 0.1), smoothstep(0.0, 0.08, sun_height));
+    var colour = mix(first, orange, mix(smoothstep(0.03, 0.12, away), smoothstep(0.03, 0.07, away), front));
+    colour = mix(colour, mix(vec3<f32>(1.55, 0.2, 0.1), vec3<f32>(1.6, 0.11, 0.03), front), smoothstep(0.1, 0.3, away));
+    let far = mix(vec3<f32>(0.62, 0.22, 0.36), vec3<f32>(0.9, 0.13, 0.05), front);
+    colour = mix(colour, far, mix(smoothstep(0.25, 0.55, away), smoothstep(0.55, 0.95, away), front));
     return mix(own, colour * dot(own, vec3<f32>(0.2126, 0.7152, 0.0722)), share);
 }
 
@@ -324,7 +328,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
             out_l = max(vec3<f32>(luma) + (out_l - vec3<f32>(luma)) * aerial.preset.y, vec3<f32>(0.0)) * aerial.preset.x;
         }
         if aerial.preset.w > 0.0 {
-            out_l = evening_air(out_l, cos_t, s.y, aerial.preset.w);
+            out_l = evening_air(out_l, cos_t, ray_dir.y, s.y, aerial.preset.w);
         }
 
         textureStore(aerial_lut_out, vec3<i32>(i32(gid.x), i32(gid.y), i32(z)), vec4<f32>(max(out_l, vec3<f32>(0.0)), out_t));
