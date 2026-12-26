@@ -400,6 +400,20 @@ pub(super) fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
+/// The strength and the range of a light that was moved up by `lift` into its lamp (shine.rs), so that the ground
+/// gets about what it had. It reaches down as far, and so wider. As bright half its old range under its old
+/// place, where a street light's ground is [observed: 256 units, range 512], it would give all the ground two
+/// to three times the light and outshine the moon: it is weaker by as much as it reaches further.
+fn lifted(gain: f32, range: f32, lift: f32) -> (f32, f32) {
+    // light.wgsl `pt_lamp_natural`.
+    let falls = |distance: f32, range: f32| {
+        let u = (distance / range).powi(2);
+        (1.0 - u * u).max(0.0).powi(2) / (u + 0.01)
+    };
+    let to = range + lift;
+    (gain * range / to * falls(0.5 * range, range) / falls(0.5 * range + lift, to).max(1e-3), to)
+}
+
 /// The lamps the tables take: the [`MOST_LAMPS`] that would be brightest at `eye` were their light
 /// not cut at their range, in the order of their ids.
 fn chosen(mut lamps: Vec<Lamp>, eye: Vec3) -> Vec<Lamp> {
@@ -502,7 +516,11 @@ impl Lights<'_, '_> {
             let gain = if flame && !interior { gain * fire_share(fire, range) } else { gain };
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
-            let (gain, range) = if part.is_some_and(|p| p.cone.is_some()) { (gain * hood, range * far) } else { (gain, range) };
+            let (gain, range) = match part {
+                Some(p) if p.lift > 0.0 => lifted(gain, range, p.lift),
+                Some(p) if p.cone.is_some() => (gain * hood, range * far),
+                _ => (gain, range),
+            };
             let light = whites.lamp(light, from).map(|v| v * gain);
             let position = part.map_or(at.translation(), |p| p.at);
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
@@ -962,10 +980,6 @@ pub(super) fn build(app: &mut App) {
 mod tests {
     use super::*;
 
-    fn lamp(id: u32, x: f32, light: f32) -> Lamp {
-        Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
-    }
-
     #[test]
     fn a_small_fire_outdoors_keeps_more_of_its_light_than_a_barrels() {
         assert_eq!(fire_share(OUTDOOR_FIRE, 1200.0), OUTDOOR_FIRE);
@@ -974,6 +988,30 @@ mod tests {
         assert!((1.0..SMALL_FIRE).contains(&campfire), "{campfire}");
         assert_eq!(fire_share(OUTDOOR_FIRE, 10.0), SMALL_FIRE);
         assert_eq!(fire_share(2.0, 10.0), 2.0, "the tune's");
+    }
+
+    /// Street lights' lights hung in the air beside the pole.
+    #[test]
+    fn a_light_moved_up_into_its_lamp_lights_the_ground_as_before() {
+        // As a ray gets it (light.wgsl `pt_lamp_natural`).
+        let gets = |gain: f32, range: f32, d: f32| {
+            let u = (d / range).powi(2);
+            gain * (1.0 - u * u).max(0.0).powi(2) * 0.1222 / (u + 0.01)
+        };
+        for (range, lift) in [(512.0, 222.0), (350.0, 340.0), (636.0, 286.0)] {
+            let (gain, far) = lifted(2.0, range, lift);
+            let (was, is) = (gets(2.0, range, 0.5 * range), gets(gain, far, 0.5 * range + lift));
+            assert!((is / was - range / far).abs() < 1e-3 && far == range + lift && (2.0..10.0).contains(&gain), "{range} {lift}: {was} {is} {gain}");
+            // All that falls on flat ground, ring by ring.
+            let ground = |gain: f32, range: f32, high: f32| (0..400).map(|r| r as f32 * 4.0).map(|r| gets(gain, range, high.hypot(r)) * high / high.hypot(r).max(1.0) * r * if high.hypot(r) < range { 1.0 } else { 0.0 }).sum::<f32>();
+            let more = ground(gain, far, 0.5 * range + lift) / ground(2.0, range, 0.5 * range);
+            assert!((1.0..1.75).contains(&more), "{range} {lift}: {more} times the light on the ground");
+        }
+        assert_eq!(lifted(2.0, 512.0, 0.0), (2.0, 512.0));
+    }
+
+    fn lamp(id: u32, x: f32, light: f32) -> Lamp {
+        Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
     }
 
     #[test]

@@ -56,6 +56,12 @@ fn nvf_pt_face(frag_coord: vec4<f32>, world_normal: vec3<f32>) -> vec3<f32> {
     return nvf_pt_facing(select(world_normal, n, l2 > 1e-12 && l2 < 1e30), -p);
 }
 
+// As material.wgsl `pt_lamp_yellow`, word for word.
+fn nvf_lamp_yellow(c: vec3<f32>) -> vec4<f32> {
+    let yellow = smoothstep(0.55, 0.8, min(c.r, c.g)) * smoothstep(0.1, 0.35, 1.0 - c.b);
+    return vec4<f32>(mix(c, vec3<f32>(1.0, min(c.g, sqrt(0.16 + 0.84 * c.b)), c.b), yellow), yellow);
+}
+
 // A glowing surface in the picture [design]: a window, a tube or a lamp's glass is the light of the
 // room, so it is drawn far past white, the brightest in its own colour, for the film curve and the
 // bloom to hold. Dim glows (a screen, a dial) stay as they are.
@@ -67,8 +73,11 @@ fn nvf_pt_glowing(e: vec3<f32>) -> vec3<f32> {
     let shines = smoothstep(0.25, 0.9, most);
     // Purer only where it has a colour: the grey rim of a dirty pane would turn green.
     let coloured = smoothstep(0.25, 0.7, 1.0 - min(e.r, min(e.g, e.b)) / most);
-    let pure = mix(vec3(1.0), e / most, 0.6 * shines * coloured);
-    let lit = e * pure * mix(1.0, 6.0, shines);
+    // A yellow one is a lamp's, golden and not greenish; dim ones keep their colour.
+    let lamp = nvf_lamp_yellow(e / most);
+    let own = mix(e, most * lamp.rgb, shines);
+    let pure = mix(vec3(1.0), own / most, 0.6 * shines * coloured * (1.0 - 0.5 * lamp.a));
+    let lit = own * pure * mix(1.0, 6.0, shines);
     return lit * min(1.0, 16.0 / max(max(lit.r, max(lit.g, lit.b)), 1e-4));
 }
 

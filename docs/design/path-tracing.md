@@ -79,6 +79,10 @@ instance, in the picture and to rays alike (`path_tracing/shine.rs`) [design]:
   often ends where the walls begin, and the ceiling over the lamp, which lit them by its bounce, is dark now.
   It stays where the game has it if the mesh does not tell, or if it hangs
   behind the opening. Only a run with path tracing asks.
+- **A street light's light** hangs in the air beside the pole, 220 to 400 units under the head [observed: Freeside,
+  the Strip, Nipton]. Outdoors it goes up into the head (`lamp-lift`), with as much more range as it is
+  higher, and stronger so that the ground gets about what it had (`lights.rs` `lifted`). Where the lamp's mesh has no place for a bulb, the
+  top of the painted beam that falls from it is one.
 - Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-off` is how far a light stands off its glass, `lamp-snap` 0 leaves the lights where
   the game has them.
 
@@ -269,7 +273,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   under or inside their models.
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
-  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
+  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
+  a bulb's or a lit window's: it is golden and lights in the colour it shows (`pt_lamp_yellow`). The game's yellows
+  are a little green in the files, its picture tints them red, and made purer they lit the Strip olive [observed].
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
