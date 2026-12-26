@@ -273,7 +273,7 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
   1900 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
-  lamps of the same model; long tubes may be whiter. One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
+  lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
   grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
@@ -536,6 +536,9 @@ None of these has been run together with path tracing yet, but for the weathers 
   other water in water [design].
 - The far landscape casts no shadow on the ground from its maps while it acts [design].
 - Grass casts and takes traced shadows up to 8000 units from the eye, the nearest million vertices of it.
+- Small dry plants let light through: a ray passes a blade of grass or placed brush by the chance `brush`
+  (0.95). Of a shrub's cards (a tree record's crown under 300 units) rays meet one in eight, and pass that by `twigs` (0.6).
+  A path that starts anywhere but on a plant passes half as often, so that they keep a shadow to stand in.
 - Panes of glass dim and tint the light that passes them; other blends without a cut cast no shadow (what no
   ray meets is counted in the log of `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`).
 - A bulb with a placed lamp is seen in near mirrors (roughness under 0.14, fading out to 0.24) with that lamp's
@@ -586,7 +589,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   rooms, times the raster's, and part of it at night).
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
-  `skin`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
+  `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
   `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
   `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and

@@ -44,6 +44,10 @@ const COLDEST: f32 = 0.97;
 /// How far from the line, in CIE 1976 u'v', a colour is still a hot lamp's [design]. A tube's white lies up
 /// to 0.02 off it.
 const NEAR: f32 = 0.035;
+/// A bulb's light painted yellow or yellow green may lie further off it: what is read as these temperatures, a
+/// filament's, up to this far [design]. The light of Dead Money's wall lamps (224, 255, 117) is 0.045 off; the greens
+/// of vaults and radiation pits are read as hotter or lie past 0.06 [observed: the lights of the game and its add-ons].
+const PAINTED: (f32, f32, f32) = (2700.0, 3200.0, 0.055);
 
 /// A colour read as less than this is a red light, not a lamp: the line itself ends in red. The deep orange
 /// of the game's fires (255, 110, 20) is read as 1400 K, a red sign as 1000 to 1200 K.
@@ -118,21 +122,32 @@ fn chroma([r, g, b]: [f32; 3]) -> [f32; 2] {
     [4.0 * x / d, 9.0 * y / d]
 }
 
+/// The temperature on the black body's line nearest to the game's `light`, and how far off the line that lies.
+fn read(light: [f32; 3]) -> (f32, f32) {
+    let [u, v] = chroma(light);
+    let off = |i: usize| (READ[i][0] - u).hypot(READ[i][1] - v);
+    let (nearest, off) = (0..TABLE.2).map(|i| (i, off(i))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, f32::MAX));
+    (TABLE.0 + 100.0 * nearest as f32, off)
+}
+
 /// The temperature of the hot lamp whose light is nearest to the game's `light`, for a camera balanced for
 /// `balance`; none for a coloured light.
 fn temperature(light: [f32; 3], balance: f32) -> Option<f32> {
-    let [u, v] = chroma(light);
-    let off = |i: &usize| (READ[*i][0] - u).hypot(READ[*i][1] - v);
-    let nearest = (0..TABLE.2).min_by(|a, b| off(a).total_cmp(&off(b)))?;
-    let read = TABLE.0 + 100.0 * nearest as f32;
-    (read >= EMBER && off(&nearest) <= NEAR).then(|| read.min(COLDEST * balance).max(DIM))
+    let (read, off) = read(light);
+    (read >= EMBER && off <= NEAR).then(|| read.min(COLDEST * balance).max(DIM))
+}
+
+/// Whether a bulb's `light` is a filament's, painted ([`PAINTED`]).
+fn painted(light: [f32; 3]) -> bool {
+    let (read, off) = read(light);
+    (PAINTED.0..=PAINTED.1).contains(&read) && off <= PAINTED.2
 }
 
 /// The temperature of the game's `light` by what it shines from; none for a coloured light.
 fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
     match source {
         Source::Flame => Some(FLAME),
-        Source::Bulb => temperature(light, balance).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
+        Source::Bulb => temperature(light, balance).or(painted(light).then_some(FILAMENT.0)).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
         Source::Tube | Source::Unknown => temperature(light, balance),
     }
 }
@@ -199,6 +214,12 @@ mod tests {
         assert!(a - b <= 200.0 && b >= 2700.0, "{a} {b}");
         assert!(of(white, Source::Tube, 3200.0).unwrap() > a);
         assert_eq!(of(neon, Source::Bulb, 3200.0), None, "a green bulb is green");
+        // Of the game's: a wall lamp (224, 255, 117), then the greens of vaults and pits.
+        let sconce = [0.745, 1.0, 0.178];
+        assert!(of(sconce, Source::Bulb, 3200.0).is_some() && of(sconce, Source::Unknown, 3200.0).is_none());
+        for green in [[0.262, 0.631, 0.27], [0.565, 0.965, 0.205], [0.619, 0.947, 0.019], [0.147, 0.413, 0.058]] {
+            assert_eq!(of(green, Source::Bulb, 3200.0), None, "{green:?}");
+        }
         assert_eq!(of(white, Source::Flame, 3200.0), Some(FLAME));
     }
 

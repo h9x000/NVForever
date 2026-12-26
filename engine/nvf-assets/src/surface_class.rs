@@ -60,6 +60,9 @@ pub enum Class {
     /// What only its model's collision or its folder calls metal: paint, dirt or a sheet of many things,
     /// never bare.
     Coated,
+    /// A small dry plant, a tangle of twigs on a few cards: light gets through it, as it does not through a
+    /// tree's crown.
+    Brush,
 }
 
 /// A class's numbers. Roughness runs from `matte` to `smooth` along the normalised mask; a missing
@@ -77,10 +80,10 @@ struct Row {
 const NO_METAL: (f32, f32, f32) = (0.0, 0.0, 0.0);
 
 impl Class {
-    const ALL: [Class; 25] = [
+    const ALL: [Class; 26] = [
         Class::Plain, Class::Mineral, Class::Tile, Class::Wood, Class::VarnishedWood, Class::Metal, Class::RustyMetal, Class::PaintedMetal, Class::Chrome, Class::Brass,
         Class::Glass, Class::Plastic, Class::Rubber, Class::Leather, Class::Cloth, Class::Paper, Class::Organic, Class::Foliage, Class::Weapon, Class::Armour, Class::Window,
-        Class::Skin, Class::Eye, Class::Hair, Class::Coated,
+        Class::Skin, Class::Eye, Class::Hair, Class::Coated, Class::Brush,
     ];
 
     fn row(self) -> Row {
@@ -105,7 +108,7 @@ impl Class {
             Class::Cloth => row(0.97, 0.80, 0.03),
             Class::Paper => row(0.92, 0.70, 0.035),
             Class::Organic => row(0.85, 0.45, 0.035),
-            Class::Foliage => row(0.85, 0.60, 0.03),
+            Class::Foliage | Class::Brush => row(0.85, 0.60, 0.03),
             Class::Weapon => metal(0.68, 0.28, (0.0, 0.9, 0.7), 0.30),
             Class::Armour => metal(0.70, 0.28, (0.0, 0.85, 0.5), 0.35),
             Class::Window => row(0.60, 0.04, 0.04),
@@ -238,6 +241,16 @@ pub fn flatness(slopes: f32) -> f32 {
     1.0 - smoothstep(0.03, 0.10, slopes) - smoothstep(0.06, 0.12, slopes) - (1.0 - 0.10 / slopes.max(0.10)).min(MOST_LEVELLED) * smoothstep(0.11, 0.13, slopes)
 }
 
+/// Whether the picture at `path` shows a room's finished wall, floor or ceiling [design]: painted, papered or
+/// planed. What is dark on it is dirt, not depth, and what depth it has its normal map says: with more, a stain on
+/// wallpaper was a crater in wax.
+/// Not what is rough in a room too: bare concrete, brick, rubble and rock.
+fn is_finished(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    let holds = |of: &[&str]| of.iter().any(|word| path.contains(word));
+    holds(&["\\dungeons\\", "plaster", "stucco", "ceiling"]) && !holds(&["cave", "metro", "concrete", "brick", "rubb", "rock", "mine"])
+}
+
 /// How far a picture of the mean colour `mean` can be of bare metal: iron, steel and aluminium are grey, and
 /// what is named after nothing but metal and has a strong colour is painted or rusted all over [design].
 /// Brass, copper and gold have names of their own.
@@ -292,6 +305,9 @@ impl Shape {
     pub fn wear(&mut self, path: &str, stats: Option<crate::texture::TexelStats>) {
         self.class = classify(path, self.role, self.family);
         self.picture = crate::surface_albedo::is_picture(path);
+        if is_finished(path) {
+            self.flat = self.flat.map(|flat| flat.min(-1.0));
+        }
         // Where the game mirrors its surroundings in it as well, or its mask tells blank from dull, the coat is
         // worn to the metal.
         if self.class == Class::Coated && (self.mirrors || !self.picture && self.blank_in_places(path)) {
@@ -379,6 +395,11 @@ pub fn is_skin(look: [f32; 4]) -> bool {
     look[3] as u32 & 255 == Class::Skin as u32
 }
 
+/// Whether `look` is a small dry plant's ([`Class::Brush`]).
+pub fn is_brush(look: [f32; 4]) -> bool {
+    look[3] as u32 & 255 == Class::Brush as u32
+}
+
 /// The CPU mirror of the shaders' rule (`pt_look_relief`): the relief's strength, 0 to 2, and the share
 /// of it that the colour gives; below 0 a normal map levelled by half of that.
 pub fn read_relief(look: [f32; 4]) -> [f32; 2] {
@@ -420,7 +441,18 @@ pub fn without_env_mask(look: [f32; 4]) -> [f32; 4] {
 /// material and the last word of its folder. What nothing tells is [`Class::Plain`].
 pub fn classify(path: &str, role: Role, family: Option<Class>) -> Class {
     let path = path.to_ascii_lowercase().replace('/', "\\");
-    let path = path.strip_prefix("textures\\").unwrap_or(&path);
+    match told(&path, role, family) {
+        Class::Foliage if BRUSH.iter().any(|word| path.rsplit('\\').next().is_some_and(|file| file.contains(word))) => Class::Brush,
+        class => class,
+    }
+}
+
+/// The plants that are [`Class::Brush`], by the names of their pictures.
+const BRUSH: &[&str] = &["bush", "brush", "shrub", "weed", "grass", "nettle", "spirea"];
+
+/// [`classify`], of a lower case path, with every plant [`Class::Foliage`].
+fn told(path: &str, role: Role, family: Option<Class>) -> Class {
+    let path = path.strip_prefix("textures\\").unwrap_or(path);
     let (folder, file) = path.rsplit_once('\\').unwrap_or(("", path));
     let file = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     match role {
@@ -642,6 +674,21 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_wall_takes_no_more_relief() {
+        let flat = |path: &str, flat| {
+            let mut s = Shape { flat, ..shape(Class::Mineral, Mask::default()) };
+            s.wear(path, None);
+            s.flat
+        };
+        for room in [r"textures\dungeons\nv_craftsmanhomesinterior\nvcraftsmanhomes_interiorwall01.dds", r"textures\architecture\westside\nvcraftsmanintceiling.dds"] {
+            assert_eq!((flat(room, Some(0.78)), flat(room, Some(-1.2)), flat(room, None)), (Some(-1.0), Some(-1.2), None), "{room}");
+        }
+        for rough in [r"textures\dungeons\caves\cavefloor01.dds", r"textures\dungeons\utility\concretebasequad01.dds", r"textures\landscape\rocks\rock01.dds"] {
+            assert_eq!(flat(rough, Some(0.78)), Some(0.78), "{rough}");
+        }
+    }
+
+    #[test]
     fn relief_goes_to_what_is_rough_and_has_no_heights() {
         let of = |class, flat, picture| read_relief(Shape { flat, picture, ..shape(class, Mask { mean: 0.3, spread: 0.1 }) }.look());
         assert_eq!(of(Class::Mineral, Some(1.0), false), [0.0, 0.0], "none unless the run asks");
@@ -702,7 +749,10 @@ mod tests {
             (r"textures\weapons\1handpistol\9mmpistol.dds", Class::Weapon),
             (r"textures\creatures\gecko\gecko.dds", Class::Organic),
             (r"textures\creatures\protectron\protectron.dds", Class::PaintedMetal),
-            (r"textures\plants\creosotebush2.dds", Class::Foliage),
+            (r"textures\plants\creosotebush2.dds", Class::Brush),
+            (r"textures\trees\leaves\tumbleweednv.dds", Class::Brush),
+            (r"textures\landscape\trees\treejoshleaf.dds", Class::Foliage),
+            (r"textures\landscape\trees\nvsagopalmfrond_1.dds", Class::Foliage),
             (r"textures\clutter\chainlinkfencekit01.dds", Class::Metal),
             (r"textures\architecture\rustywall02.dds", Class::RustyMetal),
             // The last word is the head of the name.
@@ -967,6 +1017,7 @@ mod tests {
         for class in Class::ALL {
             let shape = Shape { env_mask: true, flat: Some(1.0), ..shape(class, Mask::default()) };
             assert_eq!(is_skin(shape.look()), class == Class::Skin, "{class:?}");
+            assert_eq!(is_brush(shape.look()), class == Class::Brush, "{class:?}");
         }
         assert!(!is_skin([0.0; 4]));
     }

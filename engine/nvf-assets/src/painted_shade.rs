@@ -88,7 +88,7 @@ pub fn keep(material: &mut NifMaterial, share: f32) {
 /// share of the mean colour, in three bytes; 0 where nothing varies. Not of plants, whose roots are
 /// dark by design, nor of people.
 pub(crate) fn pack_shade(mesh: &Mesh, class: Class) -> f32 {
-    if matches!(class, Class::Foliage | Class::Skin | Class::Hair | Class::Eye) {
+    if matches!(class, Class::Foliage | Class::Brush | Class::Skin | Class::Hair | Class::Eye) {
         return 0.0;
     }
     let Some(VertexAttributeValues::Float32x4(colours)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { return 0.0 };
@@ -204,7 +204,7 @@ mod tests {
     fn what_does_not_vary_and_plants_and_people_have_none() {
         assert_eq!(pack_shade(&shape(&[[0.5, 0.5, 0.5]; 4]), Class::Mineral), 0.0);
         assert_eq!(pack_shade(&shape(&[[0.0; 3]; 4]), Class::Mineral), 0.0);
-        for class in [Class::Foliage, Class::Skin, Class::Hair, Class::Eye] {
+        for class in [Class::Foliage, Class::Brush, Class::Skin, Class::Hair, Class::Eye] {
             assert_eq!(pack_shade(&shape(&[[1.0; 3], [0.1; 3]]), class), 0.0, "{class:?}");
         }
         assert_eq!(pack_shade(&Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all()), Class::Mineral), 0.0);

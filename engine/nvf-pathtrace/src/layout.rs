@@ -37,6 +37,8 @@ pub const FLAG_PANE: u32 = 2048;
 pub const FLAG_GLOWS: u32 = 1 << 16;
 /// A person's skin, in which light scatters (scatter.wgsl).
 pub const FLAG_SKIN: u32 = 1 << 17;
+/// A small dry plant's cards: a ray passes one by the chance `spare[0]`.
+pub const FLAG_THIN: u32 = 1 << 18;
 
 pub const FRAME_RESET: u32 = 1;
 pub const FRAME_REFERENCE: u32 = 2;

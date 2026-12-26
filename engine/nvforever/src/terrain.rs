@@ -1262,7 +1262,7 @@ pub(crate) fn measure_ground(world: &WorldData, game: &nvf_assets::GameData) {
     let t0 = std::time::Instant::now();
     let list = ground_pack_list(fnv_world::land::ltex_diffuses(world.lo, world.schema).into_iter());
     let factor = nvf_assets::surface_albedo::set_ground(&list, |path| nvf_assets::texture::read_texel_stats(game, &nvf_assets::texture::resolved_path(path, |p| game.vfs.exists(p))));
-    info!("path tracing: the ground's colours x{factor:.2}, of {} textures in {:.0} ms", list.len(), t0.elapsed().as_secs_f64() * 1e3);
+    info!("path tracing: the ground's colours x{factor:.2?}, of {} textures in {:.0} ms", list.len(), t0.elapsed().as_secs_f64() * 1e3);
 }
 
 /// [`ground_pack_diffuses`]' list from the LTEX records' diffuses (`None`: no texture set or
@@ -1608,8 +1608,8 @@ impl TerrainCtx<'_, '_, '_> {
         let mut material = surface_material(image, normal);
         // The path tracer's brightness of the ground; 1 in any other run.
         let ground = nvf_assets::surface_albedo::ground();
-        if ground != 1.0 {
-            material.base_color = Color::linear_rgb(ground, ground, ground);
+        if ground != Vec3::ONE {
+            material.base_color = Color::linear_rgb(ground.x, ground.y, ground.z);
         }
         material
     }

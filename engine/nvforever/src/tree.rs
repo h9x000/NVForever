@@ -37,7 +37,8 @@ const WIND_DIRECTION_DEG: f32 = 120.0;
 pub struct WindParams {
     /// xyz: wind direction (Bevy world space, horizontal, unit); w: strength 0-1.
     pub wind: Vec4,
-    /// x: unused (time comes from the view globals); y: rock angular speed; z: rustle
+    /// x: 1 for a shrub, 0 for a tree (read by path tracing's materials only; time comes from the view
+    /// globals); y: rock angular speed; z: rustle
     /// angular speed (rad/s); w: tree height in the mesh's own units.
     pub motion: Vec4,
     /// Wind before the most recent change, used only on that rendered frame.
@@ -49,6 +50,10 @@ pub struct WindParams {
     /// bark and billboards.
     pub crown: Vec4,
 }
+
+/// The largest shrub's height and width in game units, as its record gives them [design]: the game's own
+/// are 175 and 256, its oak 768 [observed: FalloutNV.esm's TREE records].
+const SHRUB: f32 = 300.0;
 
 /// Leaf cards: camera-facing, rocking and rustling (vertex shaders of the main pass and
 /// the prepass, so depth and shadows match).
@@ -423,10 +428,11 @@ fn build(
             return None;
         }
     };
-    let scale = rec.size? / g.width().max(g.top()).max(1e-6);
+    let size = rec.size?;
+    let scale = size / g.width().max(g.top()).max(1e-6);
     let mut parts = Vec::new();
     let (rock, rustle) = angular_speeds(rec.rock_speed.unwrap_or(1.0), rec.rustle_speed.unwrap_or(1.0));
-    let wind = WindParams { wind: Vec4::ZERO, motion: Vec4::new(0.0, rock, rustle, g.top()), ..default() };
+    let wind = WindParams { wind: Vec4::ZERO, motion: Vec4::new(if size <= SHRUB { 1.0 } else { 0.0 }, rock, rustle, g.top()), ..default() };
     // Room for the swing (tree.wesl ROCK: a quarter of the height at the top).
     let sway = 0.3 * g.top();
 

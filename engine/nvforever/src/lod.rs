@@ -1650,8 +1650,8 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
         });
         // The loaded terrain's brightness in a path traced run (terrain.rs `surface`).
         let ground = nvf_assets::surface_albedo::ground();
-        if ground != 1.0 {
-            terrain_mat.base.base_color = Color::linear_rgb(ground, ground, ground);
+        if ground != Vec3::ONE {
+            terrain_mat.base.base_color = Color::linear_rgb(ground.x, ground.y, ground.z);
         }
         // The mark is read under Physical lighting only (see `apply_lod_terrain_surface`).
         terrain_mat.extension.lod_terrain = nvf_assets::authored::physical_pbr();
