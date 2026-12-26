@@ -222,6 +222,15 @@ pub(super) const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 /// lamp's falloff is already several times the raster's (light.wgsl `pt_lamp_natural`); with all of it a
 /// barrel's fire was far too bright on the wall beside it, even by day.
 pub(super) const OUTDOOR_FIRE: f32 = 0.3;
+/// The range from which on a fire keeps only that [design, by eye: a barrel's reaches 768 to 1536 units, a
+/// campfire's 300]: a small fire's light is weak as it is and keeps all of it, the smallest [`SMALL_FIRE`] times that.
+const FIRE_RANGE: f32 = 768.0;
+const SMALL_FIRE: f32 = 1.5;
+
+/// The share of its gain a fire's light of this range keeps, `share` being a large fire's.
+fn fire_share(share: f32, range: f32) -> f32 {
+    (share * (FIRE_RANGE / range.max(1.0)).max(1.0).powf(1.5)).min(share.max(SMALL_FIRE))
+}
 
 /// How bright the glowing surfaces are to a ray in a room by day, a share of [`super::materials::GLOW`]'s [design]. It
 /// is the windows' panes then: they send their light every way alike, and in full they fill a room evenly and take
@@ -454,7 +463,7 @@ impl Lights<'_, '_> {
         let day = room_day(self.sky.as_deref(), self.emittance.as_deref());
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
-        let fire = if interior { 1.0 } else { super::settings::tuned("outdoor-fire", OUTDOOR_FIRE) };
+        let fire = super::settings::tuned("outdoor-fire", OUTDOOR_FIRE);
         let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
         // Out of a housing's opening: stronger, and as strong near by for all its longer range.
@@ -480,7 +489,7 @@ impl Lights<'_, '_> {
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
             // A shot's flash, a grenade and what a script lights know no hour.
             let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame || self.parts.as_ref().is_some_and(|p| p.burns(entity)) { by_day.flames } else { by_day.lamps };
-            let gain = if flame { gain * fire } else { gain };
+            let gain = if flame && !interior { gain * fire_share(fire, range) } else { gain };
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
             let (gain, range) = if part.is_some_and(|p| p.cone.is_some()) { (gain * hood, range * far) } else { (gain, range) };
@@ -501,6 +510,14 @@ impl Lights<'_, '_> {
                 None => part.and_then(|p| p.cone).map_or((Vec3::NEG_Y, 1.0, POINT), |c| (c.out, c.inner, c.outer)),
             };
             let flags = layout::LAMP_NATURAL | if given.stage { layout::LAMP_FILL } else { 0 };
+            // A fire's light that hangs between its flames comes from them (lamp_source.rs).
+            let hearths = self.sources.as_ref().map_or(&[][..], |s| s.hearths(entity));
+            if !hearths.is_empty() {
+                let light = light.map(|v| v / hearths.len() as f32);
+                let radius = super::lamp_source::FIRE_RADIUS * soft;
+                lamps.extend(hearths.iter().map(|(flame, at)| Lamp { position: at.to_array(), range, light, radius, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags, id: flame.index_u32() }));
+                continue;
+            }
             lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
         }
 
@@ -918,6 +935,16 @@ mod tests {
 
     fn lamp(id: u32, x: f32, light: f32) -> Lamp {
         Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
+    }
+
+    #[test]
+    fn a_small_fire_outdoors_keeps_more_of_its_light_than_a_barrels() {
+        assert_eq!(fire_share(OUTDOOR_FIRE, 1200.0), OUTDOOR_FIRE);
+        assert_eq!(fire_share(OUTDOOR_FIRE, FIRE_RANGE), OUTDOOR_FIRE);
+        let campfire = fire_share(OUTDOOR_FIRE, 300.0);
+        assert!((1.0..SMALL_FIRE).contains(&campfire), "{campfire}");
+        assert_eq!(fire_share(OUTDOOR_FIRE, 10.0), SMALL_FIRE);
+        assert_eq!(fire_share(2.0, 10.0), 2.0, "the tune's");
     }
 
     #[test]

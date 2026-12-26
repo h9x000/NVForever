@@ -29,8 +29,9 @@ pub(super) enum Source {
 
 /// The temperature the camera takes for white under lamps [design, by eye] (tune `balance`).
 pub(super) const BALANCE: f32 = 3200.0;
-/// A flame: a candle, an oil lamp, a camp fire [documented: 1800 to 2000 K, photographers' tables].
-const FLAME: f32 = 1900.0;
+/// A flame: a candle, an oil lamp, a camp fire [documented: 1800 to 2000 K, photographers' tables; a little hotter by
+/// eye, as it then has the colour of the game's own barrel fires, and red sand by a torch is still sand].
+const FLAME: f32 = 2100.0;
 /// A light bulb, dim to bright [documented: 2700 to 3000 K, the usual trade values].
 const FILAMENT: (f32, f32) = (2700.0, 2900.0);
 /// The coldest lamp, a dim filament.
@@ -221,7 +222,7 @@ mod tests {
         // Near the game's own barrel fire (255, 159, 64), and not without any blue.
         for balance in [2000.0, BALANCE, 6500.0] {
             let [r, g, b] = colour([1.0; 3], Source::Flame, balance).unwrap();
-            assert!((0.28..=0.35).contains(&(g / r)) && (0.01..=0.06).contains(&(b / r)), "{balance}: {} {}", g / r, b / r);
+            assert!((0.33..=0.40).contains(&(g / r)) && (0.03..=0.08).contains(&(b / r)), "{balance}: {} {}", g / r, b / r);
         }
         assert!((luma(*FIRE) - 1.0).abs() < 1e-3);
         assert_eq!(colour([1.0; 3], Source::Bulb, BALANCE), Some(seen(FILAMENT.1, BALANCE)), "bulbs as before");

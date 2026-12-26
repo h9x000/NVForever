@@ -272,12 +272,15 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
-  1900 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
+  2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
   lamps of the same model; long tubes may be whiter. One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
   grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
-  fire gives 0.3 of a lamp's gain (`outdoor-fire`), or a barrel's is far too bright on the wall beside it, even by day. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
+  fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
+  Whose light is a fire's (`lamp_source.rs`): one by a flame that has a fire's colour, one named for a fire, and one that flickers in
+  such a colour within 400 units of a flame. The game often hangs one of these between two torches, in the air [observed: Zion];
+  farther than 96 units from its flames it shines from them instead, a part from each. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
   body: the air reddens it.
 - **Lit bulbs without a light** (`shine.rs` `Lone`, "Light for lit bulbs without one", `lone-bulbs`): some lamps have a
   lit bulb but no light beside them [observed: the middle one of three alike behind the bar of the Prospector

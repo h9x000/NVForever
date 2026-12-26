@@ -19,14 +19,20 @@
 //! **A painted halo** (`nvf_assets::room_rays::PaintedLight::Halo`) at a lamp is no source, but tells where
 //! its author saw the bulb: [`LampSources::fixture_of`] gives that place.
 //!
+//! **A fire's light** ([`LampSources::flame`]) is one that shines from a flame, or that is named for a fire, or that
+//! flickers in a fire's colour within [`FIRE_REACH`] of one. The game often hangs one such light between two
+//! torches, up to 300 units from either [observed: Zion; of 149 of its torches 4 have a light within 100 units]. It
+//! then shines from the flames themselves, a part from each ([`LampSources::hearths`]), and not out of the air beside
+//! a rock.
+//!
 //! Judged when lights or shapes come and go, and again a little later, as the collision that decides
 //! what is in sight comes after them. A light already judged goes over to a new share slowly.
 
 use super::settings::tuned;
 use crate::flashlight::PlayerFlashlight;
 use crate::light_shadows::{is_fixture_model, LightFixture, FIXTURE_RADIUS};
-use crate::lights::SessionLight;
-use crate::particles::ModelEmitter;
+use crate::lights::{LightMotion, SessionLight};
+use crate::particles::{ModelEmitter, Particles};
 use crate::world::WorldData;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::Exposure;
@@ -52,6 +58,13 @@ pub(super) const STAGE_RADIUS: f32 = 24.0;
 /// surface is: a fire's light hangs above its flames, a panel's in front of it.
 const FIXTURE_REACH: f32 = 160.0;
 const GLOW_REACH: f32 = 96.0;
+/// How far a fire's light hangs from its flames [observed: 320 of FalloutNV.esm's and the DLCs' lights that flicker in
+/// a fire's colour have one within 400 units; the next, at 600, hang by other things].
+const FIRE_REACH: f32 = 400.0;
+/// How far over its flame's middle or its emitter a fire's light then is, clear of the bowl or the logs.
+const OVER_FLAME: f32 = 8.0;
+/// How large it is.
+pub(super) const FIRE_RADIUS: f32 = 10.0;
 /// Emission below this is a tint, no light.
 const GLOWS_FROM: f32 = 0.05;
 /// What a glowing surface gives for each unit of its material's emission and of its box's face: it is
@@ -79,6 +92,20 @@ const NO_LAMP: [&str; 5] = ["beam", "dust", "switch", "lightray", "lighthouse"];
 const NO_GLOW: [&str; 7] = ["dust", "fog", "mist", "smoke", "steam", "haze", "cloud"];
 /// Words of an emitter's model that burns.
 const FLAMES: [&str; 5] = ["fire", "flame", "torch", "candle", "ember"];
+
+/// The words of an editor ID that name a fire's light [observed: `FireBrightOrange`, `Barrel02Fire`, `Fire420`].
+const FIRES: [&str; 9] = ["fire", "flame", "torch", "candle", "ember", "campfire", "firelight", "torchlight", "candlelight"];
+
+/// Whether an editor ID names the light of a fire; not that of a firehouse.
+fn fire_named(edid: &str) -> bool {
+    words(edid).any(|w| FIRES.contains(&w.to_ascii_lowercase().as_str()))
+}
+
+/// Whether a light of this colour (sRGB) can be a fire's: orange, or red [observed: the game's fires are (255, 142, 17),
+/// (255, 159, 64), (174, 106, 38), (255, 75, 35); beside them hang room lights such as (222, 202, 141)].
+fn fire_coloured([r, g, b]: [f32; 3]) -> bool {
+    r > 0.0 && g <= 0.86 * r && b <= 0.72 * r && b <= g
+}
 
 /// What a stage light is called in its base's editor ID [observed: the interiors' lights].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +243,10 @@ struct Placed {
     reference: Option<u32>,
     /// Named as a filler ([`Role`]).
     filler: bool,
+    /// Named for a fire, or flickering in a fire's colour; and whether it has such a colour.
+    fire: bool,
+    named_fire: bool,
+    fire_coloured: bool,
     /// The shining part or the bulb that shine.rs found for it, and that lamp's reference.
     part: Option<(Vec3, u32)>,
     real_part: f32,
@@ -282,6 +313,7 @@ impl Given {
 
 struct Base {
     edid: String,
+    flickers: bool,
     role: Option<Role>,
     model: bool,
 }
@@ -296,6 +328,9 @@ pub(super) struct LampSources {
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
     fixtures: HashMap<Entity, (Entity, Vec3)>,
+    /// The lights of fires, and the flames that those shine from which hang far from them.
+    fires: HashSet<Entity>,
+    hearths: HashMap<Entity, Vec<(Entity, Vec3)>>,
     /// The lights that may shine from the part that shine.rs found for them, with nothing between, and
     /// those named as fillers.
     by_part: HashSet<Entity>,
@@ -336,7 +371,12 @@ impl LampSources {
 
     /// Whether `lamp` is the light of a flame.
     pub(super) fn flame(&self, lamp: Entity) -> bool {
-        self.fixtures.get(&lamp).is_some_and(|(shape, _)| self.flames.contains(shape))
+        self.fires.contains(&lamp)
+    }
+
+    /// The flames that the light `lamp` shines from in equal parts, and where, if it hangs far from them; else none.
+    pub(super) fn hearths(&self, lamp: Entity) -> &[(Entity, Vec3)] {
+        self.hearths.get(&lamp).map_or(&[], Vec::as_slice)
     }
 
     /// Whether `lamp` is named as a filler.
@@ -400,6 +440,39 @@ impl LampSources {
                 if lamp.stage {
                     (lamp.stage, lamp.fixture) = (false, None);
                 }
+            }
+        }
+        // Every flame goes to the nearest fire's light that sees it. One flame to a model: its fire where that is a
+        // shape, else its emitter.
+        let mut flames: Vec<(Entity, &Stand)> = shapes.iter().filter(|(e, s)| s.kind != Kind::Halo && self.flames.contains(e)).copied().collect();
+        flames.sort_by_key(|(e, s)| (s.reference, !matches!(s.kind, Kind::Glow(_)), *e));
+        flames.dedup_by(|a, b| a.1.reference.is_some() && a.1.reference == b.1.reference);
+        self.hearths.clear();
+        for (e, s) in flames {
+            let at = s.centre + Vec3::Y * OVER_FLAME;
+            let mut near: Vec<(f32, usize)> = lamps.iter().enumerate().filter(|(_, l)| l.fire && !l.filler).map(|(i, l)| (l.at.distance(at), i)).filter(|(d, _)| *d <= FIRE_REACH).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let own = |l: &Placed| l.source == Source::Model && l.reference.is_some() && l.reference == s.reference;
+            if let Some((_, i)) = near.into_iter().find(|(_, i)| own(&lamps[*i]) || sees(lamps[*i].entity, e, lamps[*i].at, at, s.reference)) {
+                self.hearths.entry(lamps[i].entity).or_default().push((e, at));
+            }
+        }
+        self.hearths.retain(|lamp, of| {
+            let Some(l) = lamps.iter_mut().find(|l| l.entity == *lamp) else { return false };
+            of.sort_by(|a, b| a.1.distance_squared(l.at).total_cmp(&b.1.distance_squared(l.at)));
+            let (e, at) = of[0];
+            let far = l.source != Source::Model && at.distance(l.at) > GLOW_REACH;
+            if far {
+                (l.source, l.distance, l.fixture, l.stage) = (Source::Flame, at.distance(l.at), Some((e, at)), false);
+            }
+            far
+        });
+        self.fires.clear();
+        for l in lamps.iter() {
+            // An oil lamp's may be any white; by a flame hang rooms' lights too.
+            let of = l.fixture.filter(|(e, _)| self.flames.contains(e)).and_then(|(e, _)| self.shapes.get(&e));
+            if l.named_fire || of.is_some_and(|s| s.kind == Kind::Fixture || l.fire_coloured) {
+                self.fires.insert(l.entity);
             }
         }
         self.fillers = lamps.iter().filter(|l| l.filler).map(|l| l.entity).collect();
@@ -481,6 +554,8 @@ type NewLamps = (With<SessionLight>, Or<(Added<PointLight>, Added<SpotLight>, Ch
 pub(super) struct Things<'w, 's> {
     shapes: Query<'w, 's, Shapes<'static>, NewShapes>,
     emitters: Query<'w, 's, (Entity, &'static GlobalTransform, &'static ModelEmitter, Option<&'static RefVisual>), Added<ModelEmitter>>,
+    burning: Query<'w, 's, (&'static GlobalTransform, &'static ModelEmitter)>,
+    particles: Option<Res<'w, Particles>>,
     lamps: Query<'w, 's, Lamps<'static>, AnyLamp>,
     new_lamps: Query<'w, 's, (), NewLamps>,
     shown: Query<'w, 's, &'static InheritedVisibility>,
@@ -590,6 +665,13 @@ pub(super) fn judge(
 /// Collect the lights and judge them.
 fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     let exposure = things.camera.single().ok().flatten().copied().unwrap_or_default().exposure();
+    // An emitter's place in its model is known once it has given birth.
+    for (e, s) in sources.shapes.iter_mut().filter(|(_, s)| s.kind == Kind::Flame) {
+        let Ok((at, emitter)) = things.burning.get(*e) else { continue };
+        if let Some(hearth) = things.particles.as_ref().and_then(|p| p.hearth(*e, emitter)) {
+            s.centre = at.transform_point(hearth);
+        }
+    }
     let mut lamps = Vec::new();
     for (entity, at, shown, session, point, spot, reference) in &things.lamps {
         let (color, intensity, range) = match (point, spot) {
@@ -600,8 +682,10 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
         let base = sources.bases.entry(session.base()).or_insert_with(|| {
             let found = things.world.as_deref().and_then(|w| fnv_world::placed::base_object(w.lo, w.schema, session.base()));
             let (edid, model) = found.map(|b| (b.edid.unwrap_or_default(), b.model.is_some())).unwrap_or_default();
-            Base { role: role(&edid), edid, model }
+            Base { role: role(&edid), edid, model, flickers: matches!(session.motion(), Some(LightMotion::Flicker | LightMotion::FlickerSlow)) }
         });
+        let srgb = color.to_srgba();
+        let (named_fire, fire_coloured) = (fire_named(&base.edid), fire_coloured([srgb.red, srgb.green, srgb.blue]));
         let light = super::lights::luma(super::lights::lamp_light(color.to_linear(), intensity, exposure));
         lamps.push(Placed {
             entity,
@@ -615,6 +699,9 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
             fixture: None,
             reference: reference.map(|r| r.0),
             filler: base.role.is_some(),
+            fire: named_fire || (base.flickers && fire_coloured),
+            named_fire,
+            fire_coloured,
             part: things.pairs.as_ref().and_then(|p| p.part_of(entity)),
             real_part: 1.0,
         });
@@ -647,9 +734,11 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
             let base = sources.bases.get(&session.base());
             let reference = reference.map_or(0, |r| r.0);
             info!(
-                "path tracing lamp {reference:08X} base {:08X} {} role {:?} source {:?} at {:.0} fixture {:?} pos {:.0?} range {:.0} power {:.0} shown {} real part {:.2} share {:.2}",
+                "path tracing lamp {reference:08X} base {:08X} {} fire {} from {:.0?} role {:?} source {:?} at {:.0} fixture {:?} pos {:.0?} range {:.0} power {:.0} shown {} real part {:.2} share {:.2}",
                 session.base(),
                 base.map_or("?", |b| b.edid.as_str()),
+                sources.flame(l.entity),
+                sources.hearths(l.entity).iter().map(|(_, at)| nvf_play::space::to_game(*at)).collect::<Vec<_>>(),
                 base.and_then(|b| b.role),
                 l.source,
                 l.distance,
@@ -730,7 +819,7 @@ mod tests {
         }
 
         fn lamp(&mut self, at: Vec3, power: f32, stage: bool) {
-            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, filler: stage, part: None, real_part: 1.0 });
+            self.lamps.push(Placed { entity: self.world.spawn_empty().id(), at, range: 400.0, power, shown: true, stage, source: Source::None, distance: 0.0, fixture: None, reference: None, filler: stage, fire: false, named_fire: false, fire_coloured: false, part: None, real_part: 1.0 });
         }
 
         /// The lights as given, with a wall at x = `wall`.
@@ -776,6 +865,50 @@ mod tests {
         assert_eq!(r.judge(FAR).iter().map(|g| g.stage).collect::<Vec<_>>(), [false, true, false, true, false, true]);
         let places: Vec<_> = r.lamps.iter().map(|l| r.sources.fixture_of(l.entity).map(|f| f.1.x)).collect();
         assert_eq!(places, [Some(0.0), None, Some(2000.0), None, Some(4000.0), None], "each with what it shines from");
+    }
+
+    #[test]
+    fn a_fire_is_known_by_its_lights_name_or_colour() {
+        for id in ["FireBrightOrange", "Fire420", "OVSewerProxyBarrel02Fire512", "RepConFire", "NVDLC04FireBrightOrangeKey", "FireAmbDark"] {
+            assert!(fire_named(id), "{id}");
+        }
+        for id in ["CampSearchlightFirehouse", "LamplightInteriorWarm", "DecemberLight", "FirestationKey", ""] {
+            assert!(!fire_named(id), "{id}");
+        }
+        let of = |c: [u8; 3]| fire_coloured(c.map(|v| v as f32 / 255.0));
+        assert!([[255, 142, 17], [255, 159, 64], [174, 106, 38], [255, 75, 35], [70, 49, 21]].into_iter().all(of));
+        assert!(![[222, 202, 141], [100, 134, 131], [255, 255, 221], [242, 209, 134], [0, 0, 0], [184, 79, 219]].into_iter().any(of));
+    }
+
+    #[test]
+    fn a_fires_light_that_hangs_between_two_torches_shines_from_both() {
+        let mut r = Room::new();
+        for x in [0.0, 500.0] {
+            r.shape(Vec3::new(x, 0.0, 0.0), 0.0, Kind::Flame);
+        }
+        r.sources.flames = r.sources.shapes.keys().copied().collect();
+        for (x, fire) in [(220.0, true), (220.0, false), (1000.0, true), (40.0, false)] {
+            r.lamp(Vec3::new(x, 0.0, 0.0), 1.0, false);
+            let l = r.lamps.last_mut().unwrap();
+            (l.fire, l.fire_coloured) = (fire, fire);
+        }
+        let stage: Vec<_> = r.judge(FAR).iter().map(|g| g.stage).collect();
+        assert_eq!(stage, [false, true, true, false]);
+        let from = |r: &Room, i: usize| r.sources.hearths(r.lamps[i].entity).iter().map(|h| h.1.x).collect::<Vec<_>>();
+        assert_eq!((from(&r, 0), from(&r, 1), from(&r, 2), from(&r, 3)), (vec![0.0, 500.0], vec![], vec![], vec![]));
+        let fires: Vec<_> = r.lamps.iter().map(|l| r.sources.flame(l.entity)).collect();
+        assert_eq!(fires, [true, false, false, false], "a room's light by a flame is none of its");
+        // Another fire's light by the first torch has that one, and stays where it is.
+        r.lamp(Vec3::new(0.0, 50.0, 0.0), 1.0, false);
+        let l = r.lamps.last_mut().unwrap();
+        (l.fire, l.fire_coloured) = (true, true);
+        r.judge(FAR);
+        assert_eq!((from(&r, 0), from(&r, 4)), (vec![500.0], vec![]));
+        assert!(r.sources.flame(r.lamps[4].entity));
+        // Not through a wall.
+        r.sources.seen.clear();
+        r.judge(300.0);
+        assert!(from(&r, 0).is_empty() && !r.sources.flame(r.lamps[0].entity));
     }
 
     #[test]

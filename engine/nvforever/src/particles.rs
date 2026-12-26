@@ -582,6 +582,18 @@ pub struct Particles {
 }
 
 impl Particles {
+    /// Where the emitter `em` on `entity` burns, in the entity's own space: the middle of its systems' emitters,
+    /// smoke's only where there is nothing else. None before its first birth and for a mesh emitter.
+    pub(crate) fn hearth(&self, entity: Entity, em: &ModelEmitter) -> Option<Vec3> {
+        let live = self.systems.get(&Key { source: Source::Model(em.path.clone()), instance: em.placed.map(|_| entity) })?.as_ref()?;
+        let middle = |smoke: bool| {
+            let of = live.iter().map(|l| &l.def).filter(|d| smoke || !d.name.to_ascii_lowercase().contains("smoke"));
+            let at: Vec<Vec3> = of.filter(|d| d.emitter.mesh.is_none()).map(|d| Vec3::from(d.emitter.frame.translation)).collect();
+            (!at.is_empty()).then(|| at.iter().sum::<Vec3>() / at.len() as f32)
+        };
+        middle(false).or_else(|| middle(true))
+    }
+
     /// The live systems' meshes (the profile aid's `profile change sources:` line).
     pub fn mesh_ids(&self) -> impl Iterator<Item = AssetId<Mesh>> + '_ {
         self.systems.values().flatten().flatten().map(|l| l.mesh.id())
