@@ -74,6 +74,12 @@ pub(super) const FIRE_RADIUS: f32 = 10.0;
 const LONE_REACH: (f32, f32, f32) = (7.0, 120.0, 1024.0);
 /// Flames nearer to a larger one than this are part of that fire.
 const ONE_FIRE: f32 = 128.0;
+/// A painted shine with no light so near is a source of its own: Big MT's weather machines, which light their hall in the
+/// original by such cards alone [observed: 77 in the interiors that no light is by and none colours].
+const LONE_SHINE: f32 = 400.0;
+/// Half the longer side of the largest such card, and how much shorter the other may be: a longer one is the patch of a
+/// window's light [design].
+const SHINE_CARD: (f32, f32) = (100.0, 0.8);
 /// Emission below this is a tint, no light.
 const GLOWS_FROM: f32 = 0.05;
 /// What a glowing surface gives for each unit of its material's emission and of its box's face: it is
@@ -340,6 +346,16 @@ pub(super) struct LoneFire {
     pub(super) range: f32,
 }
 
+/// A painted shine that the game placed no light by, and that light. The card itself is not drawn (fog.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LoneShine {
+    pub(super) card: Entity,
+    pub(super) at: Vec3,
+    pub(super) range: f32,
+    /// The card's, linear, its strongest channel 1.
+    pub(super) color: [f32; 3],
+}
+
 /// The lights judged, and the shapes they are judged by.
 #[derive(Resource, Default)]
 pub(super) struct LampSources {
@@ -349,6 +365,9 @@ pub(super) struct LampSources {
     /// Those that burn freely, and how large the flame is; 0 where that is not known yet.
     blazes: HashMap<Entity, f32>,
     lone: Vec<LoneFire>,
+    /// The painted shines that no outside light colours, and their own colour.
+    shines: HashMap<Entity, (Stand, [f32; 3])>,
+    lone_shines: Vec<LoneShine>,
     judged: HashMap<Entity, Given>,
     wanted: HashMap<Entity, f32>,
     /// The shape each real light was matched with.
@@ -415,6 +434,11 @@ impl LampSources {
     /// The fires that the game placed no light by.
     pub(super) fn lone_fires(&self) -> &[LoneFire] {
         &self.lone
+    }
+
+    /// The painted shines that the game placed no light by.
+    pub(super) fn lone_shines(&self) -> &[LoneShine] {
+        &self.lone_shines
     }
 
     /// Whether `lamp` is named as a filler.
@@ -539,6 +563,19 @@ impl LampSources {
                 self.lone.push(fire);
             }
         }
+        // A lamp or a flame beside a painted shine gives light already, or is why it is there; a box that fills the room is a
+        // lamp's dust.
+        let shining = |s: &Stand| matches!(s.kind, Kind::Fixture | Kind::Flame) && s.sides()[1] <= FIXTURE_RADIUS;
+        let mut cards: Vec<_> = self.shines.iter().collect();
+        cards.sort_by_key(|(e, _)| **e);
+        self.lone_shines.clear();
+        for (&card, &(s, color)) in cards {
+            let given = lamps.iter().any(|l| l.at.distance(s.centre) <= LONE_SHINE)
+                || near(s.centre, ONE_FIRE).any(|(_, o)| shining(o) && o.nearest(s.centre).distance(s.centre) <= ONE_FIRE);
+            if !given && self.lone_shines.iter().all(|o| o.at.distance(s.centre) > ONE_FIRE) {
+                self.lone_shines.push(LoneShine { card, at: s.centre, range: reach(s.sides()[2]), color });
+            }
+        }
 
         for (fixture, place) in lamps.iter_mut().filter_map(|l| l.fixture.as_mut()) {
             let Some(stand) = self.shapes.get(fixture) else { continue };
@@ -626,6 +663,7 @@ pub(super) struct Things<'w, 's> {
     shown: Query<'w, 's, &'static InheritedVisibility>,
     camera: Query<'w, 's, Option<&'static Exposure>, crate::fly::WorldCamera>,
     materials: Res<'w, Assets<NifMaterial>>,
+    emittance: Option<Res<'w, crate::emittance::EmittanceState>>,
     world: Option<Res<'w, WorldData>>,
     phys: Option<ResMut<'w, PhysState>>,
     pairs: Option<Res<'w, super::shine::Shines>>,
@@ -647,6 +685,7 @@ pub(super) fn judge(
         sources.dirty |= sources.shapes.remove(&entity).is_some();
         sources.flames.remove(&entity);
         sources.blazes.remove(&entity);
+        sources.shines.remove(&entity);
     }
     sources.dirty |= gone_lamps.read().count() > 0;
     for (entity, material, at, aabb, fixture, reference) in &things.shapes {
@@ -666,8 +705,21 @@ pub(super) fn judge(
         if model.is_some_and(flame) {
             sources.flames.insert(entity);
         }
+        let outside = things.emittance.as_ref().is_some_and(|e| e.drives(material.0.id()));
         let material = things.materials.get(&material.0);
-        let painted = material.and_then(|m| m.extension.painted).map(|p| p.kind);
+        let shine = material.and_then(|m| m.extension.painted);
+        let painted = shine.map(|p| p.kind);
+        let lone = shine.filter(|p| p.kind != PaintedLight::Beam && !outside).and_then(|p| {
+            let c = p.full;
+            let most = c.red.max(c.green).max(c.blue);
+            let card = Stand::of(at, aabb, Kind::Halo, reference)?;
+            let [_, b, long] = card.sides();
+            (most > 0.0 && long <= SHINE_CARD.0 && b >= SHINE_CARD.1 * long).then(|| (card, [c.red, c.green, c.blue].map(|v| v / most)))
+        });
+        sources.dirty |= match lone {
+            Some(card) => sources.shines.insert(entity, card).is_none(),
+            None => sources.shines.remove(&entity).is_some(),
+        };
         let kind = match painted {
             Some(PaintedLight::Halo) => Some(Kind::Halo),
             Some(_) => None,
@@ -749,6 +801,14 @@ pub(super) fn judge(
     sources.ease(dt);
 }
 
+/// What stands in a light's way: what stops a sound does, but for the game's see-through walls [observed: the gratings under
+/// the Divide's ceiling lamps].
+fn light_filter() -> fnv_phys::Filter {
+    let mut filter = nvf_play::occlusion::sound_filter();
+    filter.exclude_layers.insert(fnv_phys::layers::TRANSPARENT);
+    filter
+}
+
 /// Collect the lights and judge them.
 fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     let exposure = things.camera.single().ok().flatten().copied().unwrap_or_default().exposure();
@@ -804,7 +864,7 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     }
     // The same order whatever the tables': which way round a pair is asked goes by it.
     lamps.sort_by_key(|l| l.entity);
-    let filter = nvf_play::occlusion::sound_filter();
+    let filter = light_filter();
     let shown = &things.shown;
     let mut phys = things.phys.as_mut().map(|p| p.bypass_change_detection());
     let open = |from: Vec3, to: Vec3, own: Option<u32>| {
@@ -823,6 +883,9 @@ fn look(sources: &mut LampSources, things: &mut Things, kept: f32, tell: bool) {
     if tell && crate::dev_aids::var(AID).is_some() {
         for f in &sources.lone {
             info!("path tracing lone fire at {:.0?} range {:.0}", nvf_play::space::to_game(f.at), f.range);
+        }
+        for s in &sources.lone_shines {
+            info!("path tracing lone shine at {:.0?} range {:.0} colour {:.2?}", nvf_play::space::to_game(s.at), s.range, s.color);
         }
         for l in &lamps {
             let Ok((_, _, _, session, .., reference)) = things.lamps.get(l.entity) else { continue };
@@ -1027,6 +1090,26 @@ mod tests {
         assert_eq!(lone, [(4000.0, 1024.0), (60.0, 700.0), (10_000.0, 350.0), (2000.0, 120.0)], "the largest first, one for two flames of a fire, none before the size is known");
         assert_eq!(r.sources.lone_fires()[1].at.y, 50.0, "in the middle of its flame, as the game's hang 57 over a barrel's");
         assert_eq!(r.lamps.iter().map(|l| r.sources.fire_reach(l.entity)).collect::<Vec<_>>(), [0.0, 0.0, 560.0], "its own light reaches as far as one it would get");
+    }
+
+    /// Big MT's weather machines.
+    #[test]
+    fn a_painted_shine_without_a_light_is_one() {
+        let mut r = Room::new();
+        for (x, own) in [(0.0, true), (75.0, true), (2000.0, true), (4000.0, true), (6000.0, false)] {
+            r.shape(Vec3::new(x, 0.0, 0.0), 64.0, Kind::Halo);
+            let (e, s) = r.sources.shapes.iter().find(|(_, s)| s.centre.x == x).map(|(e, s)| (*e, *s)).unwrap();
+            if own {
+                r.sources.shines.insert(e, (s, [1.0; 3]));
+            }
+        }
+        r.shape(Vec3::ZERO, 1500.0, Kind::Fixture);
+        r.lamp(Vec3::new(2300.0, 0.0, 0.0), 1.0, false);
+        r.shape(Vec3::new(4100.0, 0.0, 0.0), 10.0, Kind::Fixture);
+        r.judge(FAR);
+        let lone: Vec<_> = r.sources.lone_shines().iter().map(|s| (s.at.x, s.range)).collect();
+        assert_eq!(lone.len(), 1, "one for two cards of one shine; a light, a lamp or what colours it from outside is the source of the others: {lone:?}");
+        assert!(lone[0].0 <= 75.0 && lone[0].1 == 448.0, "{lone:?}");
     }
 
     #[test]
