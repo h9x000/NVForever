@@ -173,13 +173,17 @@ Reconstruction or the upscaler.
 - **Shafts of sun and moon** [design]: the sun's light in the air is not in the cells, where one ray a cell and frame
   lost every shadow thinner than a dozen pixels. Each frame five maps of 512 x 512 parallel rays, 1,200 to 97,200 units
   wide about a place before the eye, say how far the sun gets (`pt_fog_sun`; leaves by their alpha; snapped to the world, no
-  frame before is used). Each pixel of half the size takes 64 steps through them (`pt_fog_rays`), in an order that sixteen
-  pixels share out and whose mean is taken after (`pt_fog_rays_soft`), so nothing of it is chance and nothing trails.
+  frame before is used). Each pixel of half the size takes 128 steps through them (`pt_fog_rays`), in an order that sixteen
+  pixels share out and whose mean is taken after (`pt_fog_rays_soft`): each of the sixteen starts is looked for on every
+  side of the pixel among what stands as far off, so a post's edge gets all of them and no rungs; nothing of it is chance
+  and nothing trails.
 - **How they stand out** [design, by eye]: a post's shadow is a small part of the way one looks along, so by the shadows
-  alone it is hardly seen. So each view also asks how lit the air about it is (the same maps, at places on a disc across
-  the sun's way), near air counting most (`shaft-near`, 2,500 units). A view darker than that is a gap and is darkened, a
+  alone it is hardly seen. So each view also asks how lit the air about it is, near air counting most (`shaft-near`, 2,500 units). A view darker than that is a gap and is darkened, a
   brighter one is a shaft and is lifted, up to four times, by a power of the one over the other (`shaft-contrast`:
-  5 by day, else 3).
+  5 by day, else 3). How lit it is about a place is a coarse volume of its own (`pt_fog_about`, 96 x 56 x 32 cells over 1.3
+  times the picture, eight places a cell, then spread both ways): smooth, so the power of it is. Asked at a few fixed places
+  for every pixel instead, it went in steps, and the power made streaks and blocks of them through the moon's whole glow
+  [observed: Goodsprings, 04:55].
   Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 1.3 by the
   moon; more by day greyed the trees between the shafts). In the open all of it is 1 and no more air lies over the land.
   The moon's light in the air goes to a half 1,200 units off and by the square from there (`air-moon-halves`): from the air

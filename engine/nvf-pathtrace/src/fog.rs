@@ -27,6 +27,8 @@ const MEDIUM_WORDS: usize = 52;
 /// fog.wgsl's `PT_SUN_TEXELS` and `PT_SUN_MAPS`: what the sun's light meets first, seen from the sun.
 const SUN_TEXELS: u32 = 512;
 const SUN_MAPS: u32 = 5;
+/// fog.wgsl's `PT_ABOUT_CELLS`: how much of it gets to the air about a place.
+const ABOUT_CELLS: [u32; 3] = [96, 56, 32];
 /// Where its readers bind it (`pt_sun_map`).
 const SUN_AT: u32 = 12;
 /// fog.wgsl's `PT_PANES`: an opening is looked at in so many places each way.
@@ -251,6 +253,11 @@ impl Air {
     pub fn sum(&self) -> &TextureView {
         &self.sum
     }
+
+    /// The sun's light in it, each second pixel's: another texture when the picture's size changes.
+    pub fn rays(&self) -> &TextureView {
+        &self.rays
+    }
 }
 
 /// Which openings are looked at anew: those that moved or are new, and one more in turn, for what changes in them
@@ -357,6 +364,8 @@ pub struct Fog {
     clear: [TextureView; 2],
     /// What the sun's light meets first.
     sun: TextureView,
+    /// How much of it gets to each place, and spread one way; the first in the end spread both ways.
+    about: [TextureView; 2],
     /// What each slice of a column sends of the sun's light, were nothing in its way; and the rays before they are
     /// smoothed, for a picture of `size`.
     due: TextureView,
@@ -378,6 +387,7 @@ impl Fog {
             mean: ["pt_fog_mean_a", "pt_fog_mean_b"].map(|label| volume(device, label, CELLS)),
             clear: ["pt_fog_clear_a", "pt_fog_clear_b"].map(|label| volume(device, label, CELLS)),
             sun: volume_of(device, "pt_fog_sun", [SUN_TEXELS, SUN_TEXELS, SUN_MAPS], REACH_FORMAT),
+            about: ["pt_fog_about", "pt_fog_about_x"].map(|label| volume(device, label, ABOUT_CELLS)),
             due: volume(device, "pt_fog_due", SUM_CELLS),
             raw: texture(device, "pt_fog_rays_raw", [1; 2], RAW),
             size: [1; 2],
@@ -424,6 +434,9 @@ pub struct Fogger {
     light: Kernel,
     sum: Kernel,
     sun: Kernel,
+    about: Kernel,
+    about_x: Kernel,
+    about_y: Kernel,
     rays: Kernel,
     rays_soft: Kernel,
     no_windows: Windows,
@@ -438,12 +451,14 @@ impl Fogger {
         let light = rows().read().volume().sampler().floats(1).volume().volume_output(FORMAT).volume().volume_output(FORMAT).volume().volume_output(FORMAT).volume_loads(SUN_AT);
         let panes = rows().read().volume_output(FORMAT);
         let soft = rows().read().volume().volume_output(FORMAT);
-        let sum = rows().read().volume().sampler().volume().volume().volume_output(FORMAT).volume_output(FORMAT).volume_output(FORMAT).volume_loads(SUN_AT);
+        let sum = rows().read().volume().sampler().volume().volume().volume_output(FORMAT).volume_output(FORMAT).volume_output(FORMAT).volume().volume_loads(SUN_AT);
         let sun = rows().volume_output(REACH_FORMAT);
-        let rays = rows().textures(1, TextureSampleType::Depth).volume().sampler().outputs(&[RAW]).volume_loads(SUN_AT);
+        let about = rows().volume_output(FORMAT).volume_loads(SUN_AT);
+        let spread = rows().volume().volume_output(FORMAT);
+        let rays = rows().textures(1, TextureSampleType::Depth).volume().sampler().outputs(&[RAW]).volume().volume_loads(SUN_AT);
         let rays_soft = rows().textures(1, TextureSampleType::Depth).floats(1).sampler().outputs(&[FORMAT]);
         let make = |entry: &'static str, entries: &Entries| Kernel::new(device, entry, entry, fog_text(library), entries, &[scene, arrays, &aimed], cache);
-        Ok(Fogger { panes: make("pt_fog_panes", &panes)?, soft: make("pt_fog_panes_soft", &soft)?, reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)?, sun: make("pt_fog_sun", &sun)?, rays: make("pt_fog_rays", &rays)?, rays_soft: make("pt_fog_rays_soft", &rays_soft)?, no_windows: Windows::none(device) })
+        Ok(Fogger { panes: make("pt_fog_panes", &panes)?, soft: make("pt_fog_panes_soft", &soft)?, reach: make("pt_fog_reach", &reach)?, light: make("pt_fog_light", &light)?, sum: make("pt_fog_sum", &sum)?, sun: make("pt_fog_sun", &sun)?, about: make("pt_fog_about", &about)?, about_x: make("pt_fog_about_x", &spread)?, about_y: make("pt_fog_about_y", &spread)?, rays: make("pt_fog_rays", &rays)?, rays_soft: make("pt_fog_rays_soft", &rays_soft)?, no_windows: Windows::none(device) })
     }
 
     /// Looks at the openings whose turn it is, after [`Windows::write`] and ahead of the tracer. `groups` as for
@@ -470,7 +485,7 @@ impl Fogger {
         let windows = || windows.unwrap_or(&self.no_windows).resources().to_vec();
         let (old, new) = (&fog.light[fog.last], &fog.light[1 - fog.last]);
         let mut run = |kernel: &Kernel, own: Vec<BindingResource<'_>>, size: [u32; 3]| {
-            let reads_sun = [&self.light, &self.sum, &self.rays].iter().any(|k| std::ptr::eq(*k, kernel));
+            let reads_sun = [&self.light, &self.sum, &self.rays, &self.about].iter().any(|k| std::ptr::eq(*k, kernel));
             let mut own: Vec<_> = rows().into_iter().chain(own).enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
             if reads_sun {
                 own.push(wgpu::BindGroupEntry { binding: SUN_AT, resource: view(&fog.sun) });
@@ -480,6 +495,12 @@ impl Fogger {
         };
         if fog.sunny {
             run(&self.sun, vec![view(&fog.sun)], [SUN_TEXELS.div_ceil(8), SUN_TEXELS.div_ceil(8), SUN_MAPS]);
+            let [x, y, z] = ABOUT_CELLS;
+            let size = [x.div_ceil(8), y.div_ceil(8), z];
+            let [whole, across] = &fog.about;
+            run(&self.about, vec![view(whole)], size);
+            run(&self.about_x, vec![view(whole), view(across)], size);
+            run(&self.about_y, vec![view(across), view(whole)], size);
         }
         let [x, y, z] = CELLS;
         run(&self.reach, vec![view(depth), view(&fog.reach)], [x.div_ceil(8), y.div_ceil(8), 1]);
@@ -489,11 +510,11 @@ impl Fogger {
             [x.div_ceil(4), y.div_ceil(4), z.div_ceil(4)],
         );
         let [x, y, _] = SUM_CELLS;
-        run(&self.sum, [windows(), vec![view(new), view(&fog.clear[1 - fog.last]), view(&fog.air.sum), view(&fog.air.rest), view(&fog.due)]].concat(), [x.div_ceil(8), y.div_ceil(8), 1]);
+        run(&self.sum, [windows(), vec![view(new), view(&fog.clear[1 - fog.last]), view(&fog.air.sum), view(&fog.air.rest), view(&fog.due), view(&fog.about[0])]].concat(), [x.div_ceil(8), y.div_ceil(8), 1]);
         if fog.sunny {
             let sampler = || BindingResource::Sampler(&fog.air.sampler);
             let half = [size[0].div_ceil(16), size[1].div_ceil(16), 1];
-            run(&self.rays, vec![view(depth), view(&fog.due), sampler(), view(&fog.raw)], half);
+            run(&self.rays, vec![view(depth), view(&fog.due), sampler(), view(&fog.raw), view(&fog.about[0])], half);
             run(&self.rays_soft, vec![view(depth), view(&fog.raw), sampler(), view(&fog.air.rays)], half);
         }
         fog.last = 1 - fog.last;
@@ -526,6 +547,9 @@ mod tests {
         for (name, [x, y, z]) in [("PT_FOG_CELLS", CELLS), ("PT_FOG_SUM_CELLS", SUM_CELLS)] {
             assert!(GRID.contains(&format!("const {name}: vec3<u32> = vec3({x}u, {y}u, {z}u);")));
         }
+        let [x, y, z] = ABOUT_CELLS;
+        assert!(FOG.contains(&format!("const PT_ABOUT_CELLS: vec3<u32> = vec3({x}u, {y}u, {z}u);")));
+        assert!(FOG.contains(&format!("const PT_SUN_TEXELS: u32 = {SUN_TEXELS}u;")) && FOG.contains(&format!("const PT_SUN_MAPS: u32 = {SUN_MAPS}u;")));
         assert!(GRID.contains(&format!("const PT_FOG_RESET: u32 = {RESET}u;")));
         assert!(GRID.contains(&format!("const PT_FOG_NEW: u32 = {NEW}u;")));
     }
