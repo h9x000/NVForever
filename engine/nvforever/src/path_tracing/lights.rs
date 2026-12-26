@@ -36,6 +36,11 @@ use std::f32::consts::PI;
 
 /// The most lamps the tables hold: the nearest and brightest at the eye.
 pub(crate) const MOST_LAMPS: usize = 512;
+/// The most fires that get a light the game did not place, the nearest [design].
+const MOST_FIRES: usize = 32;
+/// Such a light's colour (sRGB) and strength, before a flame's own colour: the game's by its camp fires [observed:
+/// `FireBrightOrange`].
+const CAMP_FIRE: ([u8; 3], f32) = ([255, 142, 17], 1.2);
 
 /// physical_ibl.rs `eval_diffuse_sky`: the part of the base sky cube its diffuse cube is made of.
 const SKY_SHARE: f32 = 0.85;
@@ -228,6 +233,15 @@ pub(super) const OUTDOOR_LAMP_GAIN: f32 = 4.0;
 /// lamp's falloff is already several times the raster's (light.wgsl `pt_lamp_natural`); with all of it a
 /// barrel's fire was far too bright on the wall beside it, even by day.
 pub(super) const OUTDOOR_FIRE: f32 = 0.3;
+/// The range from which on a fire keeps only that [design, by eye: a barrel's reaches 768 to 1536 units, a
+/// campfire's 300]: a small fire's light is weak as it is and keeps all of it, the smallest [`SMALL_FIRE`] times that.
+const FIRE_RANGE: f32 = 768.0;
+const SMALL_FIRE: f32 = 1.5;
+
+/// The share of its gain a fire's light of this range keeps, `share` being a large fire's.
+fn fire_share(share: f32, range: f32) -> f32 {
+    (share * (FIRE_RANGE / range.max(1.0)).max(1.0).powf(1.5)).min(share.max(SMALL_FIRE))
+}
 
 /// How bright the glowing surfaces are to a ray in a room by day, a share of [`super::materials::GLOW`]'s [design]. It
 /// is the windows' panes then: they send their light every way alike, and in full they fill a room evenly and take
@@ -397,6 +411,20 @@ pub(super) fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
+/// The strength and the range of a light that was moved up by `lift` into its lamp (shine.rs), so that the ground
+/// gets about what it had. It reaches down as far, and so wider. As bright half its old range under its old
+/// place, where a street light's ground is [observed: 256 units, range 512], it would give all the ground two
+/// to three times the light and outshine the moon: it is weaker by as much as it reaches further.
+fn lifted(gain: f32, range: f32, lift: f32) -> (f32, f32) {
+    // light.wgsl `pt_lamp_natural`.
+    let falls = |distance: f32, range: f32| {
+        let u = (distance / range).powi(2);
+        (1.0 - u * u).max(0.0).powi(2) / (u + 0.01)
+    };
+    let to = range + lift;
+    (gain * range / to * falls(0.5 * range, range) / falls(0.5 * range + lift, to).max(1e-3), to)
+}
+
 /// The lamps the tables take: the [`MOST_LAMPS`] that would be brightest at `eye` were their light
 /// not cut at their range, in the order of their ids.
 fn chosen(mut lamps: Vec<Lamp>, eye: Vec3) -> Vec<Lamp> {
@@ -449,6 +477,7 @@ struct Lights<'w, 's> {
     looks: Option<Res<'w, crate::tone_presets::TonePresets>>,
     sources: Option<Res<'w, super::lamp_source::LampSources>>,
     parts: Option<Res<'w, super::shine::Shines>>,
+    time: Option<Res<'w, Time>>,
 }
 
 impl Lights<'_, '_> {
@@ -465,7 +494,8 @@ impl Lights<'_, '_> {
         let day = room_day(self.sky.as_deref(), self.emittance.as_deref());
         let by_day = ByDay::now(day);
         let lamp_gain = if interior { super::settings::tuned("lamp", LAMP_GAIN) } else { super::settings::tuned("outdoor-lamp", OUTDOOR_LAMP_GAIN) };
-        let fire = if interior { 1.0 } else { super::settings::tuned("outdoor-fire", OUTDOOR_FIRE) };
+        let fire = super::settings::tuned("outdoor-fire", OUTDOOR_FIRE);
+        let large = super::settings::tuned("lone-fires", 1.0) > 0.0;
         let whites = Whites::now();
         let fake = super::settings::tuned("fake-lights", 1.0);
         // Out of a housing's opening: stronger, and as strong near by for all its longer range.
@@ -491,10 +521,17 @@ impl Lights<'_, '_> {
             let from = if flame { Source::Flame } else { self.parts.as_ref().map_or(Source::Unknown, |p| p.source(entity)) };
             // A shot's flash, a grenade and what a script lights know no hour.
             let gain = gain * if flashlight || source.is_some() { 1.0 } else if flame || self.parts.as_ref().is_some_and(|p| p.burns(entity)) { by_day.flames } else { by_day.lamps };
-            let gain = if flame { gain * fire } else { gain };
+            // A large fire's light reaches farther than the game's own, and is the weaker for it right by the fire.
+            let reach = self.sources.as_ref().filter(|_| flame && !interior && large).map_or(0.0, |s| s.fire_reach(entity));
+            let range = range.max(reach);
+            let gain = if flame && !interior { gain * fire_share(fire, range) } else { gain };
             // In the bulb or the glass of its lamp, where it has one (shine.rs).
             let part = self.parts.as_ref().and_then(|p| p.place(entity));
-            let (gain, range) = if part.is_some_and(|p| p.cone.is_some()) { (gain * hood, range * far) } else { (gain, range) };
+            let (gain, range) = match part {
+                Some(p) if p.lift > 0.0 => lifted(gain, range, p.lift),
+                Some(p) if p.cone.is_some() => (gain * hood, range * far),
+                _ => (gain, range),
+            };
             let light = whites.lamp(light, from).map(|v| v * gain);
             let position = part.map_or(at.translation(), |p| p.at);
             if luma(light) <= 0.0 || range <= 0.0 || !position.is_finite() || !light.iter().all(|v| v.is_finite()) {
@@ -512,7 +549,34 @@ impl Lights<'_, '_> {
                 None => part.and_then(|p| p.cone).map_or((Vec3::NEG_Y, 1.0, POINT), |c| (c.out, c.inner, c.outer)),
             };
             let flags = layout::LAMP_NATURAL | if given.stage { layout::LAMP_FILL } else { 0 };
+            // A fire's light that hangs between its flames comes from them (lamp_source.rs).
+            let hearths = self.sources.as_ref().map_or(&[][..], |s| s.hearths(entity));
+            if !hearths.is_empty() {
+                let light = light.map(|v| v / hearths.len() as f32);
+                let radius = super::lamp_source::FIRE_RADIUS * soft;
+                lamps.extend(hearths.iter().map(|(flame, at)| Lamp { position: at.to_array(), range, light, radius, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags, id: flame.index_u32() }));
+                continue;
+            }
             lamps.push(Lamp { position: position.to_array(), range, light, radius, direction: direction.to_array(), cos_outer, cos_inner, flags, id: entity.index_u32() });
+        }
+
+        // Fires the game placed no light by (lamp_source.rs).
+        let alone = super::settings::tuned("lone-fires", 1.0) * lamp_gain * by_day.flames;
+        if let Some(sources) = self.sources.as_ref().filter(|_| alone > 0.0) {
+            let ([r, g, b], strength) = CAMP_FIRE;
+            let light = lamp_light(Color::srgb_u8(r, g, b).to_linear(), crate::lights::lumens(strength, crate::sky::light_unit()), exposure);
+            let light = whites.lamp(light, Source::Flame);
+            let now = self.time.as_ref().map_or(0.0, |t| t.elapsed_secs_wrapped());
+            let away = |f: &super::lamp_source::LoneFire| f.at.distance_squared(eye.translation());
+            let mut fires: Vec<_> = sources.lone_fires().iter().filter(|f| f.at.is_finite()).collect();
+            fires.sort_by(|a, b| away(a).total_cmp(&away(b)));
+            for f in fires.into_iter().take(MOST_FIRES) {
+                let id = f.flame.index_u32();
+                let flicker = crate::lights::LightMotion::Flicker.factor(now, (id % 101) as f32 / 101.0);
+                let gain = alone * flicker * if interior { 1.0 } else { fire_share(fire, f.range) };
+                let radius = super::lamp_source::FIRE_RADIUS * soft;
+                lamps.push(Lamp { position: f.at.to_array(), range: f.range, light: light.map(|v| v * gain), radius, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: layout::LAMP_NATURAL, id });
+            }
         }
 
         // Lit bulbs the game placed no light beside (shine.rs).
@@ -609,9 +673,27 @@ impl Whites {
     pub(super) fn lamp(&self, light: [f32; 3], from: Source) -> [f32; 3] {
         match self.balance.and_then(|balance| super::kelvin::colour(light, from, balance)) {
             Some(hot) => hot.map(|v| v * luma(light)),
-            None => greyed(light, self.grey),
+            None => greyed(light, self.grey * if self.balance.is_some() { tinted(light) } else { 1.0 }),
         }
     }
+}
+
+/// How much colour a light lacks to be coloured on purpose, from none to all of it, and the share of `lamp-white` that is
+/// left for one [observed: a white lamp's light with a tint lacks up to 0.8 of its weakest channel; glowing mushrooms',
+/// Vault 21's orange and blue and red alarms lack 0.86 to 1, and were shown pink or white].
+const COLOURED: (f32, f32, f32) = (0.8, 0.95, 0.25);
+
+/// The share of `lamp-white` that is for this light: less for one coloured on purpose, but not for a yellow one, which
+/// turns lemon.
+fn tinted(light: [f32; 3]) -> f32 {
+    let most = light.into_iter().fold(f32::MIN_POSITIVE, f32::max);
+    let rise = |from: f32, to: f32, x: f32| {
+        let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let lacks = 1.0 - light.into_iter().fold(most, f32::min) / most;
+    let yellow = rise(0.55, 0.8, light[0].min(light[1]) / most);
+    1.0 - (1.0 - COLOURED.2) * rise(COLOURED.0, COLOURED.1, lacks) * (1.0 - yellow)
 }
 
 /// `light` as bright, `share` of the way to grey.
@@ -982,6 +1064,52 @@ pub(super) fn build(app: &mut App) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_small_fire_outdoors_keeps_more_of_its_light_than_a_barrels() {
+        assert_eq!(fire_share(OUTDOOR_FIRE, 1200.0), OUTDOOR_FIRE);
+        assert_eq!(fire_share(OUTDOOR_FIRE, FIRE_RANGE), OUTDOOR_FIRE);
+        let campfire = fire_share(OUTDOOR_FIRE, 300.0);
+        assert!((1.0..SMALL_FIRE).contains(&campfire), "{campfire}");
+        assert_eq!(fire_share(OUTDOOR_FIRE, 10.0), SMALL_FIRE);
+        assert_eq!(fire_share(2.0, 10.0), 2.0, "the tune's");
+    }
+
+    /// The mushrooms' orange light was pink, and Vault 21's nearly white.
+    #[test]
+    fn a_light_coloured_on_purpose_keeps_its_colour_and_a_tint_goes() {
+        let linear = |c: [u8; 3]| c.map(|v| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+        for c in [[255, 128, 0], [237, 121, 16], [255, 0, 0], [0, 155, 206]] {
+            assert!((tinted(linear(c)) - COLOURED.2).abs() < 0.01, "{c:?}: {}", tinted(linear(c)));
+        }
+        // The temple's fill, a greenish white, a lemon yellow, white.
+        for c in [[85, 134, 174], [171, 182, 107], [201, 207, 0], [255, 255, 255]] {
+            assert!(tinted(linear(c)) > 0.95, "{c:?}: {}", tinted(linear(c)));
+        }
+        let whites = Whites { balance: Some(crate::path_tracing::kelvin::BALANCE), grey: LAMP_WHITE };
+        let [r, g, b] = whites.lamp(linear([255, 128, 0]), Source::Unknown);
+        assert!((0.2..0.4).contains(&(g / r)) && b / r < 0.1, "an orange, not a pink: {r} {g} {b}");
+    }
+
+    /// Street lights' lights hung in the air beside the pole.
+    #[test]
+    fn a_light_moved_up_into_its_lamp_lights_the_ground_as_before() {
+        // As a ray gets it (light.wgsl `pt_lamp_natural`).
+        let gets = |gain: f32, range: f32, d: f32| {
+            let u = (d / range).powi(2);
+            gain * (1.0 - u * u).max(0.0).powi(2) * 0.1222 / (u + 0.01)
+        };
+        for (range, lift) in [(512.0, 222.0), (350.0, 340.0), (636.0, 286.0)] {
+            let (gain, far) = lifted(2.0, range, lift);
+            let (was, is) = (gets(2.0, range, 0.5 * range), gets(gain, far, 0.5 * range + lift));
+            assert!((is / was - range / far).abs() < 1e-3 && far == range + lift && (2.0..10.0).contains(&gain), "{range} {lift}: {was} {is} {gain}");
+            // All that falls on flat ground, ring by ring.
+            let ground = |gain: f32, range: f32, high: f32| (0..400).map(|r| r as f32 * 4.0).map(|r| gets(gain, range, high.hypot(r)) * high / high.hypot(r).max(1.0) * r * if high.hypot(r) < range { 1.0 } else { 0.0 }).sum::<f32>();
+            let more = ground(gain, far, 0.5 * range + lift) / ground(2.0, range, 0.5 * range);
+            assert!((1.0..1.75).contains(&more), "{range} {lift}: {more} times the light on the ground");
+        }
+        assert_eq!(lifted(2.0, 512.0, 0.0), (2.0, 512.0));
+    }
+
     fn lamp(id: u32, x: f32, light: f32) -> Lamp {
         Lamp { position: [x, 0.0, 0.0], range: 500.0, light: [light; 3], radius: 4.0, direction: [0.0, -1.0, 0.0], cos_outer: POINT, cos_inner: 1.0, flags: 0, id }
     }
@@ -1243,7 +1371,8 @@ mod tests {
         let lamp = by_heat.lamp(warm, Source::Bulb);
         assert!((luma(lamp) - luma(warm)).abs() < 1e-3 && lamp != by_hand.lamp(warm, Source::Bulb));
         assert_eq!(by_hand.lamp(warm, Source::Flame), greyed(warm, 0.5));
-        assert_eq!(by_heat.lamp(neon, Source::Bulb), greyed(neon, 0.5));
+        assert_eq!(by_heat.lamp(neon, Source::Bulb), greyed(neon, 0.5 * COLOURED.2), "coloured on purpose");
+        assert_eq!(by_hand.lamp(neon, Source::Bulb), greyed(neon, 0.5));
         let flame = by_heat.lamp(warm, Source::Flame);
         assert!(flame[2] / flame[0] < lamp[2] / lamp[0], "a flame is redder: {flame:?} {lamp:?}");
         assert_eq!(by_heat.lamp([0.0; 3], Source::Unknown), [0.0; 3]);

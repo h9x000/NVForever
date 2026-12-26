@@ -427,6 +427,7 @@ fn the_picture_and_the_rays_share_the_look_of_a_class() {
     }
     assert_eq!(body(&raster, "nvf_pt_metal_base"), body(&rays, "pt_m_metal_base"), "a metal's lift");
     assert_eq!(body(&raster, "nvf_lamp_shine"), body(&rays, "pt_shine"), "a lamp's shining part");
+    assert_eq!(body(&raster, "nvf_lamp_yellow"), body(&rays, "pt_lamp_yellow"), "a yellow glow's colour");
     let mut compiler = run_compiler(true);
     for extra in [&[][..], &["NVF_OUTFIT"], &["NIF_SURFACE_BLEND"]] {
         let text = compiler.compile(NIF, &[extra, &[DEF, PT]].concat()).wgsl.clone();

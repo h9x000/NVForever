@@ -593,6 +593,11 @@ impl SessionLight {
     pub(crate) fn base(&self) -> u32 {
         self.base
     }
+
+    /// How its record has it flicker or pulse.
+    pub(crate) fn motion(&self) -> Option<LightMotion> {
+        LightMotion::of(self.original.flags)
+    }
 }
 
 #[cfg(test)]
