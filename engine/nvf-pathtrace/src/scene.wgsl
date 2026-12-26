@@ -198,6 +198,20 @@ fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
+// How far along a ray the first thing stands that stops the light, seen from either side; below 0: nothing.
+fn pt_first(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> f32 {
+    var query: ray_query;
+    rayQueryInitialize(&query, pt_tlas, RayDesc(RAY_FLAG_NONE, mask & ~(PT_MASK_WATER | PT_MASK_GLASS), tmin, tmax, origin, dir));
+    while rayQueryProceed(&query) {
+        let seen = rayQueryGetCandidateIntersection(&query);
+        if seen.kind == RAY_QUERY_INTERSECTION_TRIANGLE && pt_alpha_solid(seen.instance_custom_data, seen.primitive_index, seen.barycentrics) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
+    let met = rayQueryGetCommittedIntersection(&query);
+    return select(met.t, -1.0, met.kind == RAY_QUERY_INTERSECTION_NONE);
+}
+
 // One traversal finds what stops the light and whether there is glass; only a ray that met some asks for more.
 fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> {
     var glass = false;

@@ -155,6 +155,7 @@ struct PtWords { words: array<u32> }
 //     fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit
 //     fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool
 //     fn pt_light_through(the same) -> vec3<f32>          // pt_visible, times what glass lets through
+//     fn pt_first(the same) -> f32                        // how far off what stops pt_visible stands; < 0: nothing
 //     (alpha-tested candidates are held against their cutoff in both)
 //   material.wgsl
 //     struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3<f32>,

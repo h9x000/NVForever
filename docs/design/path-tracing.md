@@ -159,8 +159,26 @@ Reconstruction or the upscaler.
 - **The low sun's rays** [design, by eye]: by day the air thins out from 6,000 units on; with a low sun it reaches to
   the grid's end, so hills and far houses throw shadows in it. The sky's light in it is cut to a third then and the
   sun's is `rays` times brighter ("Sun rays at sunset" in the window), with no more of it to hide the land; it goes wider round the sun than by day, or it would all stand there as a white glow. As the
-  sun sets, from 3 degrees above to 3 below, the air goes over to the night's. With distance it thins, to a half 6,000
-  units off and on from there (`air-low-halves`), so that from a high place the land under a low sun is still seen.
+  sun sets, from 3 degrees above to 3 below, the air goes over to the night's. With distance it thins, to a half 1,700
+  units off and by the square from there (`air-low-halves`), so that the hills behind it and the land under a high place
+  are still seen: over 6,000 units, and slower, the sun's own light in the open air hid them. Its extra brightness goes
+  with it.
+- **Shafts of sun and moon** [design]: the sun's light in the air is not in the cells, where one ray a cell and frame
+  lost every shadow thinner than a dozen pixels. Each frame five maps of 512 x 512 parallel rays, 1,200 to 97,200 units
+  wide about a place before the eye, say how far the sun gets (`pt_fog_sun`; leaves by their alpha; snapped to the world, no
+  frame before is used). Each pixel of half the size takes 64 steps through them (`pt_fog_rays`), in an order that sixteen
+  pixels share out and whose mean is taken after (`pt_fog_rays_soft`), so nothing of it is chance and nothing trails.
+- **How they stand out** [design, by eye]: a post's shadow is a small part of the way one looks along, so by the shadows
+  alone it is hardly seen. So each view also asks how lit the air about it is (the same maps, at places on a disc across
+  the sun's way), near air counting most (`shaft-near`, 2,500 units). A view darker than that is a gap and is darkened, a
+  brighter one is a shaft and is lifted, up to four times, by a power of the one over the other (`shaft-contrast`:
+  5 by day, else 3).
+  Where little of the air about it is lit there is more air to see the rest by (`shaft-air`: 0.5 times, 1.3 by the
+  moon; more by day greyed the trees between the shafts). In the open all of it is 1 and no more air lies over the land.
+  The moon's light in the air goes to a half 1,200 units off and by the square from there (`air-moon-halves`): from the air
+  far off came a grey disc round the moon. The sun is a disc, so a place asks a little beside itself, by a fixed pattern
+  (`PT_SUN_SOFT`): with hard shadows the shafts through needles flickered as the sun went on. `shafts` ("Shafts of sun and moon" in
+  the window) is the strength of both, 0: by the shadows alone. `air-sun` is the sun's part in the air, to see it apart.
 - **Windows.** No sun stands outside an interior. The game's painted window shafts (additive cards that
   follow the daylight) are fitted (`nvf_assets::room_rays`), and each lights the air as a real shaft.
   A shaft painted of several cards is one beam, as bright as the cards together, and at night a tenth.
@@ -204,7 +222,9 @@ Reconstruction or the upscaler.
   0.16) is fog set on purpose, such as Dead Money's red cloud, and stands in the traced air instead of over the picture
   (`fog.rs` `banked`, `bank_share`; `fog.wgsl` `pt_fog_bank`). Its colour is the weather's fog colour, its depth follows
   the weather's share (`fog-bank`), even along the way and in billows that drift; it thins with height. It swallows
-  the lamps' light on the way and scatters some of it on, in the lamp's colour and its own. The clear weathers of the
+  the lamps' light on the way and scatters some of it on, in the lamp's colour and its own. At hand it is clear
+  (`fog-bank-clear`), past 1,000 units it goes on by the power of the weather's own curve (`goes_on`), so the houses
+  across a square are faintly seen, and a lamp in it is no brighter nearer than 150 units (`fog-bank-soft`). The clear weathers of the
   Mojave, Zion, Big MT and the Lonesome Road have less than that at least by day, and stay clear. Not in rooms.
 - **The parts of the sky blended over the dome** (High and flat clouds, moon, stars) are drawn after the composite,
   so they read the air in front of them in their own shaders (`sky.wesl`, `volumetric_clouds.wesl`, by the groups
@@ -575,7 +595,10 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `air-forward-indoors` (how far it scatters onward, 0 to 0.95), `air-even`, `air-wisps`, `air-window`,
   `air-cards`, `air-panes`, `air-begins`, `air-room` and `air-sky` (the share taken of what comes from every side),
   `air-night-sky` (the sky's share of that at night, 1: as by day), `dust` (0: none),
-  `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `air-low-halves`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
+  `dust-patches`, `dust-height`, `dust-storm`, `weather-fog`, `fog-bank` (0: none), `fog-bank-light`, `fog-bank-lamps`, `fog-bank-height`, `fog-bank-clear`, `fog-bank-turns`,
+  `fog-bank-soft`, `air-low-halves`, `dust-low-sun`, `shafts` (0: by the shadows alone), `shaft-contrast`, `shaft-air`,
+  `air-moon-halves`,
+  `shaft-near`, `air-sun`; `smoke` (how bright smoke and dust drawn in it are, 1: a white
   puff's; 2 by itself).
 
 The smoke scenarios `path-tracing-*` (tools/smoke/scenarios) cover a room, the open, off, refused, Ray

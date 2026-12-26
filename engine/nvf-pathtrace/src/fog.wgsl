@@ -2,17 +2,20 @@
 // of cells in the view (froxels), as in S. Hillaire, "Physically Based and Unified Volumetric Rendering
 // in Frostbite", and B. Wronski, "Volumetric Fog" (both SIGGRAPH 2014) [documented], with traced rays
 // in the shadow maps' place. After contract.wgsl, the scene's library, common.wgsl, aim.wgsl,
-// lamp_ray.wgsl, source.wgsl, fog_grid.wgsl and window.wgsl. Five kernels, each with a group 0 of its own:
+// lamp_ray.wgsl, source.wgsl, fog_grid.wgsl and window.wgsl. Eight kernels, each with a group 0 of its own:
 //
 //   pt_fog_panes, pt_fog_panes_soft   what of a window's opening lets its daylight in (below);
 //   pt_fog_reach   how far each column of cells is seen;
+//   pt_fog_sun     what the sun's light meets first (below);
 //   pt_fog_light   the light each cell's air would send to the eye were it all scattered, from one
 //                  point of it a frame, over the frames before; and beside it the mean light there
 //                  from every side, for the smoke and dust drawn in it (mirror.wgsl), and the share of
 //                  the windows' light that gets there;
 //   pt_fog_sum     along each column from the eye, in finer cells: the light added up to a cell's far
 //                  side, the windows' reckoned here from their panes, and the share of what lies
-//                  behind that comes through.
+//                  behind that comes through;
+//   pt_fog_rays, pt_fog_rays_soft   the sun's light in the air again, for each second pixel, between the shadows
+//                  of posts and branches.
 //
 // The cells hold light times how much is known of it (in 16ths of a frame), so that a cell nothing is
 // known of weighs nothing where cells are mixed.
@@ -45,6 +48,127 @@ fn pt_fog_reach(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(pt_reach_out, vec2<i32>(id.xy), vec4(reach, 0.0, 0.0, 0.0));
 }
 
+// ---- what the sun reaches ----
+//
+// A cell is wider than a trunk and holds what a few rays a second found: no post throws a shadow in it. So the cells
+// say how much light the air there would send on, and a map says finely where the sun's gets to [design]: parallel rays
+// come in along its light, and each keeps where it first meets something. What lies before that is lit. Five maps
+// round the eye, each three times as wide as the one before, their texels fast to the world, so that nothing crawls as the eye
+// moves. All of them are made anew each frame; there is nothing to trail behind.
+
+const PT_SUN_TEXELS: u32 = 512u;
+const PT_SUN_MAPS: u32 = 5u;
+// Half the first one's width, and how much wider each next one is.
+const PT_SUN_WIDE: f32 = 600.0;
+const PT_SUN_GROWS: f32 = 3.0;
+// From how far off toward the sun the rays come.
+const PT_SUN_FAR: f32 = 60000.0;
+// The maps' middle lies before the eye, by this share of their half width.
+const PT_SUN_AHEAD: f32 = 0.55;
+// How far apart the places are that they are fast to. As the sun goes on they turn about the nearest: from far off
+// they would slide under a post faster than its shadow moves, and its shafts shimmered.
+const PT_SUN_FAST: f32 = 512.0;
+// How soft its edges are, in texels to each side: the first map's 2.3 units are the real sun's after 500 units of way.
+const PT_SUN_SOFT: f32 = 1.5;
+
+struct PtSunMaps {
+    to: vec3<f32>, u: vec3<f32>, v: vec3<f32>,
+    fast: vec3<f32>,                      // a place fast to the world
+    middle: array<vec2<f32>, 5>,          // of each map, from there
+}
+
+fn pt_sun_texel(k: u32) -> f32 {
+    return 2.0 * PT_SUN_WIDE * pow(PT_SUN_GROWS, f32(k)) / f32(PT_SUN_TEXELS);
+}
+
+fn pt_sun_maps() -> PtSunMaps {
+    var m: PtSunMaps;
+    m.to = normalize(pt_info.sun_to);
+    // Across the sun's way over the sky, so that they turn no more than it does.
+    m.u = normalize(cross(select(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), abs(m.to.z) > 0.98), m.to));
+    m.v = cross(m.to, m.u);
+    m.fast = round((pt_frame.eye + pt_info.origin) / PT_SUN_FAST) * PT_SUN_FAST - pt_info.origin;
+    let eye = pt_frame.eye - m.fast;
+    let ahead = normalize(pt_fog_way(vec2(0.5)));
+    for (var k = 0u; k < PT_SUN_MAPS; k++) {
+        let texel = pt_sun_texel(k);
+        let from_eye = vec2(dot(ahead, m.u), dot(ahead, m.v)) * (PT_SUN_AHEAD * 0.5 * f32(PT_SUN_TEXELS) * texel);
+        m.middle[k] = round((vec2(dot(eye, m.u), dot(eye, m.v)) + from_eye) / texel) * texel;
+    }
+    return m;
+}
+
+@group(0) @binding(2) var pt_sun_out: texture_storage_3d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_sun(@builtin(global_invocation_id) id: vec3<u32>) {
+    if dot(pt_info.sun_to, pt_info.sun_to) <= 0.0 {
+        return;
+    }
+    let m = pt_sun_maps();
+    let place = m.middle[id.z] + (vec2<f32>(id.xy) + 0.5 - 0.5 * f32(PT_SUN_TEXELS)) * pt_sun_texel(id.z);
+    let level = dot(pt_frame.eye - m.fast, m.to);
+    let from_at = m.fast + m.u * place.x + m.v * place.y + m.to * (level + PT_SUN_FAR);
+    let met = pt_first(from_at, -m.to, 0.0, 2.0 * PT_SUN_FAR, PT_MASK_ALL);
+    // How much nearer the sun than the eye.
+    textureStore(pt_sun_out, vec3<i32>(id), vec4(select(PT_SUN_FAR - met, -PT_FOG_FAR, met < 0.0), 0.0, 0.0, 0.0));
+}
+
+// The `i`th of many places that fill a disc of radius 1 evenly.
+fn pt_sun_disc(i: u32) -> vec2<f32> {
+    let turn = 2.39996323 * f32(i);
+    return sqrt(fract(0.75487767 * f32(i) + 0.5)) * vec2(cos(turn), sin(turn));
+}
+
+// The share of the sun's light that gets to `p`; `pt_sun_map` is the kernel's. `aside`: so many texels beside it. The
+// sun is a disc, and past needles its light is soft; with every place asked at itself their hard shadows came and went
+// from texel to texel as the sun moved on, and the shafts flickered.
+fn pt_sun_gets(m: ptr<function, PtSunMaps>, p: vec3<f32>, aside: vec2<f32>) -> f32 {
+    let rel = p - (*m).fast;
+    let at = vec2(dot(rel, (*m).u), dot(rel, (*m).v));
+    let level = dot(p - pt_frame.eye, (*m).to);
+    for (var k = 0u; k < PT_SUN_MAPS; k++) {
+        let place = (at - (*m).middle[k]) / pt_sun_texel(k) + 0.5 * f32(PT_SUN_TEXELS) - 0.5 + aside;
+        if any(place < vec2(1.0)) || any(place >= vec2(f32(PT_SUN_TEXELS) - 2.0)) {
+            continue;
+        }
+        let base = vec2<i32>(place);
+        let f = fract(place);
+        let z = i32(k);
+        let a = textureLoad(pt_sun_map, vec3(base, z), 0).r;
+        let b = textureLoad(pt_sun_map, vec3(base + vec2(1, 0), z), 0).r;
+        let c = textureLoad(pt_sun_map, vec3(base + vec2(0, 1), z), 0).r;
+        let d = textureLoad(pt_sun_map, vec3(base + vec2(1, 1), z), 0).r;
+        let lit = select(vec4(0.0), vec4(1.0), vec4(a, b, c, d) <= vec4(level));
+        return mix(mix(lit.x, lit.y, f.x), mix(lit.z, lit.w, f.x), f.y);
+    }
+    return 1.0;
+}
+
+// What a view through shadows shows of the light there would be without them. `share`: by the shadows alone. `near`:
+// that of the air near the eye, and `wide` that of the air about it. A view darker than what is about it is a gap and is
+// darkened, a brighter one is a shaft and is lifted; and where much is in the sun's way there is more air to see it by.
+// In the open all three are 1, and nothing is changed.
+fn pt_sun_shows(share: f32, near: f32, wide: f32) -> f32 {
+    let lift = clamp(pow((near + 0.03) / (wide + 0.03), pt_fog.sun.y), 0.0, PT_SHAFT_LIFT);
+    return share * lift * (1.0 + pt_fog.sun.z * (1.0 - wide));
+}
+
+const PT_SHAFT_LIFT: f32 = 4.0;
+
+// How much the air so far off counts for `near` and `wide`: a post's shadow is a small part of the whole way.
+fn pt_sun_near(depth: f32) -> f32 {
+    let far = depth / max(pt_fog.sun.w, 1.0);
+    return 1.0 / (1.0 + far * far);
+}
+
+// A place about `p`, across the sun's way; the `i`th of many that fill a disc evenly.
+fn pt_sun_about(m: ptr<function, PtSunMaps>, p: vec3<f32>, depth: f32, i: u32) -> vec3<f32> {
+    let r = (100.0 + 0.15 * depth) * sqrt(fract((f32(i) + 0.5) * 0.7548777));
+    let turn = 2.0 * PT_PI * fract((f32(i) + 0.5) * 0.5698403);
+    return p + ((*m).u * cos(turn) + (*m).v * sin(turn)) * r;
+}
+
 // ---- the light in the cells ----
 
 @group(0) @binding(2) var<storage, read> pt_shafts: array<PtShaft>;
@@ -57,6 +181,7 @@ fn pt_fog_reach(@builtin(global_invocation_id) id: vec3<u32>) {
 @group(0) @binding(9) var pt_mean_out: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(10) var pt_clear_before: texture_3d<f32>;
 @group(0) @binding(11) var pt_clear_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(12) var pt_sun_map: texture_3d<f32>;
 
 const PT_FOG_FAR: f32 = 1.0e6;
 // The most light one frame's point gives a cell [design]: a ray that happens on a small bright tube
@@ -242,7 +367,10 @@ fn pt_fog_lamp(lamp: PtLamp, p: vec3<f32>, view: vec3<f32>, half_width: f32) -> 
     let to = lamp.position - p;
     let d = max(length(to), 1e-3);
     let bare = (lamp.flags & PT_LAMP_FILL) != 0u;
-    let held = max(d, max(half_width, select(PT_FOG_NEAR, max(PT_FOG_NEAR, PT_FOG_FILL_NEAR * lamp.range), bare)));
+    var held = max(d, max(half_width, select(PT_FOG_NEAR, max(PT_FOG_NEAR, PT_FOG_FILL_NEAR * lamp.range), bare)));
+    if pt_fog.bank.y > 0.0 {
+        held = max(held, min(pt_fog.bank_far.w, 0.5 * lamp.range));
+    }
     if held >= lamp.range {
         return out;
     }
@@ -393,15 +521,10 @@ fn pt_fog_gather(p: vec3<f32>, view: vec3<f32>, half_width: f32, room_ray: bool)
         }
     }
 
-    if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
-        let to = normalize(pt_info.sun_to);
-        let light = pt_sun_light(p);
-        let dir = pt_cone_direction(to, 1.0 - pt_info.sun_cos, pt_random2());
-        if pt_luminance(light) > 0.0 {
-            let found = light * pt_light_through(p, dir, 0.01, PT_FOG_FAR, PT_MASK_ALL);
-            out.light += found * pt_fog_phase(dot(to, view));
-            out.mean += found / (4.0 * PT_PI);
-        }
+    // The air's own share of the sun's light is told finely, by `pt_fog_sum` and `pt_fog_rays`.
+    if pt_fog.sun.x > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
+        var maps = pt_sun_maps();
+        out.mean += pt_sun_light(p) * (pt_sun_gets(&maps, p, vec2(0.0)) / (4.0 * PT_PI));
     }
 
     // The sky, the room's fill and glowing surfaces, by one ray any way.
@@ -555,6 +678,9 @@ fn pt_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
 @group(0) @binding(5) var pt_sum_light: texture_3d<f32>;
 @group(0) @binding(6) var pt_sum_clear: texture_3d<f32>;
 @group(0) @binding(7) var pt_sum_out: texture_storage_3d<rgba16float, write>;
+// The same less the sun's light, and what a slice sends of that to the eye with nothing in its way.
+@group(0) @binding(8) var pt_rest_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(9) var pt_due_out: texture_storage_3d<rgba16float, write>;
 
 // The beams a column meets at most, and the places in a cell each is asked at.
 const PT_SUM_BEAMS: u32 = 16u;
@@ -618,23 +744,27 @@ fn pt_fog_octave(at: vec3<f32>, wide: f32, cell: f32) -> f32 {
     return mix(0.5, pt_fog_noise(at / wide), shown);
 }
 
-struct PtAirThere { air: f32, dust: f32 }
+// `gain`: how many times more light they scatter on than they are due.
+struct PtAirThere { air: f32, dust: f32, gain: f32 }
 
 // What the air and the dust in it take at `p` from a ray a unit of its way; `cell`: the cell's length.
 fn pt_fog_extinction(p: vec3<f32>, depth: f32, cell: f32) -> PtAirThere {
     let world = p + pt_info.origin;
     let drift = pt_fog.drift.xyz;
     let above = max(p.y - pt_fog.drift.w, 0.0);
-    var end = select(1.0, 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth), pt_fog.curve.w < pt_fog.curve.z);
+    var thin = 1.0;
     if pt_fog.bank_light.w > 0.0 {
-        end /= 1.0 + depth / pt_fog.bank_light.w;
+        let far = depth / pt_fog.bank_light.w;
+        thin = 1.0 / (1.0 + far * far);
     }
+    let end = thin * select(1.0, 1.0 - smoothstep(pt_fog.curve.w, pt_fog.curve.z, depth), pt_fog.curve.w < pt_fog.curve.z);
     let middle = pt_fog_octave(world + drift, 260.0, cell);
     let fine = pt_fog_octave(world + 1.7 * drift, 97.0, cell);
     // Clear before the eye [design]: what stands near keeps its blacks.
     let clear = depth / max(pt_fog.panes.y, 1e-3);
     let begun = 1.0 - exp(-clear * clear);
     var out: PtAirThere;
+    out.gain = mix(1.0, pt_fog.dust_albedo.w, thin);
     out.air = pt_fog.air.y * (1.0 + pt_fog.wisps * (1.3 * middle + 0.7 * fine - 1.0)) * exp(-above * pt_fog.air.w) * end * begun;
     if pt_fog.dust.x > 0.0 {
         // Patches a street wide lie along the ground, with billows in them; both go with the wind, the
@@ -656,7 +786,17 @@ fn pt_fog_bank(p: vec3<f32>, way: f32, cell: f32) -> f32 {
     let billows = pt_fog_octave(world + pt_fog.drift.xyz, 700.0, cell) + 0.6 * pt_fog_octave(world + 1.7 * pt_fog.drift.xyz, 230.0, cell);
     let above = max(p.y - pt_fog.drift.w, 0.0);
     let begun = saturate((way + 0.5 * cell - pt_fog.bank.x) / cell);
-    return pt_fog.bank.y * begun * (0.4 + 0.75 * billows) * exp(-above * pt_fog.bank.z);
+    var dense = pt_fog.bank.y * begun * (0.4 + 0.75 * billows) * exp(-above * pt_fog.bank.z);
+    // What stands at hand is clear, as in the other air.
+    let clear = way / max(pt_fog.bank_far.x, 1e-3);
+    dense *= 1.0 - exp(-clear * clear);
+    if pt_fog.bank_far.y > 0.0 {
+        // The slope of x (1 + x x)^((p - 1) / 2): x near by, x^p far off.
+        let x = way / pt_fog.bank_far.y;
+        let p = pt_fog.bank_far.z;
+        dense *= (1.0 + p * x * x) * pow(1.0 + x * x, 0.5 * p - 1.5);
+    }
+    return dense;
 }
 
 // How much sooner than the rest a bank swallows the colours it does not have [design].
@@ -695,6 +835,16 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     let own = pt_fog.bank_light.rgb;
     let tint = own / max(max(own.r, max(own.g, own.b)), 1e-6);
     var banked = 0.0;
+    let sunny = pt_fog.sun.x > 0.0 && dot(pt_info.sun_to, pt_info.sun_to) > 0.0;
+    var maps: PtSunMaps;
+    var onward = 0.0;
+    if sunny {
+        maps = pt_sun_maps();
+        onward = pt_fog_phase(dot(maps.to, view));
+    }
+    var due = vec3(0.0);
+    var due_near = 0.0;
+    var got = vec3(0.0);
     for (var z = 0u; z < PT_FOG_SUM_CELLS.z; z++) {
         // Smoothed across, never along: a shaft's edge in depth is what shows it.
         let slice = (f32(z) + 0.5) / f32(PT_FOG_CELLS.z);
@@ -735,24 +885,136 @@ fn pt_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         let d = (far - near) * stretch;
         let there = pt_fog_extinction(pt_frame.eye + way * middle, middle, d);
         var bank = 0.0;
+        var swallowed = vec3(1.0);
         if pt_fog.bank.y > 0.0 {
             bank = pt_fog_bank(pt_frame.eye + way * middle, middle * stretch, d);
             // What shines in it reaches the eye through so much of it: a red fog lets the red through.
             banked += 0.5 * bank * d;
-            shines *= exp(-PT_FOG_BANK_TINTS * banked * (1.0 - tint));
+            swallowed = exp(-PT_FOG_BANK_TINTS * banked * (1.0 - tint));
+            shines *= swallowed;
             banked += 0.5 * bank * d;
         }
         let e = there.air + there.dust + bank;
         let kept = exp(-e * d);
         // The slice's own dimming of its light, exactly (Hillaire).
         let length_seen = select((1.0 - kept) / max(e, 1e-12), d, e * d < 1e-4);
-        sum += through * length_seen * (there.air * pt_fog.air.x + there.dust * pt_fog.dust_albedo.rgb) * shines;
+        let scatters = there.gain * (there.air * pt_fog.air.x + there.dust * pt_fog.dust_albedo.rgb);
+        let glows = mix(vec3(1.0), tint, 0.6) * (bank * pt_fog.bank.w);
+        sum += through * length_seen * scatters * shines;
         if bank > 0.0 {
             // Its own light, and the lamps' in its tint.
-            sum += through * length_seen * bank * (own + mix(vec3(1.0), tint, 0.6) * pt_fog.bank.w * shines);
+            sum += through * length_seen * (bank * own + glows * shines);
+        }
+        var sent = vec3(0.0);
+        if sunny {
+            sent = through * length_seen * onward * (scatters + glows) * swallowed * pt_sun_light(pt_frame.eye + way * middle) * pt_fog.sun.x;
+            if pt_fog.sun_far.x > 0.0 {
+                let far_off = middle / pt_fog.sun_far.x;
+                sent /= 1.0 + far_off * far_off;
+            }
+            let much = pt_luminance(sent);
+            if much > 0.0 {
+                let counts = much * pt_sun_near(middle);
+                due_near += counts;
+                for (var i = 0u; i < PT_SUM_PLACES; i++) {
+                    let p = pt_frame.eye + way * mix(near, far, (f32(i) + 0.5) / f32(PT_SUM_PLACES));
+                    let lit = pt_sun_gets(&maps, p, PT_SUN_SOFT * pt_sun_disc(z * PT_SUM_PLACES + i));
+                    let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, middle, z * PT_SUM_PLACES + i), vec2(0.0));
+                    got += vec3(much * lit, counts * lit, counts * about) / f32(PT_SUM_PLACES);
+                }
+            }
+            due += sent;
         }
         through *= kept;
         near = far;
-        textureStore(pt_sum_out, vec3<i32>(vec3(id.xy, z)), vec4(pt_scrub(sum), through));
+        let cell = vec3<i32>(vec3(id.xy, z));
+        let shown = due * pt_sun_shows(got.x / max(pt_luminance(due), 1e-9), got.y / max(due_near, 1e-9), got.z / max(due_near, 1e-9));
+        textureStore(pt_sum_out, cell, vec4(pt_scrub(sum + shown), through));
+        textureStore(pt_rest_out, cell, vec4(pt_scrub(sum), through));
+        textureStore(pt_due_out, cell, vec4(pt_scrub(sent), 1.0));
     }
+}
+
+// ---- the sun's light in the air, pixel by pixel ----
+
+@group(0) @binding(2) var pt_rays_depth: texture_depth_2d;
+@group(0) @binding(3) var pt_rays_due: texture_3d<f32>;
+@group(0) @binding(5) var pt_rays_raw_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(5) var pt_rays_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var pt_rays_raw: texture_2d<f32>;
+
+// Steps from the eye to what is seen; and a pixel starts a sixteenth of one after another, all sixteen in four by four
+// pixels, whose mean is taken after (`pt_fog_rays_soft`): so nothing of it changes from frame to frame.
+const PT_RAYS_STEPS: u32 = 64u;
+
+fn pt_rays_depth_at(id: vec2<i32>) -> f32 {
+    let at = min(vec2<u32>(id) * 2u, pt_frame.size - 1u);
+    let depth = textureLoad(pt_rays_depth, vec2<i32>(at), 0);
+    if depth <= 0.0 {
+        return pt_fog.curve.z;
+    }
+    return min(pt_project(pt_frame.clip_from_world, pt_unproject(pt_frame.world_from_clip, vec2<f32>(at) + 0.5, depth)).z, pt_fog.curve.z);
+}
+
+// rgb: the light there would be with nothing in its way; a: the shares of `pt_sun_shows`, eight bits each.
+@compute @workgroup_size(8, 8)
+fn pt_fog_rays(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= (pt_frame.size + 1u) / 2u) {
+        return;
+    }
+    let at = vec2<i32>(id.xy);
+    var out = vec3(0.0);
+    var shares = vec3(1.0);
+    if dot(pt_info.sun_to, pt_info.sun_to) > 0.0 {
+        var maps = pt_sun_maps();
+        let uv = (vec2<f32>(min(id.xy * 2u, pt_frame.size - 1u)) + 0.5) / vec2<f32>(pt_frame.size);
+        let way = pt_fog_way(uv);
+        let step = pt_fog_slice(pt_rays_depth_at(at)) / f32(PT_RAYS_STEPS);
+        // Bayer's order of four by four.
+        let x = id.x ^ id.y;
+        let order = ((x & 1u) << 3u) | ((id.y & 1u) << 2u) | (x & 2u) | ((id.y & 2u) >> 1u);
+        var got = vec3(0.0);
+        var due_near = 0.0;
+        for (var i = 0u; i < PT_RAYS_STEPS; i++) {
+            let slice = (f32(i) + (f32(order) + 0.5) / 16.0) * step;
+            let due = textureSampleLevel(pt_rays_due, pt_light_sampler, vec3(uv, slice / f32(PT_FOG_SUM_CELLS.z)), 0.0).rgb * step;
+            let much = pt_luminance(due);
+            if much > 0.0 {
+                let depth = pt_fog_depth(slice);
+                let p = pt_frame.eye + way * depth;
+                let counts = much * pt_sun_near(depth);
+                let lit = pt_sun_gets(&maps, p, PT_SUN_SOFT * pt_sun_disc(i * 16u + order));
+                let about = pt_sun_gets(&maps, pt_sun_about(&maps, p, depth, i * 16u + order), vec2(0.0));
+                out += due;
+                due_near += counts;
+                got += vec3(much * lit, counts * lit, counts * about);
+            }
+        }
+        shares = saturate(got / max(vec3(pt_luminance(out), due_near, due_near), vec3(1e-9)));
+    }
+    let bits = vec3<u32>(round(shares * 255.0));
+    textureStore(pt_rays_raw_out, at, vec4(out, f32(bits.x | (bits.y << 8u) | (bits.z << 16u))));
+}
+
+@compute @workgroup_size(8, 8)
+fn pt_fog_rays_soft(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<i32>((pt_frame.size + 1u) / 2u);
+    let at = vec2<i32>(id.xy);
+    if any(at >= size) {
+        return;
+    }
+    let here = pt_rays_depth_at(at);
+    var sum = vec3(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let there = clamp(at + vec2(i % 4, i / 4) - vec2(1), vec2(0), size - 1);
+        let far = pt_rays_depth_at(there);
+        let w = 1e-3 + saturate(1.0 - 8.0 * abs(far - here) / here);
+        let bits = u32(textureLoad(pt_rays_raw, there, 0).a);
+        sum += w * vec3<f32>((vec3(bits) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+        weight += w;
+    }
+    let shares = sum / weight;
+    let shows = pt_sun_shows(shares.x, shares.y, shares.z);
+    textureStore(pt_rays_out, at, vec4(textureLoad(pt_rays_raw, at, 0).rgb * shows, here));
 }

@@ -13,6 +13,8 @@
 @group(0) @binding(8) var<uniform> pt_fog: PtFog;
 @group(0) @binding(9) var pt_air: texture_3d<f32>;
 @group(0) @binding(10) var pt_air_sampler: sampler;
+@group(0) @binding(11) var pt_sun_rays: texture_2d<f32>;   // the sun's light in the air (fog.wgsl `pt_fog_rays_soft`): each
+                                                      // second pixel's, a: how far off what is seen there is
 
 @vertex
 fn pt_whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -47,6 +49,25 @@ fn pt_air_before(uv: vec2<f32>, depth: f32) -> vec4<f32> {
     return mix(vec4(0.0, 0.0, 0.0, 1.0), mix(top, bottom, share.y), saturate(slice));
 }
 
+// The sun's light in the air before `depth`, of the four pixels about that show something as far off.
+fn pt_rays_before(position: vec2<f32>, depth: f32) -> vec3<f32> {
+    let size = vec2<i32>((pt_frame.size + 1u) / 2u);
+    let place = 0.5 * position - 0.25;
+    let base = floor(place);
+    let f = place - base;
+    var sum = vec3(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let step = vec2(i & 1, i >> 1u);
+        let held = textureLoad(pt_sun_rays, clamp(vec2<i32>(base) + step, vec2(0), size - 1), 0);
+        let near = mix(1.0 - f, f, vec2<f32>(step));
+        let w = near.x * near.y * (1e-3 + saturate(1.0 - 8.0 * abs(held.a - depth) / depth)) + 1e-6;
+        sum += w * held.rgb;
+        weight += w;
+    }
+    return sum / weight;
+}
+
 @fragment
 fn pt_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(position.xy);
@@ -59,7 +80,10 @@ fn pt_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
         return vec4(pt_developer_view(p, at), 1.0);
     }
     let depth = select(pt_fog.curve.z, pt_project(pt_frame.clip_from_world, p.position).z, p.depth > 0.0);
-    let air = pt_air_before(position.xy / vec2<f32>(pt_frame.size), depth);
+    var air = pt_air_before(position.xy / vec2<f32>(pt_frame.size), depth);
+    if pt_fog.curve.z > 0.0 && pt_fog.sun.x > 0.0 {
+        air += vec4(pt_rays_before(position.xy, min(depth, pt_fog.curve.z)), 0.0);
+    }
     return vec4(pt_surface_light(p, at) * air.a + air.rgb, air.a);
 }
 

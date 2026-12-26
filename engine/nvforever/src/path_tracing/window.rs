@@ -161,6 +161,7 @@ fn designed(tab: usize) -> Vec<Row> {
             row("", "air-room", "Room light in the air", fog::ROOM_LIGHT, to(4.0 * fog::ROOM_LIGHT)),
             row("", "air-sky", "Sky light in the air", fog::SKY_LIGHT, to(4.0 * fog::SKY_LIGHT)),
             row("", "rays", "Sun rays at sunset", fog::RAYS, to(4.0 * fog::RAYS)),
+            row("", "shafts", "Shafts of sun and moon", fog::SHAFTS, to(3.0 * fog::SHAFTS)),
             row("", "fog-bank", "Dense fog of the weather", fog::BANK_DEPTH, to(4.0 * fog::BANK_DEPTH)),
             row("Dust", "dust", "Dust", 1.0, to(6.0)),
             row("", "dust-patches", "Patchiness", fog::DUST_PATCHES, to(1.0)),

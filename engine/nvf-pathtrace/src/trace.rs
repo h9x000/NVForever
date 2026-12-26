@@ -173,6 +173,13 @@ impl Entries {
         self.with(BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D3, multisampled: false })
     }
 
+    /// A volume that is read texel by texel, at a binding of its own, the last.
+    pub(crate) fn volume_loads(mut self, binding: u32) -> Entries {
+        let ty = BindingType::Texture { sample_type: TextureSampleType::Float { filterable: false }, view_dimension: TextureViewDimension::D3, multisampled: false };
+        self.list.push(wgpu::BindGroupLayoutEntry { binding, visibility: self.stages, ty, count: None });
+        self
+    }
+
     pub(crate) fn volume_output(self, format: TextureFormat) -> Entries {
         self.with(BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: TextureViewDimension::D3 })
     }
@@ -407,6 +414,7 @@ struct PtSurface { position: vec3<f32>, ng: vec3<f32>, ns: vec3<f32>, base: vec3
 fn pt_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> PtHit { var h: PtHit; h.t = -1.0; return h; }
 fn pt_visible(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool { return true; }
 fn pt_light_through(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> vec3<f32> { return vec3(1.0); }
+fn pt_first(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> f32 { return -1.0; }
 fn pt_surface(hit: PtHit, dir: vec3<f32>, cone_width: f32) -> PtSurface { var s: PtSurface; return s; }
 fn pt_alpha_solid(instance: u32, primitive: u32, bary: vec2<f32>) -> bool { return true; }
 fn pt_triangle(g: u32, primitive: u32) -> vec3<u32> { return vec3(0u); }
