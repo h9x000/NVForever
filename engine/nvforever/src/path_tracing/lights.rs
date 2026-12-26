@@ -787,7 +787,33 @@ struct Made {
     sky: Option<(TextureView, Sampler)>,
 }
 
+/// How much of a room's ambient light reaches a place in it, and outdoors of the light under cover, about: the light
+/// cache's cells are without both.
+const AMBIENT_TAKEN: f32 = 0.7;
+const SHELTER_TAKEN: f32 = 0.5;
+
+/// See [`LightTable::shade_of`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ShadeOf {
+    /// `fill`: the brightness of the light no cell of the light cache holds.
+    Room { fill: f32 },
+    /// `dusk`: how much it is sunrise or sunset, 0 to 1.
+    Land { dusk: f32, fill: f32 },
+}
+
 impl LightTable {
+    /// What shadow contrast goes by in this place.
+    pub(super) fn shade_of(&self) -> ShadeOf {
+        let word = |i: usize| self.info_words.get(i).copied();
+        let ambient = [12, 13, 14].map(|i| f32::from_bits(word(i).unwrap_or(0)));
+        match word(11) {
+            Some(flags) if flags & INFO_SKY == 0 => ShadeOf::Room { fill: AMBIENT_TAKEN * luma(ambient) },
+            // Outdoors the third word is the dusk's share, less than nothing after sunset (`Info::ambient`). Its first
+            // half is the late afternoon, whose sun still lights the land.
+            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(3), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
+        }
+    }
+
     pub(crate) fn info(&self) -> Option<&Buffer> {
         self.made.as_ref().map(|m| &m.info)
     }

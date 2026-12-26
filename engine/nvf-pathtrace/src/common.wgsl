@@ -25,6 +25,7 @@ const PT_VIEW_TRACED_NORMAL: u32 = 8u;  // from here on: what rays from the eye 
 const PT_VIEW_TRACED_BASE: u32 = 9u;
 const PT_VIEW_TRACED_INSTANCE: u32 = 10u;
 const PT_VIEW_LIGHT_CACHE: u32 = 11u;
+const PT_VIEW_SHADE: u32 = 12u;         // what shadow contrast makes of the light, a quarter is as it was
 
 const PT_PI: f32 = 3.14159265358979;
 // The hit distance written for a ray that found nothing (Rgba16Float holds up to 65504).

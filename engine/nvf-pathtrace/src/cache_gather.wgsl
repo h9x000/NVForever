@@ -8,7 +8,8 @@
 @group(0) @binding(3) var pt_surface_2: texture_2d<f32>;
 @group(0) @binding(4) var pt_surface_3: texture_2d<f32>;
 @group(0) @binding(5) var pt_depth: texture_depth_2d;
-// This frame's samples: PT_CACHE_WORDS a cell, its key where it is new, the light's sum, their number.
+// This frame's samples: PT_CACHE_WORDS a cell, its key where it is new, the light's sum, their number, the
+// sum of the brightness without the straight daylight.
 @group(0) @binding(6) var<storage, read_write> pt_cache_new: array<atomic<u32>>;
 
 // The windows' daylight (window.wgsl).
@@ -48,17 +49,20 @@ fn pt_cache_claim(at: vec3<f32>, normal: vec3<f32>) -> u32 {
     return PT_NONE;
 }
 
-fn pt_cache_add(slot: u32, light: vec3<f32>) {
+// `day`: the brightness of the light's part that `PtCached::rest` is without.
+fn pt_cache_add(slot: u32, light: vec3<f32>, day: f32) {
     let held = pt_scrub(light);
-    let kept = held * min(1.0, PT_CACHE_MOST / max(max(held.x, max(held.y, held.z)), 1e-6));
+    let scale = min(1.0, PT_CACHE_MOST / max(max(held.x, max(held.y, held.z)), 1e-6));
+    let kept = held * scale;
     // Rounded by chance, so that dim light is not lost.
-    let words = vec3<u32>(kept * PT_CACHE_UNIT + pt_random2().x);
+    let words = vec4<u32>(vec4(kept, max(pt_luminance(kept) - scale * day, 0.0)) * PT_CACHE_UNIT + pt_random2().x);
     if atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 4u], 1u) >= PT_CACHE_FULL {
         return;
     }
     for (var i = 0u; i < 3u; i++) {
         atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 1u + i], words[i]);
     }
+    atomicAdd(&pt_cache_new[PT_CACHE_WORDS * slot + 5u], words.w);
 }
 
 @compute @workgroup_size(8, 8)
@@ -89,6 +93,7 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var slots: array<u32, PT_CACHE_WAY>;
     var found: array<vec3<f32>, PT_CACHE_WAY>;
+    var day: array<f32, PT_CACHE_WAY>;             // the brightness of the straight daylight in it
     var sent_on: array<vec3<f32>, PT_CACHE_WAY>;   // of the next surface's light, where its cell did not say
     var count = 0u;
     var end = vec4(0.0);
@@ -99,7 +104,9 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         let last = count == PT_CACHE_WAY;
         slots[i] = PT_NONE;
         sent_on[i] = vec3(0.0);
-        found[i] = pt_direct(v, 0.0, !last, pt_frame.candidates, points, 1u).diffuse / v.bsdf.diffuse;
+        let direct = pt_direct(v, 0.0, !last, pt_frame.candidates, points, 1u);
+        found[i] = direct.diffuse / v.bsdf.diffuse;
+        day[i] = pt_luminance(direct.day) / v.bsdf.diffuse;
         if last {
             // Better a young cell's word than none of the light beyond.
             if (v.skip == 0u) && end.w > 0.0 {
@@ -107,8 +114,10 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             break;
         }
-        if v.skip == 0u {
+        if v.skip == 0u || pt_shade_on() {
+            pt_cache_arms = v.skip != 0u;
             slots[i] = pt_cache_claim(v.position, v.bsdf.ng);
+            pt_cache_arms = false;
         }
         let next = pt_next(v, 0.0);
         let hit = pt_closest(pt_start(v, next.dir), next.dir, 0.5 * v.lift, PT_FAR, pt_rays(PT_MASK_ALL, v.skip));
@@ -152,7 +161,7 @@ fn pt_cache_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = count; i > 0u; i--) {
         light = found[i - 1u] + sent_on[i - 1u] * light;
         if slots[i - 1u] != PT_NONE {
-            pt_cache_add(slots[i - 1u], light);
+            pt_cache_add(slots[i - 1u], light, day[i - 1u]);
         }
     }
 }

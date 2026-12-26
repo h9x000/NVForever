@@ -1322,6 +1322,61 @@ mod tests {
         assert!(((doubled as f32 + 0.5) / render as f32 - uv).abs() > 0.4, "{doubled}");
     }
 
+    /// `imagespace_blur.wesl` `blur` across one row of pixels at 2160 lines, each its brightness and
+    /// its distance, in a conversation with a face 90 units away. `apart`: `dof_mode.w`.
+    fn talk_blur(row: &[(f32, f32)], apart: bool) -> Vec<f32> {
+        let dof = super::Dof { strength: TALK_DOF_STRENGTH, distance: TALK_DOF_DISTANCE, range: TALK_DOF_RANGE, use_target: true, flags: super::DOF_BACK };
+        let ramp = |i: i32| fnv_world::image_modifier::dof_ramp(&dof, row[i.clamp(0, row.len() as i32 - 1) as usize].1, Some(90.0));
+        let color = |i: i32| row[i.clamp(0, row.len() as i32 - 1) as usize].0;
+        let sigma = 0.5 * 3.0 * 2160.0 / 270.0f32;
+        let k = -0.5 / (sigma * sigma);
+        (0..row.len() as i32)
+            .map(|i| {
+                let own = if apart { ramp(i) } else { 0.0 };
+                let takes = |js: [i32; 4]| if own <= 0.0 { 1.0 } else { (js.map(ramp).into_iter().fold(f32::MAX, f32::min) / own).min(1.0) };
+                let (mut acc, mut total) = (color(i), 1.0);
+                for p in 0..(1.25 * sigma).ceil() as i32 {
+                    let a = 2 * p + 1;
+                    let [wa, wb] = [a, a + 1].map(|x| (k * (x * x) as f32).exp());
+                    for side in [1, -1] {
+                        let (one, two) = (i + side * a, i + side * (a + 1));
+                        let share = takes([one - side, one, two, two + side]);
+                        acc += (wa * color(one) + wb * color(two)) * share;
+                        total += (wa + wb) * share;
+                    }
+                }
+                color(i) + (acc / total - color(i)) * ramp(i) * takes([i - 1, i + 1, i, i])
+            })
+            .collect()
+    }
+
+    /// A lit head before a dark wall: the depth of field averaged it into the wall, a bright rim
+    /// round it. Under path tracing the wall keeps its own light up to the head's edge, and what
+    /// has no sharp thing beside it is blurred as before.
+    #[test]
+    fn a_sharp_head_does_not_glow_into_the_blurred_wall() {
+        let row: Vec<(f32, f32)> = (0..200).map(|i| if i < 100 { (0.6, 90.0) } else { (0.15, 690.0) }).collect();
+        let (before, after) = (talk_blur(&row, false), talk_blur(&row, true));
+        assert!(before[100] > 0.3 && before[108] > 0.2, "the rim: {} {}", before[100], before[108]);
+        assert!(after[100..].iter().all(|v| (v - 0.15).abs() < 1e-4), "{:?}", &after[100..110]);
+        assert_eq!((&before[..100], &after[..100]), (&[0.6; 100][..], &[0.6; 100][..]), "the head stays sharp");
+        // The outline's last pixel, part head, part wall and as far off as the wall: it stays that, or the outline
+        // is a stair, and nothing of it goes on into the wall.
+        let mut smooth = row.clone();
+        smooth[100].0 = 0.4;
+        let after = talk_blur(&smooth, true);
+        assert!(after[100] == 0.4 && after[101..].iter().all(|v| (v - 0.15).abs() < 1e-4), "{:?}", &after[99..110]);
+        // A striped wall alone is blurred the same, bit for bit.
+        let wall: Vec<(f32, f32)> = (0..200).map(|i| ((i / 7 % 2) as f32, 400.0)).collect();
+        assert_eq!(talk_blur(&wall, false), talk_blur(&wall, true));
+        // The shader's rule is this one, and without its number it takes all as it did.
+        let shader = include_str!("imagespace_blur.wesl");
+        for line in ["if own <= 0.0 {", "return min(min(min(ramps.x, ramps.y), min(ramps.z, ramps.w)) / own, 1.0);", "dof_takes(vec4(ahead, next), own)", "dof_takes(vec4(behind, last), own)", "grade.dof.x * ramp * dof_outline(uv, own)", "select(0.0, ramp, grade.dof_mode.w > 0.5)"] {
+            assert!(shader.contains(line), "imagespace_blur.wesl has no `{line}`");
+        }
+        assert_eq!(ImageSpaceGrade::default().dof_mode.w, 0.0);
+    }
+
     /// What `update_grade` writes this frame: the screen's own blur and what stays sharp.
     /// (`update_grade` itself needs a `SkyState`, which only `WorldData` builds; the smoke
     /// `tiles-tutorial` has the real one under this.)

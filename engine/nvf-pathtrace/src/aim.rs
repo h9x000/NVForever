@@ -19,7 +19,7 @@ pub const CACHE: &str = include_str!("cache.wgsl");
 
 /// cache.wgsl's `PT_CACHE_CELLS`, and the words of a `PtCached`.
 pub(crate) const CACHE_CELLS: u32 = 1 << 20;
-pub(crate) const CACHE_CELL_WORDS: u32 = 6;
+pub(crate) const CACHE_CELL_WORDS: u32 = 7;
 
 /// aim.wgsl's `PT_GRID_CELLS` and `PT_GRID_WORDS`, and the words ahead of the cells.
 const GRID_CELLS: u32 = 32 * 16 * 32;

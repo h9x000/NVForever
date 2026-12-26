@@ -176,19 +176,20 @@ pub struct EyeCurve {
     /// The modifiers' exposure change the curve was made with ([`modifier_ev`]).
     extra: f32,
     physical: bool,
-    /// The most it brightens under physical PBR.
+    /// The most it brightens under physical PBR, and how much sooner it starts ([`physical_exposure`]).
     most: f32,
+    sooner: f32,
 }
 
 impl FromWorld for EyeCurve {
     fn from_world(world: &mut World) -> Self {
         let physical = nvf_assets::authored::physical_pbr();
-        let handle = world.resource_mut::<Assets<AutoExposureCompensationCurve>>().add(curve_for(BASE_TARGET_LUM, 0.0, physical, PHYSICAL_MAX_LIFT));
+        let handle = world.resource_mut::<Assets<AutoExposureCompensationCurve>>().add(curve_for(BASE_TARGET_LUM, 0.0, physical, PHYSICAL_MAX_LIFT, 0.0));
         let size = Extent3d { width: MASK_SIZE.x, height: MASK_SIZE.y, depth_or_array_layers: 1 };
         let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
         let mask = world.resource_mut::<Assets<Image>>().add(image);
-        EyeCurve { handle, mask, target: BASE_TARGET_LUM, extra: 0.0, physical, most: PHYSICAL_MAX_LIFT }
+        EyeCurve { handle, mask, target: BASE_TARGET_LUM, extra: 0.0, physical, most: PHYSICAL_MAX_LIFT, sooner: 0.0 }
     }
 }
 
@@ -207,11 +208,12 @@ pub fn lift(avg: f32, target_lum: f32) -> f32 {
 /// How many EV a picture of average log2 luminance `avg` is exposed under physical PBR:
 /// lifts dim scenes below `PHYSICAL_LOW_REF + shift` and stops down bright daylight scenes
 /// above `PHYSICAL_HIGH_REF + shift`, with a stable deadband between them. `most`: the most it
-/// lifts, [`PHYSICAL_MAX_LIFT`] but in a path-traced room.
-pub fn physical_exposure(avg: f32, target_lum: f32, most: f32) -> f32 {
+/// lifts, [`PHYSICAL_MAX_LIFT`] but in a path-traced room; `sooner`: how many EV above the lower reference it starts to,
+/// 0 but where path tracing raises the shade.
+pub fn physical_exposure(avg: f32, target_lum: f32, most: f32, sooner: f32) -> f32 {
     let t = if target_lum > 0.0 { target_lum } else { BASE_TARGET_LUM };
     let shift = (t / BASE_TARGET_LUM).log2();
-    let low = PHYSICAL_LOW_REF + shift;
+    let low = PHYSICAL_LOW_REF + shift + sooner;
     let high = PHYSICAL_HIGH_REF + shift;
     if avg < low {
         (PHYSICAL_LIFT_SLOPE * (low - avg)).clamp(0.0, most)
@@ -225,11 +227,11 @@ pub fn physical_exposure(avg: f32, target_lum: f32, most: f32) -> f32 {
 /// Bevy's curve: for an average `x` the target exposure is `y − x`, so `y = x + lift(x)`,
 /// raised by the modifiers' `extra` EV everywhere. Corners: the meter's ends, the
 /// reference(s), and where the lift/darken slopes reach their caps.
-fn curve_for(target_lum: f32, extra: f32, physical: bool, most: f32) -> AutoExposureCompensationCurve {
+fn curve_for(target_lum: f32, extra: f32, physical: bool, most: f32, sooner: f32) -> AutoExposureCompensationCurve {
     let mut xs = if physical {
         let t = if target_lum > 0.0 { target_lum } else { BASE_TARGET_LUM };
         let shift = (t / BASE_TARGET_LUM).log2();
-        let low = PHYSICAL_LOW_REF + shift;
+        let low = PHYSICAL_LOW_REF + shift + sooner;
         let high = PHYSICAL_HIGH_REF + shift;
         vec![
             METER_LOW,
@@ -251,7 +253,7 @@ fn curve_for(target_lum: f32, extra: f32, physical: bool, most: f32) -> AutoExpo
         .into_iter()
         .map(|x| {
             let xq = (x * 256.0).round() / 256.0;
-            let exp = if physical { physical_exposure(xq, target_lum, most) } else { lift(xq, target_lum) };
+            let exp = if physical { physical_exposure(xq, target_lum, most, sooner) } else { lift(xq, target_lum) };
             let yq = ((xq + exp + extra) * 256.0).round() / 256.0;
             Vec2::new(xq, yq)
         })
@@ -261,7 +263,7 @@ fn curve_for(target_lum: f32, extra: f32, physical: bool, most: f32) -> AutoExpo
 
 #[cfg(test)]
 fn curve(target_lum: f32, extra: f32) -> AutoExposureCompensationCurve {
-    curve_for(target_lum, extra, false, PHYSICAL_MAX_LIFT)
+    curve_for(target_lum, extra, false, PHYSICAL_MAX_LIFT, 0.0)
 }
 
 /// The camera component for an adapting view (inserted with the light glow, graphics.rs).
@@ -373,6 +375,7 @@ fn follow_target_lum(
         |t| t.effective_adaptation(in_studio, interior, sun_elev),
     );
     let most = crate::path_tracing::lights::dark_eyes(interior, sun_elev).unwrap_or(PHYSICAL_MAX_LIFT);
+    let sooner = crate::path_tracing::frame::eyes_sooner();
     let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
     if physical && interior && target > 0.0 {
         target = target.min(BASE_TARGET_LUM);
@@ -384,6 +387,7 @@ fn follow_target_lum(
         || (eye.extra - extra).abs() > 1e-3
         || eye.physical != physical
         || eye.most != most
+        || eye.sooner != sooner
         || preset_active != told.preset_active
         || !told.logged
     {
@@ -411,7 +415,8 @@ fn follow_target_lum(
         eye.extra = extra;
         eye.physical = physical;
         eye.most = most;
-        let _ = curves.insert(&eye.handle, curve_for(target, extra, physical, most));
+        eye.sooner = sooner;
+        let _ = curves.insert(&eye.handle, curve_for(target, extra, physical, most, sooner));
     }
     let eye_speed = match (sky.as_deref().map(crate::sky::SkyState::graded), hdr) {
         // With Colour grade off (`SkyState::grade == false`), `sky.cinematic()` returns
@@ -915,20 +920,22 @@ mod tests {
 
     #[test]
     fn physical_exposure_is_bidirectional_with_deadband_and_smooth_spline() {
-        assert_eq!(physical_exposure(PHYSICAL_LOW_REF, 1.4, PHYSICAL_MAX_LIFT), 0.0);
-        assert_eq!(physical_exposure(-3.5, 1.4, PHYSICAL_MAX_LIFT), 0.0);
-        assert_eq!(physical_exposure(PHYSICAL_HIGH_REF, 1.4, PHYSICAL_MAX_LIFT), 0.0);
-        assert!(physical_exposure(0.0, 1.4, PHYSICAL_MAX_LIFT) < -0.4, "bright daylight stops down");
-        assert_eq!(physical_exposure(6.0, 1.4, PHYSICAL_MAX_LIFT), -PHYSICAL_MAX_DARKEN);
-        assert!(physical_exposure(-9.0, 1.4, PHYSICAL_MAX_LIFT) > 2.0, "dark scenes lift");
-        assert_eq!(physical_exposure(-16.0, 1.4, PHYSICAL_MAX_LIFT), PHYSICAL_MAX_LIFT);
+        assert_eq!(physical_exposure(PHYSICAL_LOW_REF, 1.4, PHYSICAL_MAX_LIFT, 0.0), 0.0);
+        assert_eq!(physical_exposure(-3.5, 1.4, PHYSICAL_MAX_LIFT, 0.0), 0.0);
+        assert_eq!(physical_exposure(PHYSICAL_HIGH_REF, 1.4, PHYSICAL_MAX_LIFT, 0.0), 0.0);
+        assert!(physical_exposure(0.0, 1.4, PHYSICAL_MAX_LIFT, 0.0) < -0.4, "bright daylight stops down");
+        assert_eq!(physical_exposure(6.0, 1.4, PHYSICAL_MAX_LIFT, 0.0), -PHYSICAL_MAX_DARKEN);
+        assert!(physical_exposure(-9.0, 1.4, PHYSICAL_MAX_LIFT, 0.0) > 2.0, "dark scenes lift");
+        assert_eq!(physical_exposure(-16.0, 1.4, PHYSICAL_MAX_LIFT, 0.0), PHYSICAL_MAX_LIFT);
 
-        for (target_lum, extra, most) in [(1.4, 0.0, PHYSICAL_MAX_LIFT), (2.8, 0.5, PHYSICAL_MAX_LIFT), (1.4, -0.25, PHYSICAL_MAX_LIFT), (1.0, -0.2, 4.0)] {
-            let c = curve_for(target_lum, extra, true, most);
+        assert_eq!(physical_exposure(-3.5, 1.4, 4.0, 0.6), 0.0, "a room by day stays as it is");
+
+        for (target_lum, extra, most, sooner) in [(1.4, 0.0, PHYSICAL_MAX_LIFT, 0.0), (2.8, 0.5, PHYSICAL_MAX_LIFT, 0.0), (1.4, -0.25, PHYSICAL_MAX_LIFT, 0.0), (1.0, -0.2, 4.0, 0.6)] {
+            let c = curve_for(target_lum, extra, true, most, sooner);
             let mut avg = METER_LOW;
             while avg <= METER_HIGH {
                 let exposure = c.compensation(avg) - avg;
-                let want = physical_exposure(avg, target_lum, most) + extra;
+                let want = physical_exposure(avg, target_lum, most, sooner) + extra;
                 assert!(
                     (exposure - want).abs() < 0.03,
                     "Target LUM {target_lum} avg {avg}: got {exposure}, want {want}"

@@ -327,7 +327,8 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   (`PT_WINDOWS_ASKED`), for the others too.
 - **Depth of field** (`imagespace_blur.wesl` `dof_takes`) [design]: what is sharp stays out of the blur beside it. The
   game's blur averages a lit head into the wall behind it, a bright rim round the hair; here a pixel takes from another
-  only as much as that one is blurred itself, next to its own. A wall by itself is blurred as before.
+  only as much as that one is blurred itself, next to its own. The outline's last pixel, part head and part wall, stays
+  as it is, or the outline would be a stair. A wall by itself is blurred as before.
 - **Painted shade** (`nvf-assets/src/painted_shade.rs`, `shade.rs`): the soft black cards under furniture and
   the sheets that darken what is behind them go, and two fifths of the dark painted into vertex colours stay,
   since the paths find that shade themselves. What only the paint drew fades with it, as the bolts on the
@@ -468,6 +469,22 @@ path tracing at its start; no row of the settings page. A game control bound to 
   first diffuse ray from the seen surface brings back from nearer than its **reach** (70 units, a metre): not on
   lamps, sun, glowing things and the open sky, not in reflections, and not in the light cache's cells, which other
   surfaces read. Not real either. The shade painted into the game's surfaces has its rows under **Fakes**.
+- **Shadow contrast** (`shade.wgsl`) [design]: 1 is as light is. Below it, light that is not the sun's, the moon's or
+  a window's straight daylight goes to that power round its own mean: the darkest shade rises a little, the light
+  round a lamp sinks, and what the sun or moon shines on stays as it is, for each frame's ray to them says how much of
+  the rest a pixel's change is for. It judges the light of a light cache cell (`PtCached::rest`), not the pixel's, so
+  textures and small shade keep their contrast and no noise grows. The mean is that of all the cells about the eye,
+  seen or not, and follows in about 3 seconds, so turning changes nothing. No light in shadow passes 0.7 of the sun's
+  or moon's on a surface that faces them, or 6 times the mean where that is more. Below 0.03 of the mean nothing rises
+  further: black stays dark. It acts outdoors. In a room nothing is lowered, since lamps and windows are its sun:
+  **Lift dark places in rooms** raises the darkest by that many stops, dim light (`SHADE_DARK`) by half of them and
+  the lit places hardly. Where daylight falls into the room only a third of the stops is left, by how much of it the
+  cells hold on the mean (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. **Lift
+  shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
+  bright sky; it is nothing by day and by night. Where one of the two acts the eye (eye_adapt.rs) opens a little
+  sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
+  bright enough for the eye to rest stays as it is. Not for what glows, the air, water, glass and smoke. The first
+  person's arms have cells of their own that go with the eye.
 - **Save** writes the look, what F4 shows and the numbers to `path-tracing-window.txt` in NVForever's home, read at the
   next start. The numbers are also logged at each close, as the aid `..._TUNE=` below takes them.
 
@@ -557,7 +574,8 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   lies behind the water, to compare.
 - `NVF_PLAY_DEBUG_PATH_TRACING_VIEW=`: one of the tracer's values in the picture's place (`raw-diffuse`,
   `raw-specular`, `diffuse`, `specular`, `normal`, `surface`, `base`, `traced-normal`, `traced-base`,
-  `traced-instance`, `light-cache`: magenta where no cell is known).
+  `traced-instance`, `light-cache`: magenta where no cell is known; `shade`: what shadow contrast makes of the light, 0.25
+  is as it was).
 - `NVF_PLAY_DEBUG_PATH_TRACING_SCENE=`: rays through the world straight to the picture, to check the scene
   (`scene/view.rs`); `NVF_PLAY_DEBUG_PATH_TRACING_STATS=1`: what the scene holds and costs, in the log.
 - `NVF_PLAY_DEBUG_NO_RAY_QUERIES=1`: as on a device without them (Refusal).
@@ -575,6 +593,10 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
+  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
+  `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
+  `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and
+  `room-shadows-day` (the share left),
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
   `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by
