@@ -21,7 +21,7 @@ pub(super) fn look() -> TonePreset {
 pub(crate) fn neutral() -> TonePreset {
     let Some(path) = crate::dev_aids::var(LOOK_AID) else { return own() };
     match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| TonePreset::from_toml(&text, "look")) {
-        Ok(look) => look,
+        Ok(look) => TonePreset { contrast_in_stops: true, ..look },
         Err(e) => {
             bevy::log::warn!("path tracing: {LOOK_AID}={path}: {e}");
             own()
@@ -101,10 +101,11 @@ fn own() -> TonePreset {
         name: "Path tracing".into(),
         description: Some("The look of path-traced light.".into()),
         curve: PresetCurve::AgX,
+        contrast_in_stops: true,
         exposure: 0.0,
         exposure_periods: ExposurePeriods { day: Some(-0.25), sunset: Some(0.4), night: Some(0.1), interior: Some(-0.4) },
-        // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: 1.03 already
-        // sinks a dark corner to black.
+        // AgX pales what is lit well; more dyes rooms and the Strip yellow. No contrast on top: it
+        // would take back what opens the shadows below.
         post_saturation: 1.1,
         // Above 1 opens the shadows: no part of the picture is to sink to black.
         shadows: SectionGrading { gamma: 1.2, ..Default::default() },

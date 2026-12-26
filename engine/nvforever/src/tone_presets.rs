@@ -1366,6 +1366,9 @@ pub struct TonePreset {
     pub exposure_periods: ExposurePeriods,
     /// Contrast of shadows, midtones and highlights alike (1: none).
     pub contrast: f32,
+    /// Whether [`Self::contrast`] is in stops round middle grey as the curve is given it (path tracing's look),
+    /// not round 0.5 in linear light. A preset file cannot ask for it.
+    pub contrast_in_stops: bool,
     /// Highlight roll-off, 0 (none) to 1.
     pub highlights: f32,
     /// CIE x white-balance temperature offset (-0.5..=0.5; positive = warmer).
@@ -1394,6 +1397,21 @@ pub struct TonePreset {
     pub lut: LutPreset,
 }
 
+/// What the eye takes for the middle between black and white, in linear light.
+const MIDDLE_GREY: f32 = 0.18;
+
+/// `contrast` in stops round middle grey: `grey (x / grey)^contrast` of what the curve is given, said in the
+/// section's gain and gamma (`(x gain)^(1 / gamma)`, then the exposure). Black stays black, and no level is cut off.
+fn contrast_in_stops(section: &mut ColorGradingSection, contrast: f32, exposure: f32) {
+    section.contrast = 1.0;
+    if contrast == 1.0 {
+        return;
+    }
+    let grey = MIDDLE_GREY * (-exposure).exp2();
+    section.gamma /= contrast;
+    section.gain *= grey.powf((1.0 - contrast) * section.gamma);
+}
+
 impl TonePreset {
     /// The built-in Default preset: no change to curve, grading, bloom, post, lighting,
     /// adaptation, atmosphere, or LUT.
@@ -1406,6 +1424,7 @@ impl TonePreset {
             exposure: 0.0,
             exposure_periods: ExposurePeriods::default(),
             contrast: 1.0,
+            contrast_in_stops: false,
             highlights: 0.0,
             temperature: 0.0,
             tint: 0.0,
@@ -1596,6 +1615,11 @@ impl TonePreset {
         self.midtones.apply_to(&mut g.midtones, self.contrast, 1.0);
         let highlight_rolloff = 1.0 - HIGHLIGHTS_GAIN_DROP * self.highlights;
         self.highlights_grade.apply_to(&mut g.highlights, self.contrast, highlight_rolloff);
+        if self.contrast_in_stops {
+            for section in [&mut g.shadows, &mut g.midtones, &mut g.highlights] {
+                contrast_in_stops(section, self.contrast, exposure);
+            }
+        }
         g
     }
 
@@ -1726,6 +1750,7 @@ impl TonePreset {
             exposure: value("exposure", d.exposure, EXPOSURE_RANGE)?,
             exposure_periods,
             contrast: value("contrast", d.contrast, CONTRAST_RANGE)?,
+            contrast_in_stops: false,
             highlights: value("highlights", d.highlights, HIGHLIGHTS_RANGE)?,
             temperature: value("temperature", d.temperature, TEMPERATURE_RANGE)?,
             tint: value("tint", d.tint, TINT_RANGE)?,
@@ -2624,6 +2649,25 @@ mod tests {
     }
 
     #[test]
+    fn contrast_in_stops_turns_round_middle_grey_at_every_exposure() {
+        for (contrast, exposure, gamma) in [(1.1, 0.0, 1.0), (0.9, -0.6, 1.0), (1.2, 0.4, 1.05)] {
+            let p = TonePreset { contrast, exposure, contrast_in_stops: true, shadows: SectionGrading { gamma, ..Default::default() }, ..TonePreset::default_preset() };
+            let s = p.grading().shadows;
+            assert_eq!(s.contrast, 1.0);
+            // What the curve is given (tonemapping.wesl `sectional_color_grading`), and what it would be without.
+            let given = |x: f32| (x * s.gain + s.lift).powf(1.0 / s.gamma) * exposure.exp2();
+            let plain = |x: f32| x.powf(1.0 / gamma) * exposure.exp2();
+            for x in [0.0005, 0.01, 0.05, 0.18] {
+                let want = 0.18 * (plain(x) / 0.18).powf(contrast);
+                assert!((given(x) / want - 1.0).abs() < 1e-3, "{contrast} {exposure} {x}: {} {want}", given(x));
+            }
+            assert_eq!(given(0.0), 0.0, "black stays black");
+        }
+        let none = TonePreset { contrast_in_stops: true, ..TonePreset::default_preset() };
+        assert_eq!(none.grading(), ColorGrading::default());
+    }
+
+    #[test]
     fn a_preset_sets_exposure_contrast_and_highlight_gain() {
         let p = TonePreset { name: "Dusk".into(), exposure: 0.5, contrast: 1.2, highlights: 0.4, ..TonePreset::default_preset() };
         let g = p.grading();
@@ -2655,6 +2699,7 @@ mod tests {
             exposure: -0.2,
             exposure_periods: ExposurePeriods::default(),
             contrast: 1.08,
+            contrast_in_stops: false,
             highlights: 0.15,
             temperature: 0.06,
             tint: 0.01,
