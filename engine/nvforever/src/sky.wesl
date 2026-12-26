@@ -274,7 +274,7 @@ fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: ve
 const EVENING_YELLOW: vec3<f32> = vec3<f32>(1.75, 0.74, 0.1);
 const EVENING_ORANGE: vec3<f32> = vec3<f32>(1.9, 0.46, 0.06);
 const EVENING_RED: vec3<f32> = vec3<f32>(1.55, 0.2, 0.1);
-const EVENING_FAR: vec3<f32> = vec3<f32>(0.9, 0.17, 0.09);
+const EVENING_FAR: vec3<f32> = vec3<f32>(0.9, 0.14, 0.09);
 const EVENING_DEEP_ORANGE: vec3<f32> = vec3<f32>(1.8, 0.22, 0.04);
 const EVENING_DEEP_RED: vec3<f32> = vec3<f32>(1.6, 0.11, 0.03);
 const EVENING_DEEP_FAR: vec3<f32> = vec3<f32>(0.9, 0.13, 0.05);
