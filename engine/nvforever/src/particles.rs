@@ -129,6 +129,11 @@ impl AddonEmitter {
     pub fn placed(index: i32, r: u32) -> AddonEmitter {
         AddonEmitter { index, age: 0.0, placed: Some(r) }
     }
+
+    /// The placed reference it belongs to.
+    pub(crate) fn reference(&self) -> Option<u32> {
+        self.placed
+    }
 }
 
 /// An add-on node below a model's `BSDamageStage` node, on placed reference `r`: an
@@ -581,7 +586,47 @@ pub struct Particles {
     basis: Option<[Vec3; 3]>,
 }
 
+/// Where an emitter burns, in its entity's own space, and how large its flame is ([`blaze`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Hearth {
+    pub(crate) at: Vec3,
+    /// 0 where there is only smoke.
+    pub(crate) size: f32,
+}
+
+/// How large the flame of an emitter is, game units: the mean of half its width and its height, by where its particles
+/// start, how far they rise and how large they are.
+fn blaze(e: &nvf_assets::particles::Emitter) -> f32 {
+    let wide = e.size.x.max(e.size.y) * if e.round { 1.0 } else { 0.5 } + e.radius;
+    let high = e.size.z + e.speed * e.life + e.radius;
+    (wide * high).max(0.0).sqrt()
+}
+
 impl Particles {
+    /// The hearth of the emitter `em` on `entity`: the middle of its systems' emitters, smoke's only where there is
+    /// nothing else. None before its first birth and for a mesh emitter.
+    pub(crate) fn hearth(&self, entity: Entity, em: &ModelEmitter) -> Option<Hearth> {
+        self.hearth_of(&Key { source: Source::Model(em.path.clone()), instance: em.placed.map(|_| entity) })
+    }
+
+    /// That of an add-on node.
+    pub(crate) fn addon_hearth(&self, em: &AddonEmitter) -> Option<Hearth> {
+        self.hearth_of(&Key { source: Source::Addon(em.index), instance: None })
+    }
+
+    fn hearth_of(&self, key: &Key) -> Option<Hearth> {
+        let live = self.systems.get(key)?.as_ref()?;
+        let has = |d: &ParticleSystemDef, words: &[&str]| words.iter().any(|w| d.name.to_ascii_lowercase().contains(w));
+        let middle = |smoke: bool| {
+            let of = live.iter().map(|l| &l.def).filter(|d| d.emitter.mesh.is_none() && (smoke || !has(d, &["smoke"])));
+            let at: Vec<Vec3> = of.map(|d| Vec3::from(d.emitter.frame.translation)).collect();
+            (!at.is_empty()).then(|| at.iter().sum::<Vec3>() / at.len() as f32)
+        };
+        let flames = live.iter().map(|l| &l.def).filter(|d| d.emitter.mesh.is_none() && !has(d, &["smoke", "spark", "ember", "ash"]));
+        let size = flames.map(|d| blaze(&d.emitter)).fold(0.0, f32::max);
+        Some(Hearth { at: middle(false).or_else(|| middle(true))?, size })
+    }
+
     /// The live systems' meshes (the profile aid's `profile change sources:` line).
     pub fn mesh_ids(&self) -> impl Iterator<Item = AssetId<Mesh>> + '_ {
         self.systems.values().flatten().flatten().map(|l| l.mesh.id())

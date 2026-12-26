@@ -29,8 +29,9 @@ pub(super) enum Source {
 
 /// The temperature the camera takes for white under lamps [design, by eye] (tune `balance`).
 pub(super) const BALANCE: f32 = 3200.0;
-/// A flame: a candle, an oil lamp, a camp fire [documented: 1800 to 2000 K, photographers' tables].
-const FLAME: f32 = 1900.0;
+/// A flame: a candle, an oil lamp, a camp fire [documented: 1800 to 2000 K, photographers' tables; a little hotter by
+/// eye, as it then has the colour of the game's own barrel fires, and red sand by a torch is still sand].
+const FLAME: f32 = 2100.0;
 /// A light bulb, dim to bright [documented: 2700 to 3000 K, the usual trade values].
 const FILAMENT: (f32, f32) = (2700.0, 2900.0);
 /// The coldest lamp, a dim filament.
@@ -52,6 +53,10 @@ const PAINTED: (f32, f32, f32) = (2700.0, 3200.0, 0.055);
 /// A colour read as less than this is a red light, not a lamp: the line itself ends in red. The deep orange
 /// of the game's fires (255, 110, 20) is read as 1400 K, a red sign as 1000 to 1200 K.
 const EMBER: f32 = 1300.0;
+/// One read as less than this, by no flame, is coloured on purpose and stays so [observed: the lights of glowing
+/// mushrooms and emergency lamps (255, 128, 0), Vault 21's (237, 121, 16), Zion's caves are read as 1400 to 1700 K; the
+/// game's orange lamps, (255, 147, 0) to (255, 200, 130), as 1800 to 2800].
+const TINTED: f32 = 1750.0;
 
 const TABLE: (f32, f32, usize) = (1000.0, 12_000.0, 111);
 
@@ -147,6 +152,7 @@ fn painted(light: [f32; 3]) -> bool {
 fn of(light: [f32; 3], source: Source, balance: f32) -> Option<f32> {
     match source {
         Source::Flame => Some(FLAME),
+        _ if read(light).0 < TINTED => None,
         Source::Bulb => temperature(light, balance).or(painted(light).then_some(FILAMENT.0)).map(|k| k.clamp(FILAMENT.0, FILAMENT.1)),
         Source::Tube | Source::Unknown => temperature(light, balance),
     }
@@ -223,6 +229,21 @@ mod tests {
         assert_eq!(of(white, Source::Flame, 3200.0), Some(FLAME));
     }
 
+    /// The light of glowing mushrooms in the Divide's caves was a lamp's pale yellow.
+    #[test]
+    fn a_deep_orange_light_keeps_its_colour_unless_a_flames() {
+        let linear = |c: [u8; 3]| c.map(|v| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4));
+        for source in [Source::Bulb, Source::Tube, Source::Unknown] {
+            for c in [[255, 128, 0], [237, 121, 16], [232, 99, 0], [255, 130, 36]] {
+                assert_eq!(colour(linear(c), source, BALANCE), None, "{c:?} {source:?}");
+            }
+            for c in [[255, 147, 0], [251, 149, 36], [255, 200, 130], [215, 190, 115]] {
+                assert!(colour(linear(c), source, BALANCE).is_some(), "{c:?} {source:?}");
+            }
+        }
+        assert!(colour(linear([255, 128, 0]), Source::Flame, BALANCE).is_some());
+    }
+
     #[test]
     fn the_camera_takes_its_own_balance_for_white() {
         // A white or bluish lamp of the game's is never a blue one.
@@ -242,7 +263,7 @@ mod tests {
         // Near the game's own barrel fire (255, 159, 64), and not without any blue.
         for balance in [2000.0, BALANCE, 6500.0] {
             let [r, g, b] = colour([1.0; 3], Source::Flame, balance).unwrap();
-            assert!((0.28..=0.35).contains(&(g / r)) && (0.01..=0.06).contains(&(b / r)), "{balance}: {} {}", g / r, b / r);
+            assert!((0.33..=0.40).contains(&(g / r)) && (0.03..=0.08).contains(&(b / r)), "{balance}: {} {}", g / r, b / r);
         }
         assert!((luma(*FIRE) - 1.0).abs() < 1e-3);
         assert_eq!(colour([1.0; 3], Source::Bulb, BALANCE), Some(seen(FILAMENT.1, BALANCE)), "bulbs as before");

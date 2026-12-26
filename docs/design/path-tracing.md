@@ -79,6 +79,10 @@ instance, in the picture and to rays alike (`path_tracing/shine.rs`) [design]:
   often ends where the walls begin, and the ceiling over the lamp, which lit them by its bounce, is dark now.
   It stays where the game has it if the mesh does not tell, or if it hangs
   behind the opening. Only a run with path tracing asks.
+- **A street light's light** hangs in the air beside the pole, 220 to 400 units under the head [observed: Freeside,
+  the Strip, Nipton]. Outdoors it goes up into the head (`lamp-lift`), with as much more range as it is
+  higher, and stronger so that the ground gets about what it had (`lights.rs` `lifted`). Where the lamp's mesh has no place for a bulb, the
+  top of the painted beam that falls from it is one.
 - Off is dark, and a flicker is in the bulb too. `lamp-shine` scales it, `lamp-off` is how far a light stands off its glass, `lamp-snap` 0 leaves the lights where
   the game has them.
 
@@ -291,20 +295,29 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   under or inside their models.
 - **Glowing surfaces**: to a ray 16 times as bright as in the game and of a purer colour
   (`material.wgsl` `pt_m_glowing`), five times that outdoors at night; in the picture up to six times,
-  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them.
+  past white (`surface_pt.wesl` `nvf_pt_glowing`), so that the film curve and the bloom hold them. A yellow one is
+  a bulb's or a lit window's: it is golden and lights in the colour it shows (`pt_lamp_yellow`). The game's yellows
+  are a little green in the files, its picture tints them red, and made purer they lit the Strip olive [observed].
 - **Lamps** (`kelvin.rs`, "Real light temperatures" in the window, `black-body`): a lamp whose colour lies near the
   black body's line gives the light of the temperature nearest to it, from 2200 K on, the game's white read as 4500 K; a flame or an oil lamp gives
-  1900 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
-  lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or at its red end under 1300 K (neon, coloured glass), keeps its own colour, `lamp-white` of the way to
-  grey, and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
+  2100 K. Every lamp with a bulb is held to 2700 to 2900 K, since the game puts white and orange lights beside
+  lamps of the same model; long tubes may be whiter. A bulb's yellow or yellow green may lie further off the line, up to 0.055 in u'v', if it is read as 2700 to 3200 K (Dead Money's wall lamps). One that lies away from the line, or toward its red end under 1750 K and by no flame (neon, coloured glass, glowing mushrooms, Vault 21's orange), keeps its own colour, `lamp-white` of the way to
+  grey (a quarter of that where the colour is strong and not yellow), and so do all lamps with the switch off. The camera takes 3200 K for white (`balance`): unbalanced, a filament
   is deep orange on every wall. A flame alone is seen by the game's white, 4500 K, with Bradford's change of white: that
   is the orange of the game's own barrel fires, and by the lamps' balance they were lemon yellow [observed]. Outdoors a
-  fire gives 0.3 of a lamp's gain (`outdoor-fire`), or a barrel's is far too bright on the wall beside it, even by day. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
+  fire gives 0.3 of a lamp's gain (`outdoor-fire`; more where its light reaches less than 768 units: a campfire all of it), or a barrel's is far too bright on the wall beside it, even by day.
+  Whose light is a fire's (`lamp_source.rs`): one by a flame that has a fire's colour, one named for a fire, and one that flickers in
+  such a colour within 400 units of a flame. The game often hangs one of these between two torches, in the air [observed: Zion];
+  farther than 96 units from its flames it shines from them instead, a part from each. No lamp is given as hotter than 0.97 times that: above it, grey walls turn blue or violet. Daylight in rooms is not balanced, which would make it blue. The low sun is no black
   body: the air reddens it.
 - **Lit bulbs without a light** (`shine.rs` `Lone`, "Light for lit bulbs without one", `lone-bulbs`): some lamps have a
   lit bulb but no light beside them [observed: the middle one of three alike behind the bar of the Prospector
   Saloon]. The bulb gives the light of the nearest lamp with a bulb, or a plain one where there is none; a shade
   without a bulb of the game's own stays dark.
+- **Fires without a light** (`lamp_source.rs` `LoneFire`, "Light for fires without one", `lone-fires`): over 400 camp fires,
+  torches and burning wrecks have no light within 400 units [observed]. Each gets one as bright as the game's by its camp
+  fires, which reaches the farther the larger the flame is (300 to 700 units for the game's small and medium
+  fire); the nearest 32 shine. Outdoors a light the game has right by a fire reaches at least as far (`fire_reach`).
 - **Sky and sun**: the sky lights 2.8 times as much as its cube, 0.8 at night (`SKY_GAIN`, `NIGHT_SKY_GAIN`), so
   that a place in the sun stands out from one that has only sky and bounces, and none is crushed: in six outdoor
   pictures at most 4 % of the picture is below 8 of 255 [observed]. That light is nearly grey, so that no shadow is
@@ -604,7 +617,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
 - `NVF_PLAY_DEBUG_PATH_TRACING_REFERENCE=1`: adds up unclamped frames while nothing moves.
 - `NVF_PLAY_DEBUG_PATH_TRACING_TUNE=glow=16,sky=3.5,...`: other numbers for the look's light: `glow`,
   `night-glow`, `day-glow`, `day-lamps`, `day-lamps-off`, `window-light`, `window-spread`, `day-white`, `room-bounce`, `sky`, `night-sky`, `night-grey`, `day-grey`,
-  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
+  `indoor-grey`, `low-sun`, `low-sun-gain`, `sunset`, `cloud-dip`, `indoor-air`, `lamp`, `outdoor-lamp`, `outdoor-fire`, `lone-bulbs`, `lone-fires`, `black-body`, `balance`, `lamp-white`, `ambient`, `shelter`, `bounce`,
   `cloud-sky` (a fair sky's clouds in its light, 0 to 1), `deck-sun` (the sun left under a closed deck),
   `deck-light` (what of the rest comes down again), `deck-night`
   (how many times more of the moon's does: 2.5, or the land under a closed deck is black), `deck-least` and `deck-most` (its bounds by the haze) and

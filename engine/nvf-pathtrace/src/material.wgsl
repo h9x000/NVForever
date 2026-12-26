@@ -331,15 +331,25 @@ fn pt_m_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     return mix(base, base * max(min(own, 1.0 / most), 1.0), metallic * bare);
 }
 
+// How much a glow is a bulb's or a lit window's, by its colour `c`, whose largest channel is 1: a yellow
+// one, where red and green are both strong and blue is less. In xyz that colour as such a lamp has it, a
+// golden one with no more green than a black body of that blue (within 0.03, 2100 to 4500 K): the game's yellows are often a little green, for its own picture tints them red [observed: the
+// Strip's signs and windows], and made purer they lit whole streets olive.
+fn pt_lamp_yellow(c: vec3<f32>) -> vec4<f32> {
+    let yellow = smoothstep(0.55, 0.8, min(c.r, c.g)) * smoothstep(0.1, 0.35, 1.0 - c.b);
+    return vec4<f32>(mix(c, vec3<f32>(1.0, min(c.g, sqrt(0.16 + 0.84 * c.b)), c.b), yellow), yellow);
+}
+
 // A glowing surface as a ray sees it: `gain` times as bright, and of a purer colour, as a neon tube
-// shows nearly white but lights a wall in its gas's colour [design].
+// shows nearly white but lights a wall in its gas's colour [design]. A bulb's light has the colour it shows.
 fn pt_m_glowing(emission: vec3<f32>, gain: f32) -> vec3<f32> {
     if !(gain > 0.0) {
         return emission;
     }
     let most = max(emission.r, max(emission.g, emission.b));
-    let pure = emission / max(most, 1e-6);
-    return emission * pure * pure * gain;
+    let lamp = pt_lamp_yellow(emission / max(most, 1e-6));
+    let pure = lamp.rgb;
+    return most * pure * mix(pure * pure, vec3<f32>(1.0), lamp.a) * gain;
 }
 
 // As surface_pt.wesl's, word for word.

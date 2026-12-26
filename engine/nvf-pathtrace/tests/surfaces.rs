@@ -2,7 +2,7 @@
 //! numbers the raster rules give. Passes with a line of its own where there is no such GPU (CI).
 
 use nvf_pathtrace::layout::{self, Geometry, Info, Instance, Lamp, Material, FLAG_ALPHA_TEST, FLAG_DISPLAY_COLORS, FLAG_FLIP_NORMAL_Y, FLAG_SPECULAR_MASK, FLAG_UNLIT, INFO_SKY, MATERIAL_TERRAIN, NONE};
-use nvf_pathtrace::surface::{lamp_cone, lamp_falloff, EXTRA_HEADER, read_look, FLAG_AUTHORED, LIGHT, MATERIAL};
+use nvf_pathtrace::surface::{lamp_cone, lamp_falloff, EXTRA_GLOW, EXTRA_HEADER, read_look, FLAG_AUTHORED, LIGHT, MATERIAL};
 use std::future::Future;
 
 const HIT: &str = "struct PtHit { t: f32, instance: u32, primitive: u32, bary: vec2<f32>, front: bool, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32> }";
@@ -317,4 +317,28 @@ fn surfaces_and_lights_are_what_the_raster_makes_of_them() {
     // Straight up is the +y face; the scene's -z is the cube's +z.
     near(rgb(cases[0].out[5]), [0.5 * 30.0 / 255.0; 3], "the sky overhead");
     near(rgb(cases[7].out[5]), [0.5 * if y > (1.0 - y * y).sqrt() { 50.0 } else { 30.0 } / 255.0; 3], "the sky's face");
+}
+
+/// The Strip's yellow signs and windows, a little green in the game's files, lit whole streets olive.
+#[test]
+fn a_yellow_glow_lights_golden_and_a_neon_tube_in_its_gas_colour() {
+    // The vertices' colour is taken out again.
+    let glow = |c: [f32; 3]| Material { flags: FLAG_UNLIT, base: [2.0 * c[0], 2.0 * c[1], c[2], 1.0], roughness: 0.4, reflectance: 0.5, ..Material::default() };
+    let shown = [[0.9, 1.0, 0.5], [1.0, 0.7, 0.4], [1.0, 1.0, 1.0], [0.1, 1.0, 0.2], [1.0, 0.3, 0.2], [0.3, 0.6, 1.0]];
+    let mut extra = vec![0; EXTRA_HEADER];
+    extra[EXTRA_GLOW] = 1f32.to_bits();
+    extra.extend([NONE; 14]);
+    let lamp = Lamp { position: [0.0; 3], range: 1.0, light: [0.0; 3], radius: 1.0, direction: [0.0, -1.0, 0.0], cos_outer: -2.0, cos_inner: 1.0, flags: 0, id: 1 };
+    let Some(cases) = run(&shown.map(glow), &extra, Info::default(), &[lamp; 2], &[[255; 4]; 6]) else {
+        println!("no GPU here has the binding arrays: nothing checked");
+        return;
+    };
+    let light: Vec<[f32; 3]> = cases.iter().map(|c| rgb(c.out[3])).collect();
+    near(light[0], [1.0, 0.7616, 0.5], "a greenish yellow");
+    let [r, g, b] = light[1];
+    assert!(r > g && g > b && (0.4..=0.7).contains(&(g / r)), "an orange window stays orange: {r} {g} {b}");
+    near(light[2], [1.0; 3], "white");
+    for (k, name) in [(3, "green"), (4, "red"), (5, "blue")] {
+        near(light[k], shown[k].map(|v| v * v * v), name);
+    }
 }
