@@ -292,6 +292,7 @@ impl Run<'_> {
             shade_dark: 0.03,
             shade_day: 0.0,
             shade_by_day: 1.0,
+            shade_grey: 0.0,
         }
         .words();
         self.last = Some((camera, jitter));

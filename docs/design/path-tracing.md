@@ -356,11 +356,12 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   (`night_sights`), so that they look as bright as before over a darker land.
 - **Sunrise and sunset** (`lights.rs`): below 30 degrees the sun goes to a warm white of about 3800 K, from 24 to
   9 degrees to a deep red, the clouds by the sun's height over their own horizon, which dips by 1.7 degrees 2.8 km up
-  (`cloud-dip`): they lose the red a little before the land in the morning and keep it a little longer in the evening; and the sky's light on the land to red gold, most of all on the
-  sun's side. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
+  (`cloud-dip`): they lose the red a little before the land in the morning and keep it a little longer in the evening; and the sky's light on the land to red gold on the
+  sun's side and a pale blue lilac away from it, as bright (light.wgsl `PT_DUSK_FAR`; `dusk-far` 0: red from all round, which
+  left the shade a dark pure red, that is black); the air and the water keep the red. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
   place but takes colours by the distance from the sun (`evening_dome`, in sky.wesl too): yellow about it (orange once it is
-  down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
-  deep red rises from the horizon, takes the violet's place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
+  down), orange, red, a dark red opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
+  deep red rises from the horizon, takes its place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
   closed its sky is; the picture has more colour then (look.rs `evening`), or the film curve makes salmon of the red. The far air has the same colours (`physical_aerial_lut.wesl` `evening_air`), and the High
   clouds, which light themselves, the red sun and a dark mauve shade (`evening_clouds`, `evening_cloud_shade`), until the
   sun is nearly 5 degrees down. `sunset` ("Sunset intensity" in the window) takes all of it from 0, the pale evening
@@ -490,7 +491,7 @@ picture until the next start.
 | `shadow-resolution` | kept | | still sizes the maps of lamps in views of their own |
 | `volumetric-clouds`, `cloud-height`, `night-sky-detail` | kept | | the sky |
 | `aerial-perspective`, `desert-haze`, `heat-haze` | kept | | fog, and the finished picture |
-| `grade` | off | live | the image spaces' tint and contrast were made for the game's flat light |
+| `grade` | 0, to 1 | live | the image spaces' tint and contrast were made for the game's flat light |
 | `tonemap-preset` | kept; Default is the traced look (below) | live | the camera |
 | `bloom`, `glow`, `eye-adaptation`, `neon-glow` | kept | | the camera |
 | `water-reflections`, `water-effects` | kept | | water is drawn after the composite, with rays of its own (Water and glass) |
@@ -559,7 +560,11 @@ path tracing at its start; no row of the settings page. A game control bound to 
   settles in the first seconds in a room and then holds still until the daylight is clearly another: which cells
   there are changes with the paths, and the picture would breathe with them. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
-  bright sky; it is nothing by day and by night. Where one of the two acts the eye (eye_adapt.rs) opens a little
+  bright sky, and **Lift shade at night** more mildly under the moon; by day it is nothing (`land_shade`, frame.rs). Dim
+  light there is `DUSK_DARK` and `NIGHT_DARK`. Early in the evening, while the low sun still lights much of the land, a
+  quarter of the lift is left (`DUSK_SHADOWS_EARLY`, by `early_evening`, lights.rs); in the morning all of it, as
+  valleys lie in the dark until the sun is over their hills. The light under cover does not count there, as it lies on everything
+  and would halve the stops, and the darkest light loses most of its colour (`dusk-grey`). In rooms and at dusk the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
   bright enough for the eye to rest stays as it is. Not for what glows, the air, water, glass and smoke. The first
   person's arms have cells of their own that go with the eye.
@@ -680,11 +685,11 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
-  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
+  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `night-shadows`, `dusk-far`, `dusk-grey`, `shadow-dark`, `dusk-dark` and `night-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
   `room-daylight` (the share of a room's light cache cells lit by daylight that takes half of what daylight takes of
   `room-shadows`; 0: none does) and
-  `room-shadows-day` (the share left),
+  `room-shadows-day` (the share left), `dusk-shadows-early` (the share of `dusk-shadows` early in the evening),
   and the look's as `look-` and a preset file's key (`look-exposure=-0.5`, on top of each hour's own).
 - `NVF_PLAY_DEBUG_PATH_TRACING_WINDOW=8:open,9:tab=2,10:lamp=0,12:off,14:on` (also `look=cyberpunk`, `against=off`,
   `compare=1`, `keep=1`, `hour=18.5`, `weather=<Editor ID>`, `hud=0`, `picture`, `cost=1`): what the window is asked, by

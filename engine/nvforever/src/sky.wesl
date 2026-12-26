@@ -269,12 +269,12 @@ fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: ve
 
 // The dome round sunrise and sunset while path tracing acts, the same as path_tracing/lights.rs
 // `evening_dome` (test `the_evening_dome_is_the_shader_s`): its light in colours that go from
-// yellow about the sun through orange and red to a dark violet opposite [design, by eye]; and
+// yellow about the sun through orange and red to a dark red opposite [design, by eye]; and
 // from the horizon up, as the sun goes down (`evening_front`), to a deep red and a dark red.
 const EVENING_YELLOW: vec3<f32> = vec3<f32>(1.75, 0.74, 0.1);
 const EVENING_ORANGE: vec3<f32> = vec3<f32>(1.9, 0.46, 0.06);
 const EVENING_RED: vec3<f32> = vec3<f32>(1.55, 0.2, 0.1);
-const EVENING_VIOLET: vec3<f32> = vec3<f32>(0.62, 0.22, 0.36);
+const EVENING_FAR: vec3<f32> = vec3<f32>(0.9, 0.14, 0.09);
 const EVENING_DEEP_ORANGE: vec3<f32> = vec3<f32>(1.8, 0.22, 0.04);
 const EVENING_DEEP_RED: vec3<f32> = vec3<f32>(1.6, 0.11, 0.03);
 const EVENING_DEEP_FAR: vec3<f32> = vec3<f32>(0.9, 0.13, 0.05);
@@ -289,7 +289,7 @@ fn evening_dome(own: vec3<f32>, dir: vec3<f32>, sun_dir: vec3<f32>, share: f32) 
     let first = mix(orange, EVENING_YELLOW, smoothstep(0.0, 0.08, normalize(sun_dir).y));
     var colour = mix(first, orange, mix(smoothstep(0.03, 0.12, away), smoothstep(0.03, 0.07, away), front));
     colour = mix(colour, mix(EVENING_RED, EVENING_DEEP_RED, front), smoothstep(0.1, 0.3, away));
-    colour = mix(colour, mix(EVENING_VIOLET, EVENING_DEEP_FAR, front), mix(smoothstep(0.25, 0.55, away), smoothstep(0.55, 0.95, away), front));
+    colour = mix(colour, mix(EVENING_FAR, EVENING_DEEP_FAR, front), mix(smoothstep(0.25, 0.55, away), smoothstep(0.55, 0.95, away), front));
     return mix(own, colour * dot(own, vec3<f32>(0.2126, 0.7152, 0.0722)), share);
 }
 

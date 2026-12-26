@@ -140,7 +140,7 @@ fn evening_air(own: vec3<f32>, cosine: f32, rises: f32, sun_height: f32, share: 
     let first = mix(orange, vec3<f32>(1.75, 0.74, 0.1), smoothstep(0.0, 0.08, sun_height));
     var colour = mix(first, orange, mix(smoothstep(0.03, 0.12, away), smoothstep(0.03, 0.07, away), front));
     colour = mix(colour, mix(vec3<f32>(1.55, 0.2, 0.1), vec3<f32>(1.6, 0.11, 0.03), front), smoothstep(0.1, 0.3, away));
-    let far = mix(vec3<f32>(0.62, 0.22, 0.36), vec3<f32>(0.9, 0.13, 0.05), front);
+    let far = mix(vec3<f32>(0.9, 0.14, 0.09), vec3<f32>(0.9, 0.13, 0.05), front);
     colour = mix(colour, far, mix(smoothstep(0.25, 0.55, away), smoothstep(0.55, 0.95, away), front));
     return mix(own, colour * dot(own, vec3<f32>(0.2126, 0.7152, 0.0722)), share);
 }

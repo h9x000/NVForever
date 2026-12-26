@@ -31,13 +31,18 @@ fn split(shadows: [f32; 3], shadows_strength: f32, highlights: [f32; 3], highlig
 
 /// What the looks beside Neutral were made over by eye: the design's numbers before Neutral became the owner's look
 /// (2026-12-26), where it changed them. They stay as they were made.
-const UNDER: [(&str, f32); 15] = [
+const UNDER: [(&str, f32); 20] = [
     ("sun", 1.0),
     ("sky", 2.8),
     ("night-sky", 0.8),
     ("moonlight", 0.25),
     ("night-eyes", 0.4),
     ("softness", 1.0),
+    ("dusk-shadows", 3.0),
+    ("dusk-dark", 0.03),
+    ("dusk-far", 0.0),
+    ("dusk-grey", 0.0),
+    ("night-shadows", 0.0),
     ("ao", 1.0),
     ("ao-reach", 70.0),
     ("air", 1.0),

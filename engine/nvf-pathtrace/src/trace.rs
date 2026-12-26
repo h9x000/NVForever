@@ -100,6 +100,8 @@ pub struct Frame {
     /// the stops; 0: none does. The share of them that much more of it leaves.
     pub shade_day: f32,
     pub shade_by_day: f32,
+    /// How far the darkest light goes to grey, 0 to 1.
+    pub shade_grey: f32,
 }
 
 impl Frame {
@@ -118,6 +120,7 @@ impl Frame {
             self.contact.to_bits(), self.contact_reach.to_bits(), self.shade.to_bits(), self.shade_rate.to_bits(),
             self.shade_fill.to_bits(), self.shade_foot.to_bits(), self.shade_sun.to_bits(), self.shade_most.to_bits(),
             self.shade_lift.to_bits(), self.shade_dark.to_bits(), self.shade_day.to_bits(), self.shade_by_day.to_bits(),
+            self.shade_grey.to_bits(), 0, 0, 0,
         ]);
         out
     }
@@ -461,6 +464,7 @@ fn pt_position(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_normal(g: u32, vertex: u32) -> vec3<f32> { return vec3(0.0); }
 fn pt_lamp_light(lamp: PtLamp, at: vec3<f32>) -> vec3<f32> { return lamp.light; }
 fn pt_miss(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
+fn pt_miss_air(dir: vec3<f32>) -> vec3<f32> { return pt_info.ambient; }
 fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * textureSampleLevel(pt_cloud_map, pt_cloud_sampler, at.xz * pt_cloud.uv.xy, 0.0).r; }
 ";
 
@@ -520,9 +524,10 @@ fn pt_sun_light(at: vec3<f32>) -> vec3<f32> { return pt_info.sun_light * texture
             shade_dark: 30.0,
             shade_day: 31.0,
             shade_by_day: 32.0,
+            shade_grey: 33.0,
         };
         let words = frame.words();
-        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0), ("shade", 23.0), ("shade_rate", 24.0), ("shade_fill", 25.0), ("shade_foot", 26.0), ("shade_sun", 27.0), ("shade_most", 28.0), ("shade_lift", 29.0), ("shade_dark", 30.0), ("shade_day", 31.0), ("shade_by_day", 32.0)] {
+        for (name, value) in [("world_from_clip", 100.0), ("clip_from_world", 200.0), ("prev_clip_from_world", 300.0), ("prev_world_from_clip", 400.0), ("eye", 1.0), ("prev_eye", 5.0), ("clamp_indirect", 13.0), ("pixel_cone", 14.0), ("bounce_gain", 17.0), ("glow_gain", 18.0), ("skin", 19.0), ("shadow_leak", 20.0), ("contact", 21.0), ("contact_reach", 22.0), ("shade", 23.0), ("shade_rate", 24.0), ("shade_fill", 25.0), ("shade_foot", 26.0), ("shade_sun", 27.0), ("shade_most", 28.0), ("shade_lift", 29.0), ("shade_dark", 30.0), ("shade_day", 31.0), ("shade_by_day", 32.0), ("shade_grey", 33.0)] {
             assert_eq!(f32::from_bits(words[at(name)]), value, "{name}");
         }
         for (name, value) in [("frame", 4), ("flags", 8), ("size", 9), ("bounces", 11), ("candidates", 12), ("accumulated", 15), ("view", 16)] {

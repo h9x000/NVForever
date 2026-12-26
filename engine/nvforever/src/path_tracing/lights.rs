@@ -203,6 +203,9 @@ const DUSK_BRIGHT: f32 = 0.7;
 /// far the haze goes to it.
 const DUSK_LIGHT: [f32; 3] = [2.2, 0.7, 0.33];
 const DUSK_HAZE: f32 = 0.6;
+/// The tune `dusk-far`: how far the land's shade has the blue and lilac of the sky away from the low sun (light.wgsl
+/// `PT_DUSK_FAR`) in place of red from all round, 0 to 1 [design]. The air and the water keep the red.
+pub(super) const DUSK_FAR: f32 = 1.0;
 /// Down to this height of the sun, degrees, the sky's own light on the land is still red.
 const DUSK_ENDS: f32 = -8.0;
 /// How many times brighter it is there [design, by eye]: the game's own sun fades long before it sets,
@@ -490,6 +493,10 @@ struct Seen {
     glow_gain: f32,
     /// The share of `PtFrame::bounce_gain`.
     bounce: f32,
+    /// How much it is night outdoors, 0 to 1.
+    night: f32,
+    /// See [`early_evening`].
+    early: f32,
 }
 
 type LampParts<'a> = (
@@ -644,6 +651,7 @@ impl Lights<'_, '_> {
         }
 
         let mut info = Info::default();
+        let (mut dark, mut early) = (0.0, 0.0);
         // To the tracer 0 is "as it is".
         let mut glow_gain = (1.0 + (super::settings::tuned("day-glow", DAY_GLOW) - 1.0) * day).max(1e-3);
         // One directional light: the brightest, where a frame has the old place's and the new's.
@@ -675,6 +683,7 @@ impl Lights<'_, '_> {
             } else {
                 info.flags |= INFO_SKY;
                 let (_, _, night) = crate::tone_presets::day_sunset_night_weights(sky.sun_elevation());
+                dark = night;
                 let (by_day, by_night) = (super::settings::tuned("sky", SKY_GAIN), super::settings::tuned("night-sky", NIGHT_SKY_GAIN));
                 // How dark our own look shows the sky is not how little it sheds.
                 let shown = self.looks.as_deref().and_then(|l| l.traced_ref()).map_or(1.0, |l| l.lighting.resolve(false, sky.sun_elevation()).sky);
@@ -684,10 +693,12 @@ impl Lights<'_, '_> {
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
                 info.shelter = SHELTER.map(|v| v * super::settings::tuned("shelter", 1.0));
+                info.dusk_far = super::settings::tuned("dusk-far", DUSK_FAR).clamp(0.0, 1.0);
                 let height = sky.sun_elevation();
                 let red = sunset();
                 let dusk = dusk_share(height) * (1.0 - deck);
                 info.ambient[2] = if height >= 0.0 { dusk } else { -dusk };
+                early = early_evening(height, sky.hour);
                 let own = greyed(info.sun_light, grey * night);
                 // Below the horizon it is the moon's.
                 info.sun_light = own;
@@ -706,7 +717,7 @@ impl Lights<'_, '_> {
         }
         let shining = lamps.len();
         let lamps = chosen(lamps, eye.translation());
-        Some(Seen { lamps, shining, info, glow_gain, bounce: by_day.bounce })
+        Some(Seen { lamps, shining, info, glow_gain, bounce: by_day.bounce, night: dark, early })
     }
 }
 
@@ -803,6 +814,12 @@ pub(super) fn dusk_share(degrees: f32) -> f32 {
     sunset() * low_share(degrees) * (1.0 - degrees / DUSK_ENDS).clamp(0.0, 1.0)
 }
 
+/// How early in the evening it is, 0 to 1: not at all from the first of these heights of the sun in degrees down.
+fn early_evening(degrees: f32, hour: f32) -> f32 {
+    const HEIGHTS: (f32, f32) = (13.2, 15.7);
+    if hour > 12.0 { ((degrees - HEIGHTS.0) / (HEIGHTS.1 - HEIGHTS.0)).clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// How far the dome has the colours of [`evening_dome`] with the sun at `degrees`: not at all unless path
 /// tracing acts. All of them from the first of these heights in degrees down, none from the second up: over a blue sky
 /// they make a lilac one.
@@ -812,8 +829,9 @@ pub(crate) fn evening_share(degrees: f32) -> f32 {
 }
 
 /// The dome's colours round sunrise and sunset, by how far from the sun: about it, then on to opposite it,
-/// where the sky is dark [design, by eye, after The Witcher 3's]. Linear, times the clear sky's own luma.
-const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.62, 0.22, 0.36]];
+/// where the sky is dark [design, by eye, after The Witcher 3's]. No lilac there:
+/// what is left of the blue sky makes one of it. Linear, times the clear sky's own luma.
+const EVENING_DOME: [[f32; 3]; 4] = [[1.75, 0.74, 0.1], [1.9, 0.46, 0.06], [1.55, 0.2, 0.1], [0.9, 0.14, 0.09]];
 /// The last three once the red has come ([`evening_front`]): the lilac was most of the sky away from the sun, a
 /// mustard yellow most of it toward the sun.
 const EVENING_DEEP: [[f32; 3]; 3] = [[1.8, 0.22, 0.04], [1.6, 0.11, 0.03], [0.9, 0.13, 0.05]];
@@ -917,7 +935,7 @@ pub(crate) fn indoor_air(fog: [f32; 3], grade: Option<&fnv_world::imagespace::Ci
     }
     let share = super::settings::tuned("indoor-air", INDOOR_AIR) * dim_gain(fog);
     let greener = green_step(fog);
-    let tint = if super::settings::game_grade() { 0.0 } else { super::settings::tuned("air-tint", 1.0) };
+    let tint = (1.0 - super::settings::game_grade()) * super::settings::tuned("air-tint", 1.0);
     let fog = grade.map_or(fog, |g| in_grade(fog, g, tint));
     let keeps = (super::settings::tuned("air-hue", AIR_HUE) + GREEN_HUE * greener) * (1.0 - violet(fog));
     super::places::now().dye(greyed(fog, super::settings::tuned("indoor-grey", INDOOR_GREY).min(1.0 - keeps)).map(|v| v.max(0.0) * share))
@@ -1006,6 +1024,8 @@ pub(crate) struct LightTable {
     lamp_words: Vec<u32>,
     glow_gain: f32,
     bounce: f32,
+    night: f32,
+    early: f32,
     watch: super::steps::Steps,
     /// Goes up when the light changed at once.
     pub(super) steps: u32,
@@ -1030,8 +1050,8 @@ const SHELTER_TAKEN: f32 = 0.5;
 pub(super) enum ShadeOf {
     /// `fill`: the brightness of the light no cell of the light cache holds.
     Room { fill: f32 },
-    /// `dusk`: how much it is sunrise or sunset, 0 to 1.
-    Land { dusk: f32, fill: f32 },
+    /// `dusk`, `night`: how much it is sunrise or sunset, and night, 0 to 1; `early`: [`early_evening`].
+    Land { dusk: f32, early: f32, night: f32, fill: f32 },
 }
 
 impl LightTable {
@@ -1043,7 +1063,7 @@ impl LightTable {
             Some(flags) if flags & INFO_SKY == 0 => ShadeOf::Room { fill: AMBIENT_TAKEN * luma(ambient) },
             // Outdoors the third word is the dusk's share, less than nothing after sunset (`Info::ambient`). Its first
             // half is the late afternoon, whose sun still lights the land.
-            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(3), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
+            _ => ShadeOf::Land { dusk: ambient[2].abs(), early: self.early, night: self.night, fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
         }
     }
 
@@ -1130,7 +1150,7 @@ fn extract(mut seen: ResMut<Seen>, mut table: ResMut<LightTable>, clouds: Res<su
     }
     quick(&seen.lamps, &mut now.lamps);
     *seen = now;
-    (table.glow_gain, table.bounce) = (seen.glow_gain, seen.bounce);
+    (table.glow_gain, table.bounce, table.night, table.early) = (seen.glow_gain, seen.bounce, seen.night, seen.early);
     let eye = lights.camera.single().map_or(Vec3::ZERO, |(at, ..)| at.translation());
     table.steps += u32::from(table.watch.step(&clear, &seen.lamps, seen.glow_gain, clouds.level(), eye.to_array()));
     table.spent = started.elapsed();
@@ -1411,7 +1431,7 @@ mod tests {
     #[test]
     fn the_evening_dome_is_the_shader_s() {
         let shader: String = include_str!("../sky.wesl").split_whitespace().collect();
-        for (name, c) in ["YELLOW", "ORANGE", "RED", "VIOLET", "DEEP_ORANGE", "DEEP_RED", "DEEP_FAR"].into_iter().zip(EVENING_DOME.into_iter().chain(EVENING_DEEP)) {
+        for (name, c) in ["YELLOW", "ORANGE", "RED", "FAR", "DEEP_ORANGE", "DEEP_RED", "DEEP_FAR"].into_iter().zip(EVENING_DOME.into_iter().chain(EVENING_DEEP)) {
             let line = format!("constEVENING_{name}:vec3<f32>=vec3<f32>({},{},{});", c[0], c[1], c[2]);
             assert!(shader.contains(&line), "{line}");
         }
@@ -1436,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn the_evening_sky_goes_from_yellow_to_a_dark_violet_only_with_path_tracing() {
+    fn the_evening_sky_goes_from_yellow_to_a_dark_red_only_with_path_tracing() {
         use bevy::math::Vec3;
         assert_eq!(evening_share(3.0), 0.0);
         crate::path_tracing::test_as(false, || {
@@ -1449,7 +1469,7 @@ mod tests {
             assert!(near.y > 0.4 * near.x && near.z < 0.1 * near.x, "yellow {near}");
             assert!(side.y < 0.3 * side.x && side.z < 0.3 * side.x, "red {side}");
             assert!(far.x > 5.0 * far.y.max(far.z) && luma(far.to_array()) < 0.4 * luma(near.to_array()), "dark red {far}");
-            // From 19:15 on no lilac and no pink: green is never clearly the least of the three. Before, the violet stays.
+            // From 19:15 on no lilac and no pink: green is never clearly the least of the three.
             for dir in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::new(0.5, 0.2, 0.8)] {
                 for height in 0..8 {
                     let (y, x) = (height as f32).to_radians().sin_cos();
@@ -1541,6 +1561,14 @@ mod tests {
             given[0][fnv_world::sky::TimeOfDay::HighNoon as usize] = Some([0; 3]);
             assert_eq!(unset_noon(&w, 0, Some(&given)), None, "a mod's black is meant");
         });
+    }
+
+    #[test]
+    fn the_sky_away_from_a_low_sun_is_blue_and_as_bright() {
+        let text = include_str!("../../../nvf-pathtrace/src/light.wgsl").split("PT_DUSK_FAR: vec3<f32> = vec3<f32>(").nth(1).expect("the colour");
+        let far: Vec<f32> = text.split(')').next().unwrap_or_default().split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        assert!((luma([far[0], far[1], far[2]]) - 1.0).abs() < 0.02, "no light more or less: {far:?}");
+        assert!(far[2] > far[0] && far[0] > far[1], "lilac, not green: {far:?}");
     }
 
     #[test]
@@ -1695,7 +1723,7 @@ mod tests {
 
     #[test]
     fn positions_are_from_the_scenes_origin_and_the_sky_waits_for_its_cube() {
-        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0, bounce: 1.0 };
+        let seen = Seen { lamps: vec![lamp(1, 5000.0, 1.0)], shining: 1, info: Info { sky_scale: 0.85, flags: INFO_SKY, ..default() }, glow_gain: 1.0, bounce: 1.0, night: 0.0, early: 0.0 };
         let (info, lamps) = words(&seen, Vec3::new(4096.0, 0.0, 0.0), true);
         assert_eq!((f32::from_bits(info[0]), info[3], f32::from_bits(info[15])), (4096.0, 1, 0.85));
         assert_eq!(f32::from_bits(lamps[0]), 904.0);
