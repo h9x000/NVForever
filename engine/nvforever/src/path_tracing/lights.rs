@@ -195,6 +195,9 @@ const DUSK_BRIGHT: f32 = 0.7;
 /// far the haze goes to it.
 const DUSK_LIGHT: [f32; 3] = [2.2, 0.7, 0.33];
 const DUSK_HAZE: f32 = 0.6;
+/// The tune `dusk-far`: how far the land's shade has the blue and lilac of the sky away from the low sun (light.wgsl
+/// `PT_DUSK_FAR`) in place of red from all round, 0 to 1 [design]. The air and the water keep the red.
+pub(super) const DUSK_FAR: f32 = 1.0;
 /// Down to this height of the sun, degrees, the sky's own light on the land is still red.
 const DUSK_ENDS: f32 = -8.0;
 /// How many times brighter it is there [design, by eye]: the game's own sun fades long before it sets,
@@ -624,6 +627,7 @@ impl Lights<'_, '_> {
                 let day_grey = super::settings::tuned("day-grey", DAY_GREY);
                 info.ambient[0] = day_grey + (grey - day_grey) * night;
                 info.shelter = SHELTER.map(|v| v * super::settings::tuned("shelter", 1.0));
+                info.dusk_far = super::settings::tuned("dusk-far", DUSK_FAR).clamp(0.0, 1.0);
                 let height = sky.sun_elevation();
                 let red = sunset();
                 let dusk = dusk_share(height) * (1.0 - deck);
@@ -892,7 +896,7 @@ impl LightTable {
             Some(flags) if flags & INFO_SKY == 0 => ShadeOf::Room { fill: AMBIENT_TAKEN * luma(ambient) },
             // Outdoors the third word is the dusk's share, less than nothing after sunset (`Info::ambient`). Its first
             // half is the late afternoon, whose sun still lights the land.
-            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(3), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
+            _ => ShadeOf::Land { dusk: ambient[2].abs().powi(2), fill: SHELTER_TAKEN * luma([16, 17, 18].map(|i| f32::from_bits(word(i).unwrap_or(0)))) },
         }
     }
 
@@ -1306,6 +1310,14 @@ mod tests {
             given[0][fnv_world::sky::TimeOfDay::HighNoon as usize] = Some([0; 3]);
             assert_eq!(unset_noon(&w, 0, Some(&given)), None, "a mod's black is meant");
         });
+    }
+
+    #[test]
+    fn the_sky_away_from_a_low_sun_is_blue_and_as_bright() {
+        let text = include_str!("../../../nvf-pathtrace/src/light.wgsl").split("PT_DUSK_FAR: vec3<f32> = vec3<f32>(").nth(1).expect("the colour");
+        let far: Vec<f32> = text.split(')').next().unwrap_or_default().split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        assert!((luma([far[0], far[1], far[2]]) - 1.0).abs() < 0.02, "no light more or less: {far:?}");
+        assert!(far[2] > far[0] && far[0] > far[1], "lilac, not green: {far:?}");
     }
 
     #[test]

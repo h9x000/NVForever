@@ -329,8 +329,9 @@ are constants with a comment each; all are chosen by eye on a dozen places unles
   (`night_sights`), so that they look as bright as before over a darker land.
 - **Sunrise and sunset** (`lights.rs`): below 30 degrees the sun goes to a warm white of about 3800 K, from 24 to
   9 degrees to a deep red, the clouds by the sun's height over their own horizon, which dips by 1.7 degrees 2.8 km up
-  (`cloud-dip`): they lose the red a little before the land in the morning and keep it a little longer in the evening; and the sky's light on the land to red gold, most of all on the
-  sun's side. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
+  (`cloud-dip`): they lose the red a little before the land in the morning and keep it a little longer in the evening; and the sky's light on the land to red gold on the
+  sun's side and a pale blue lilac away from it, as bright (light.wgsl `PT_DUSK_FAR`; `dusk-far` 0: red from all round, which
+  left the shade a dark pure red, that is black); the air and the water keep the red. It fades only in its last 1.5 degrees, not 5.7 as the game's. The clear sky keeps its brightness by
   place but takes colours by the distance from the sun (`evening_dome`, in sky.wesl too): yellow about it (orange once it is
   down), orange, red, a dark violet opposite; from 19 degrees down, all of it from 10. From 13 to 9.5 degrees (19:00 to 19:15) a
   deep red rises from the horizon, takes the violet's place and leaves the yellow only close about the sun (`evening_front`), in the weather's own colours too, the less the more
@@ -516,7 +517,8 @@ path tracing at its start; no row of the settings page. A game control bound to 
   the lit places hardly. Where daylight falls into the room only a third of the stops is left, by how much of it the
   cells hold on the mean (`ROOM_DAYLIGHT`): the dark behind the window's beams is what they stand out from. **Lift
   shade at sunrise and sunset** does so outdoors, by how low the sun is, when all the land lies in shade under a
-  bright sky; it is nothing by day and by night. Where one of the two acts the eye (eye_adapt.rs) opens a little
+  bright sky; it is nothing by day and by night. The light under cover does not count there, as it lies on everything
+  and would halve the stops, and the darkest light loses up to half of its colour (`dusk-grey`). Where one of the two acts the eye (eye_adapt.rs) opens a little
   sooner (`eyes_sooner`), or it would take back from the lamps, windows and the sky what the shade gained; a picture
   bright enough for the eye to rest stays as it is. Not for what glows, the air, water, glass and smoke. The first
   person's arms have cells of their own that go with the eye.
@@ -628,7 +630,7 @@ Only in a build with them (`--features dev-aids`, `dev_aids.rs`):
   `glow-list=0` leaves the glowing triangles to the paths' own rays, `cache=0` rests the light cache.
   Also the window's: `sun`, `shadow`, `softness`, `bounces`, `candidates`, `reconstruct`, `reference`, `view`,
   `skin`, `brush`, `twigs`, `shade-cards`, `baked-shade`, `room-floor` (times the least fill), `dark-eyes`, `night-eyes`, `moonlight`, `fake-lights`, `stage-lamp`,
-  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
+  `shadow-contrast`, `room-shadows`, `dusk-shadows`, `dusk-far`, `dusk-grey`, `shadow-dark` (light that rises by half of these), `room-contrast` (as
   `shadow-contrast`, for rooms), `room-eyes` and `dusk-eyes` (EV sooner the eye opens per stop raised),
   `room-daylight` (the daylight in a room that takes half of what daylight takes of `room-shadows`; 0: none does) and
   `room-shadows-day` (the share left),

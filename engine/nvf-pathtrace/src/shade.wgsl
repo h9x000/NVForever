@@ -20,11 +20,15 @@ fn pt_shade_on() -> bool {
     return pt_frame.shade > 0.0 || pt_frame.shade_lift > 0.0;
 }
 
-// How many times as bright light of `level` becomes.
-fn pt_shade_times(level: f32, scene: PtShade) -> f32 {
+// How dark a place with light of `level` is, 0 to 1: how much of the stops, and of the grey, it takes.
+fn pt_shade_dark(level: f32) -> f32 {
+    return pt_frame.shade_dark / max(pt_frame.shade_dark + level, 1e-6);
+}
+
+// How many times as bright light of `level` becomes in a place as `dark`.
+fn pt_shade_times(level: f32, dark: f32, scene: PtShade) -> f32 {
     // Blackness itself does not become grey.
     let light = level + pt_frame.shade_foot * scene.mean;
-    // By how dark the place is, not by the scene: a bright hall next door makes no corner darker.
-    let dark = pt_frame.shade_dark / max(pt_frame.shade_dark + level, 1e-6);
+    // `dark` is the place's, not the scene's: a bright hall next door makes no corner darker.
     return exp2(scene.lift - pt_frame.shade * log2(max(light, 1e-6)) + pt_frame.shade_lift * scene.raise * dark);
 }
